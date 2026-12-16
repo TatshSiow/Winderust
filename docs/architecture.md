@@ -100,7 +100,9 @@ Several existing modules still mix responsibilities. The [source map](#source-ma
 The model defines [settings revisions](../src/config/revision.rs) and the
 [failure suppression threshold](../src/config/settings.rs). The [settings editor](../src/application/settings.rs)
 advances revisions. The [failure tracker](../src/rules/execution_failure.rs) owns the live threshold and
-per-process counters.
+per-process counters. For Power Plan Control, Policy supplies the normalized limit with each
+decision. The controller counts failed switches per normalized plan GUID. A failed
+restoration counts toward later switches but never blocks another restoration.
 
 The model owns [power-plan values](../src/power/plan.rs) and [ordinary decision values](../src/power/decision.rs).
 Keep Windows operations in
@@ -384,6 +386,14 @@ and limits of source analysis.
   blocks a handoff. A missing clock can defer a pass before reconciliation.
   [Control](../src/control/power_plan.rs) applies a hold to the temporary owner confirmed
   by readback. Resolving a pending switch can change that owner.
+- On an active-plan read error, [cached choice policy](../src/rules/power_plan_choice.rs)
+  tests the selected rule against available evidence and edited settings. Runtime
+  supplies the effective profiles, time, activity and lazy access to the cached
+  foreground path and Running App result. It clears invalid context and logs the error.
+- [By Running App](../src/features/power_plan_control/by_running_app.rs) asks Observe
+  for session and verified image evidence only for plausible candidates. The
+  [Windows providers](../src/platform/windows/observation_sources.rs) retain creation-time
+  checks. Preview uses a separate pass. Never substitute a cached image for a fresh read.
 - Keep CPU Sets (Soft) and Processor Affinity (Hard) distinct throughout settings, status and logging. CPU Limiter
   uses shared suspension for CPU time and allocation for load-triggered affinity.
 - `src/features/cpu_control/adaptive_engine_process.rs` coordinates restraint and placement.

@@ -87,6 +87,7 @@ pub(crate) struct ObservationSources {
     pub(crate) enrich_process_path: fn(&mut ProcessInfo),
     pub(crate) process_ancestry: fn(u32) -> Result<Vec<ProcessInfo>, String>,
     pub(crate) verified_path: fn(&ProcessInfo) -> Option<Cow<'_, Path>>,
+    pub(crate) observed_process_executable_path: fn(&ProcessInfo) -> Option<PathBuf>,
     pub(crate) priority_path_match: fn(&Path, &Path) -> (bool, bool),
     pub(crate) process_cpu_times: fn(u32) -> Option<(u64, u64)>,
     pub(crate) logical_processor_count: fn() -> usize,
@@ -97,6 +98,8 @@ pub(crate) struct ObservationSources {
     pub(crate) cpu_topology: fn() -> Result<crate::cpu_topology::CpuTopology, String>,
     pub(crate) service_process_ids: fn() -> Result<BTreeSet<u32>, String>,
     pub(crate) active_audio_process_ids: fn() -> Result<BTreeSet<u32>, String>,
+    pub(crate) current_process_id: fn() -> u32,
+    pub(crate) process_session_id: fn(u32) -> Option<u32>,
     pub(crate) current_session_id: fn() -> Option<u32>,
 }
 
@@ -176,6 +179,22 @@ impl CycleObservations {
         self.active_audio_process_ids
             .get_or_init(|| (self.sources.active_audio_process_ids)().ok())
             .as_ref()
+    }
+
+    pub(crate) fn current_process_id(&self) -> u32 {
+        (self.sources.current_process_id)()
+    }
+
+    pub(crate) fn process_session_id(&self, id: u32) -> Option<u32> {
+        (self.sources.process_session_id)(id)
+    }
+
+    /// Recheck the observed generation even when the catalog already contains an image path.
+    pub(crate) fn observed_process_executable_path(
+        &self,
+        process: &ProcessInfo,
+    ) -> Option<PathBuf> {
+        (self.sources.observed_process_executable_path)(process)
     }
 
     pub(crate) fn current_session_id(&self) -> Option<u32> {

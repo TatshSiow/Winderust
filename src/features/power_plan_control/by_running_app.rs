@@ -1,20 +1,18 @@
-use crate::runtime::observations::ExecutableObservations;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
 };
 
 use crate::{
-    config::{ByRunningAppRule, ByRunningAppSettings, ExecutableSelector, ProcessGuardSettings},
-    foreground::{
-        process_list::{
-            executable_basename_may_match, observed_process_executable_path,
-            path_has_executable_name, same_executable_name,
+    config::{
+        executable_identity::{
+            executable_basename_may_match, path_has_executable_name, ExecutableIdentity,
         },
-        process_session_id, same_executable_path, same_process_name, ProcessInfo,
+        ByRunningAppRule, ByRunningAppSettings, ExecutableSelector, ProcessGuardSettings,
     },
+    process_values::{same_process_name, ProcessInfo},
     rules::RunningAppSelection,
-    runtime::observations::CycleObservations,
+    runtime::observations::{CycleObservations, ExecutableObservations},
 };
 
 #[cfg(test)]
@@ -95,7 +93,7 @@ impl ByRunningAppManager {
             return self.release(RunningAppSelection::NoMatch);
         }
 
-        let current_process_id = std::process::id();
+        let current_process_id = observations.current_process_id();
         let Some(current_session_id) = observations.current_session_id() else {
             return self.release(RunningAppSelection::Unknown);
         };
@@ -103,8 +101,8 @@ impl ByRunningAppManager {
         let Ok(processes) = observations.processes() else {
             return self.release(RunningAppSelection::Unknown);
         };
-        let session_source = process_session_id;
-        let path_source = observed_process_executable_path;
+        let session_source = |id| observations.process_session_id(id);
+        let path_source = |row: &ProcessInfo| observations.observed_process_executable_path(row);
         #[cfg(test)]
         let session_source = |id| {
             if self.use_catalog_for_candidate_reads {
@@ -228,18 +226,20 @@ pub(crate) fn preview_matches(
     settings: &ByRunningAppSettings,
     process_guard: &ProcessGuardSettings,
 ) -> Result<ByRunningAppPreview, String> {
-    let current_process_id = std::process::id();
-    let current_session_id = process_session_id(current_process_id)
+    let mut observations = CycleObservations::default();
+    let current_process_id = observations.current_process_id();
+    let current_session_id = observations
+        .process_session_id(current_process_id)
         .ok_or_else(|| "Could not determine the current Windows session.".to_owned())?;
-    let processes = CycleObservations::default().processes()?;
+    let processes = observations.processes()?;
     Ok(preview_rule_processes(
         settings,
         process_guard,
         &processes,
         current_process_id,
         current_session_id,
-        process_session_id,
-        observed_process_executable_path,
+        |id| observations.process_session_id(id),
+        |row| observations.observed_process_executable_path(row),
     ))
 }
 
@@ -399,7 +399,7 @@ pub(crate) fn same_exclusion_selectors(
     exclusion_selectors(left).all(|left| {
         right.next().is_some_and(|right| {
             left.path.map(Path::as_os_str) == right.path.map(Path::as_os_str)
-                && same_executable_name(left.name, right.name)
+                && ExecutableObservations.same_name(left.name, right.name)
         })
     }) && right.next().is_none()
 }
@@ -467,7 +467,7 @@ where
             return None;
         }
         let name_matches = if target.path.is_some() {
-            executable_basename_may_match(&process.name, target.name)
+            executable_basename_may_match(&process.name, target.name, &ExecutableObservations)
         } else {
             target
                 .selector
@@ -501,10 +501,14 @@ where
         };
         let path = path.as_deref();
         let kind = match (path, target.path) {
-            (Some(path), Some(expected_path)) if !same_executable_path(path, expected_path) => {
+            (Some(path), Some(expected_path))
+                if !ExecutableObservations.same_path(path, expected_path) =>
+            {
                 ByRunningAppPreviewMatch::SameNameDifferentPath
             }
-            (Some(path), None) if !path_has_executable_name(path, &process.name) => {
+            (Some(path), None)
+                if !path_has_executable_name(path, &process.name, &ExecutableObservations) =>
+            {
                 ByRunningAppPreviewMatch::Unavailable
             }
             (Some(_), _) if process.is_critical == Some(false) && *session_known => {
@@ -1175,6 +1179,55 @@ mod tests {
         assert_eq!(manager.selection().winner(), Some((43, 1)));
         update(&mut manager, &settings, vec![]);
         assert_eq!(manager.selection(), &RunningAppSelection::NoMatch);
+    }
+
+    #[test]
+    fn manager_reads_fresh_candidate_evidence_only_until_the_first_verified_match() {
+        use crate::runtime::observations::ObservationSources;
+
+        let settings = ByRunningAppSettings {
+            enabled: true,
+            rules: vec![ByRunningAppRule {
+                enabled: true,
+                name: "Game".into(),
+                selector: ExecutableSelector::from_name("game.exe").unwrap(),
+                power_plan_guid: Some("game-plan".into()),
+            }],
+        };
+        let mut pass = CycleObservations::with_sources(ObservationSources {
+            current_process_id: || 1,
+            current_session_id: || Some(7),
+            process_entries: || {
+                Ok((1..=5)
+                    .map(|id| {
+                        observed_process(id, "game.exe", Some(r"C:\Cached\game.exe"), Some(false))
+                    })
+                    .collect())
+            },
+            process_metadata: |row, _| row.session_id = Some(7),
+            process_session_id: |id| match id {
+                2 => Some(8),
+                3 | 4 => Some(7),
+                _ => panic!("unexpected session read for {id}"),
+            },
+            observed_process_executable_path: |row| match row.id {
+                3 => None,
+                4 => Some(r"C:\Fresh\game.exe".into()),
+                id => panic!("unexpected image read for {id}"),
+            },
+            ..ObservationSources::default()
+        });
+        let mut manager = ByRunningAppManager::default();
+        manager.update(&settings, &ProcessGuardSettings::default(), true, &mut pass);
+        assert_eq!(
+            manager.selection(),
+            &RunningAppSelection::Selected {
+                id: 4,
+                creation_time: 1,
+                path: r"C:\Fresh\game.exe".into(),
+                unresolved: vec![(3, 1)],
+            }
+        );
     }
 
     #[test]

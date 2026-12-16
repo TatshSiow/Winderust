@@ -8,9 +8,10 @@ use crate::{
         foreground_process_id,
         process_list::{
             enrich_policy_process_path, list_catalog_process_entries, list_process_ancestry,
-            observe_policy_process_metadata, process_cpu_times, verified_process_executable_path,
+            observe_policy_process_metadata, observed_process_executable_path, process_cpu_times,
+            verified_process_executable_path,
         },
-        top_level_window_process_ids, visible_window_process_ids,
+        process_session_id, top_level_window_process_ids, visible_window_process_ids,
     },
     runtime::observations::{CycleObservations, ObservationSources},
 };
@@ -29,6 +30,7 @@ impl Default for ObservationSources {
             enrich_process_path: enrich_policy_process_path,
             process_ancestry: list_process_ancestry,
             verified_path: verified_process_executable_path,
+            observed_process_executable_path,
             priority_path_match: super::executable_identity::executable_path_match,
             process_cpu_times,
             logical_processor_count: crate::cpu::logical_processor_count,
@@ -42,7 +44,9 @@ impl Default for ObservationSources {
             },
             service_process_ids: super::service_hosts::active_service_process_ids,
             active_audio_process_ids,
-            current_session_id: || crate::foreground::process_session_id(std::process::id()),
+            current_process_id: std::process::id,
+            process_session_id,
+            current_session_id: || process_session_id(std::process::id()),
         }
     }
 }

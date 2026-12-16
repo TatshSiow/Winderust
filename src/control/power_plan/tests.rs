@@ -567,6 +567,7 @@ fn decision(target: Option<&str>) -> DecisionOutcome {
         reason: "test decision".to_owned(),
         focus_process_id: None,
         restore_previous_plan: false,
+        switch_failure_limit: crate::config::DEFAULT_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
         observation_hold: ObservationHold::None,
         cpu_load_match: None,
         competing_modes: Vec::new(),
@@ -2133,6 +2134,25 @@ fn failed_active_plan_query_is_retried_before_using_the_cached_plan() {
 }
 
 #[test]
+fn active_read_errors_report_once_until_a_successful_observation() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static REPORTS: AtomicUsize = AtomicUsize::new(0);
+    let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
+    controller.set_read_error_reporter(|error| {
+        assert_eq!(error, "injected active query failure");
+        REPORTS.fetch_add(1, Ordering::Relaxed);
+    });
+    controller.platform.query_failures.extend([1, 2, 4]);
+    for (failed, reports) in [(true, 1), (true, 1), (false, 1), (true, 2)] {
+        let result = controller.refresh_active_plan_for_status(Instant::now(), true);
+        assert_eq!(matches!(result, Err(ActivePlanCheckError::Read(_))), failed);
+        assert_eq!(controller.status().active_plan_read_error.is_some(), failed);
+        assert_eq!(REPORTS.load(Ordering::Relaxed), reports);
+    }
+}
+
+#[test]
 fn failed_restore_baseline_query_is_visible_for_same_and_different_targets() {
     for target in ["original", "target"] {
         let now = Instant::now();
@@ -2659,13 +2679,16 @@ fn repeated_switch_failures_are_suppressed_case_insensitively() {
 
     controller.record_switch_failure("PLAN-GUID");
     controller.record_switch_failure("plan-guid");
-    assert!(!controller.is_switch_suppressed("plan-guid"));
+    assert!(!controller.is_switch_suppressed("plan-guid", 3));
 
     controller.record_switch_failure("plan-guid");
-    assert!(controller.is_switch_suppressed("plan-guid"));
+    assert!(controller.is_switch_suppressed("plan-guid", 3));
 
+    assert!(!controller.is_switch_suppressed("plan-guid", 4));
+    controller.record_switch_failure(" ");
+    assert!(!controller.is_switch_suppressed(" ", 1));
     controller.clear_switch_failure("PLAN-GUID");
-    assert!(!controller.is_switch_suppressed("plan-guid"));
+    assert!(!controller.is_switch_suppressed("plan-guid", 3));
 }
 
 #[test]

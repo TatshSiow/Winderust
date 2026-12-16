@@ -14,6 +14,58 @@ use windows_sys::Win32::{
     },
 };
 
+/// One Windows zone and wall-clock sample for selection and its deadline scan.
+pub(crate) struct ByTimeClock {
+    zone: LocalZone,
+    now: ZonedDateTime,
+}
+
+impl ByTimeClock {
+    pub(crate) fn capture() -> io::Result<Self> {
+        let zone = LocalZone::current()?;
+        let now = zone.at(Timestamp::now())?;
+        Ok(Self { zone, now })
+    }
+
+    pub(crate) fn local(&self) -> DateTime {
+        self.now.datetime()
+    }
+
+    pub(crate) fn timestamp(&self) -> Timestamp {
+        self.now.timestamp()
+    }
+
+    pub(crate) fn boundary_resolver(
+        &self,
+    ) -> impl FnMut(DateTime) -> io::Result<Option<Timestamp>> + '_ {
+        cached_boundaries(self.timestamp(), move |year| self.zone.year(year))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(zone: LocalZone, instant: Timestamp) -> Self {
+        let now = zone.at(instant).unwrap();
+        Self { zone, now }
+    }
+}
+
+fn cached_boundaries<'a>(
+    now: Timestamp,
+    mut load_year: impl FnMut(i16) -> io::Result<LocalYear<'a>> + 'a,
+) -> impl FnMut(DateTime) -> io::Result<Option<Timestamp>> + 'a {
+    // A scan can cross New Year. Keep even and odd years separately so an
+    // overnight rule followed by another rule on the same day reuses both.
+    let mut years: [Option<(i16, LocalYear<'a>)>; 2] = [None, None];
+    move |civil| {
+        let year = civil.year();
+        let slot = &mut years[usize::from(year % 2 != 0)];
+        let (_, rules) = match slot {
+            Some(entry) if entry.0 == year => entry,
+            _ => slot.insert((year, load_year(year)?)),
+        };
+        rules.next_after(civil, now)
+    }
+}
+
 pub(crate) struct LocalZone(DYNAMIC_TIME_ZONE_INFORMATION);
 
 impl LocalZone {
@@ -43,7 +95,7 @@ impl LocalZone {
         })
     }
 
-    pub(crate) fn year(&self, year: i16) -> io::Result<LocalYear<'_>> {
+    fn year(&self, year: i16) -> io::Result<LocalYear<'_>> {
         let rules = if let Some(rules) = self.static_rules() {
             rules
         } else {
@@ -110,17 +162,13 @@ pub(crate) fn rfc3339_fraction_digits(instant: Timestamp) -> usize {
     }
 }
 
-pub(crate) struct LocalYear<'a> {
+struct LocalYear<'a> {
     zone: &'a LocalZone,
     rules: TIME_ZONE_INFORMATION,
 }
 
 impl LocalYear<'_> {
-    pub(crate) fn next_after(
-        &self,
-        civil: DateTime,
-        now: Timestamp,
-    ) -> io::Result<Option<Timestamp>> {
+    fn next_after(&self, civil: DateTime, now: Timestamp) -> io::Result<Option<Timestamp>> {
         let rules = &self.rules;
         let bias = |additional: i32| -> io::Result<Timestamp> {
             let seconds = rules
@@ -209,6 +257,25 @@ pub(crate) fn test_zone(name: &str) -> LocalZone {
 mod tests {
     use super::*;
     use jiff::civil::date;
+
+    #[test]
+    fn boundary_scan_reads_each_year_only_when_first_needed() {
+        let zone = test_zone("UTC");
+        let reads = std::cell::Cell::new(0);
+        let mut resolve = cached_boundaries(Timestamp::MIN, |year| {
+            reads.set(reads.get() + 1);
+            zone.year(year)
+        });
+        assert_eq!(reads.get(), 0);
+        for (year, expected) in [(2026, 1), (2026, 1), (2027, 2), (2026, 2), (2027, 2)] {
+            let civil = date(year, 1, 1).at(8, 0, 0, 0);
+            assert_eq!(
+                resolve(civil).unwrap(),
+                Some(Offset::UTC.to_timestamp(civil).unwrap())
+            );
+            assert_eq!(reads.get(), expected);
+        }
+    }
 
     #[test]
     fn disabled_daylight_saving_uses_the_captured_fixed_bias() {

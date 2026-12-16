@@ -213,6 +213,9 @@ impl RuntimeCore {
             .take()
             .ok_or_else(|| "Action Log is already owned by an automation worker.".to_owned())?;
         let mut runner = Self::default();
+        runner
+            .power_plan_controller
+            .set_read_error_reporter(shared.report_active_plan_read_error);
         runner.published_action_log_revision = action_log.revision();
         runner.action_log = action_log;
         runner.action_log_session = Some(Arc::clone(shared));
@@ -2202,9 +2205,6 @@ impl Drop for RuntimeCore {
 
 #[cfg(test)]
 mod settings_tests {
-    use super::power_plan_control::{
-        indexed_power_plan_rule_matches, ordinary_power_plan_choice_matches,
-    };
     use super::*;
 
     #[test]
@@ -2525,55 +2525,6 @@ mod settings_tests {
         for plugged_in in [Some(false), Some(true)] {
             assert!(!ordinary_power_plan_waits_for_source(&settings, plugged_in));
         }
-    }
-
-    #[test]
-    fn saved_power_plan_rules_preserve_only_the_matching_index() {
-        let mut previous = Settings::default();
-        previous.by_time.enabled = true;
-        previous.by_time.rules.push(crate::config::ByTimeRule {
-            power_plan_guid: Some("original".to_owned()),
-            ..Default::default()
-        });
-        let status = PowerPlanStatus {
-            decision_state: Some(DecisionState::ByTime),
-            rule_index: Some(1),
-            ..Default::default()
-        };
-        let mut current = previous.clone();
-        current.by_time.rules[0].enabled = false;
-        assert!(indexed_power_plan_rule_matches(
-            &status, &previous, &current
-        ));
-        current.by_time.rules[1].power_plan_guid = Some("replacement".to_owned());
-        assert!(!indexed_power_plan_rule_matches(
-            &status, &previous, &current
-        ));
-        current.by_time.rules = previous.by_time.rules.clone();
-        current.by_time.rules.swap(0, 1);
-        assert!(!indexed_power_plan_rule_matches(
-            &status, &previous, &current
-        ));
-    }
-
-    #[test]
-    fn saved_activity_plan_depends_on_the_selected_slot_and_input_policy() {
-        let mut previous = Settings::default();
-        previous.by_activity.enabled = true;
-        previous.by_activity.power_plans.performance_guid = Some("active".to_owned());
-        let status = PowerPlanStatus {
-            decision_state: Some(DecisionState::ByActivityActive),
-            ..Default::default()
-        };
-        let mut current = previous.clone();
-        current.by_activity.power_plans.power_save_guid = Some("idle".to_owned());
-        assert!(ordinary_power_plan_choice_matches(
-            &status, &previous, &current
-        ));
-        current.by_activity.idle_timeout_seconds += 1;
-        assert!(!ordinary_power_plan_choice_matches(
-            &status, &previous, &current
-        ));
     }
 
     #[test]

@@ -68,6 +68,7 @@ pub(crate) fn run_workspace(
     runtime: Arc<RuntimeHandle>,
     restore_event: io::Result<SingleInstanceRestoreEvent>,
     recovery_client: Arc<Mutex<RecoveryClient>>,
+    report_effective_mode_unregister_error: fn(u32),
 ) -> Result<(), cpui::Error> {
     let general = &settings.persisted().general;
     let title = t!("app.name", locale = general.language.locale()).into_owned();
@@ -86,7 +87,13 @@ pub(crate) fn run_workspace(
     }
     cpui::run(
         options,
-        Workspace::new(settings, runtime, startup_warnings, Some(recovery_client)),
+        Workspace::new(
+            settings,
+            runtime,
+            startup_warnings,
+            Some(recovery_client),
+            report_effective_mode_unregister_error,
+        ),
     )
 }
 
@@ -96,6 +103,7 @@ impl Workspace {
         runtime: Arc<RuntimeHandle>,
         warnings: Vec<String>,
         recovery_client: Option<Arc<Mutex<RecoveryClient>>>,
+        report_effective_mode_unregister_error: fn(u32),
     ) -> Self {
         let session_runtime = Arc::downgrade(&runtime);
         Self {
@@ -121,7 +129,9 @@ impl Workspace {
             watchdog: watchdog::Editor::default(),
             action_log: action_log::Editor::default(),
             advanced_controls: advanced_controls::Editor::default(),
-            advanced_power_plan: advanced_power_plan::Editor::default(),
+            advanced_power_plan: advanced_power_plan::Editor::new(
+                report_effective_mode_unregister_error,
+            ),
             adaptive_processor_power: adaptive_processor_power::Editor::default(),
             cpu: cpu_pages::Editor::default(),
             interrupt_timing: interrupt_timing::Editor::default(),
@@ -1715,7 +1725,7 @@ mod tests {
                 .theme(cpui::Theme::dark())
                 .fonts(cpui::FontSet::default()),
             Fixture(
-                Workspace::new(editor, runtime, Vec::new(), None),
+                Workspace::new(editor, runtime, Vec::new(), None, |_| {}),
                 false,
                 false,
                 String::new(),
@@ -1820,7 +1830,7 @@ mod tests {
         saved.general.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-        let mut app = Fixture(Workspace::new(settings, runtime, vec![], None));
+        let mut app = Fixture(Workspace::new(settings, runtime, vec![], None, |_| {}));
         let update_label = t!("about.update_available");
         for (width, mut theme) in [(560.0, cpui::Theme::dark()), (1440.0, cpui::Theme::light())] {
             let mut window = cpui::Offscreen::new(width, 470.0, 1.0).expect("title bar surface");
@@ -2003,7 +2013,7 @@ mod tests {
             saved.general.language = language;
             let mut settings = SettingsEditor::with_memory_storage(saved);
             let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-            let workspace = Workspace::new(settings, runtime, Vec::new(), None);
+            let workspace = Workspace::new(settings, runtime, Vec::new(), None, |_| {});
             let mut test = Harness::new(Export(workspace, None));
             test.ctx.set_locale(crate::ui::locale(language));
 
@@ -2056,7 +2066,7 @@ mod tests {
             .expect("TOML error includes details");
 
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-        let workspace = Workspace::new(settings, runtime, vec![warning.clone()], None);
+        let workspace = Workspace::new(settings, runtime, vec![warning.clone()], None, |_| {});
         let mut app = Visible(workspace, false);
         let mut theme = cpui::Theme::dark();
         theme.motion = 0.0;
@@ -2121,7 +2131,7 @@ mod tests {
         saved.general.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-        let mut workspace = Workspace::new(settings, runtime, Vec::new(), None);
+        let mut workspace = Workspace::new(settings, runtime, Vec::new(), None, |_| {});
         let error = "Background automation worker stopped";
         let cleanup_error = "Could not restore the previous plan";
         let failure = RuntimeStatusSnapshot {
@@ -2267,7 +2277,7 @@ mod tests {
         saved.keep_running.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-        let mut app = Sidebar(Workspace::new(settings, runtime, Vec::new(), None));
+        let mut app = Sidebar(Workspace::new(settings, runtime, Vec::new(), None, |_| {}));
         for (contrast, accent, ink) in [
             (false, 0x66ddaa, 0x66ddaa),
             (false, 0x121212, 0xefb747),
@@ -2340,7 +2350,7 @@ mod tests {
         saved.keep_running.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-        let mut app = Links(Workspace::new(settings, runtime, Vec::new(), None));
+        let mut app = Links(Workspace::new(settings, runtime, Vec::new(), None, |_| {}));
         app.0.reader = ReaderState::Unavailable;
         app.0.metrics_reader = ReaderState::Unavailable;
         let target = Page::ResourceThresholds;
@@ -2445,7 +2455,10 @@ mod tests {
             saved.general.enabled = false;
             let mut settings = SettingsEditor::with_settings(saved);
             let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-            let mut app = Notice(Workspace::new(settings, runtime, vec![], None), true);
+            let mut app = Notice(
+                Workspace::new(settings, runtime, vec![], None, |_| {}),
+                true,
+            );
             let mut theme = cpui::Theme::dark();
             theme.motion = motion;
             let mut context = cpui::Context::new(theme);
@@ -2601,7 +2614,7 @@ mod tests {
         let mut settings = SettingsEditor::with_memory_storage(saved);
         settings.edit_global(|draft| draft.general.show_feature_status_on_cards = false);
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-        let mut app = ExitPrompt(Workspace::new(settings, runtime, Vec::new(), None));
+        let mut app = ExitPrompt(Workspace::new(settings, runtime, Vec::new(), None, |_| {}));
         app.0.request_exit = true;
         let mut theme = cpui::Theme::dark();
         theme.motion = 0.0;
@@ -2668,7 +2681,7 @@ mod tests {
                 settings.edit_global(|draft| draft.general.show_feature_status_on_cards = false);
             }
             let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-            let mut app = ExitPrompt(Workspace::new(settings, runtime, Vec::new(), None));
+            let mut app = ExitPrompt(Workspace::new(settings, runtime, Vec::new(), None, |_| {}));
             app.0.request_exit = true;
             let mut theme = cpui::Theme::dark();
             theme.motion = 0.0;
@@ -2768,7 +2781,7 @@ mod tests {
         saved.general.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-        let mut workspace = Workspace::new(settings, runtime, Vec::new(), None);
+        let mut workspace = Workspace::new(settings, runtime, Vec::new(), None, |_| {});
         let (finished, done) = mpsc::channel();
         workspace.shutdown = Some(Shutdown::Restoring {
             done,
@@ -2800,7 +2813,7 @@ mod tests {
         saved.general.language = language;
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-        let mut workspace = Workspace::new(settings, runtime, Vec::new(), None);
+        let mut workspace = Workspace::new(settings, runtime, Vec::new(), None, |_| {});
         let (finished, done) = mpsc::channel();
         workspace.shutdown = Some(Shutdown::Restoring {
             done,
@@ -2870,7 +2883,7 @@ mod tests {
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
         settings.edit_global(|draft| draft.general.show_feature_status_on_cards = false);
         let tuning = advanced_power_plan::Editor::with_pending_fixture();
-        let mut workspace = Workspace::new(settings, runtime, Vec::new(), None);
+        let mut workspace = Workspace::new(settings, runtime, Vec::new(), None, |_| {});
         workspace.reader = ReaderState::Unavailable;
         workspace.metrics_reader = ReaderState::Unavailable;
         workspace.advanced_power_plan = tuning;
@@ -2943,7 +2956,7 @@ mod tests {
             .collect();
         let mut editor = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&editor.runtime_settings_snapshot()));
-        let mut workspace = Workspace::new(editor, runtime, Vec::new(), None);
+        let mut workspace = Workspace::new(editor, runtime, Vec::new(), None, |_| {});
         workspace.reader = ReaderState::Unavailable;
         workspace.metrics_reader = ReaderState::Unavailable;
         workspace.navigate(Page::AppSuspension);
@@ -3114,7 +3127,10 @@ mod tests {
         saved.general.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-        let mut fixture = Header(Workspace::new(settings, runtime, Vec::new(), None), false);
+        let mut fixture = Header(
+            Workspace::new(settings, runtime, Vec::new(), None, |_| {}),
+            false,
+        );
         let profile_label = t!("power_source.editing_profile");
         let find_profile = |context: &cpui::Context, role| {
             context
@@ -3238,7 +3254,7 @@ mod tests {
         for width in [560.0, 1280.0] {
             let mut settings = SettingsEditor::with_settings(saved.clone());
             let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-            let mut app = Content(Workspace::new(settings, runtime, Vec::new(), None));
+            let mut app = Content(Workspace::new(settings, runtime, Vec::new(), None, |_| {}));
             app.0.navigate(Page::AdaptiveEngine);
             let mut surface = cpui::Offscreen::new(width, 470.0, 1.0).expect("CPU presets surface");
             let mut context = cpui::Context::new(theme);
@@ -3375,7 +3391,7 @@ mod tests {
         saved.keep_running.enabled = true;
         let mut editor = SettingsEditor::with_settings(saved);
         let runtime = Arc::new(RuntimeHandle::start(&editor.runtime_settings_snapshot()));
-        let mut workspace = Workspace::new(editor, runtime.clone(), Vec::new(), None);
+        let mut workspace = Workspace::new(editor, runtime.clone(), Vec::new(), None, |_| {});
         workspace.reader = ReaderState::Unavailable;
         workspace.metrics_reader = ReaderState::Unavailable;
         let latest_entry = ActionLogEntry {

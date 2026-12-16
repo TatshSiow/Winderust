@@ -1,5 +1,5 @@
 use crate::{
-    config::{ByFocusRule, ByFocusSettings, ProcessGuardSettings, Settings},
+    config::{ByFocusRule, ByFocusSettings, ExecutableIdentity, ProcessGuardSettings, Settings},
     features::power_plan_control::{ByCpuLoadDecision, ByTimeDecision},
     power::decision::{
         ByCpuLoadMatch, DecisionOutcome, DecisionState, ObservationHold, QualifiedPowerPlan,
@@ -58,6 +58,7 @@ pub fn decide(settings: &Settings, input: DecisionInput) -> DecisionOutcome {
     let mut outcome = decide_plan(settings, input, stop, focus);
     outcome.focus_process_id = focus_process_id;
     outcome.restore_previous_plan = settings.general.restore_previous_power_plan;
+    outcome.switch_failure_limit = settings.advanced.execution_failure_suppression_threshold();
     outcome
 }
 
@@ -81,6 +82,15 @@ pub(crate) fn matching_by_focus_rules<'a>(
     guard: &'a ProcessGuardSettings,
     executable_path: &'a Path,
 ) -> impl Iterator<Item = (usize, &'a ByFocusRule, &'a str)> + 'a {
+    matching_by_focus_rules_with_identity(settings, guard, executable_path, &ExecutableObservations)
+}
+
+pub(super) fn matching_by_focus_rules_with_identity<'a>(
+    settings: &'a ByFocusSettings,
+    guard: &'a ProcessGuardSettings,
+    executable_path: &'a Path,
+    identity: &'a impl ExecutableIdentity,
+) -> impl Iterator<Item = (usize, &'a ByFocusRule, &'a str)> + 'a {
     let eligible = executable_path.is_absolute()
         && executable_path
             .file_name()
@@ -94,7 +104,7 @@ pub(crate) fn matching_by_focus_rules<'a>(
         .filter_map(move |(index, rule)| {
             let plan = rule.configured_plan()?;
             rule.selector
-                .matches_path(executable_path, &ExecutableObservations)
+                .matches_path(executable_path, identity)
                 .then_some((index, rule, plan))
         })
 }

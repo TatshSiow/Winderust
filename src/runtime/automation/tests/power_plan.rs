@@ -92,6 +92,72 @@ fn writes(fixture: &PowerPlanFixture) -> Vec<String> {
 }
 
 #[test]
+fn failed_restoration_retries_even_at_the_forward_switch_failure_limit() {
+    let mut settings = configured();
+    settings.general.restore_previous_power_plan = true;
+    settings.advanced.execution_failure_suppression_threshold = 1;
+    let mut fixture = PowerPlanFixture::new("original");
+    let now = Instant::now();
+    assert!(fixture
+        .controller()
+        .reconcile_ordinary(decide(&settings, running()), now)
+        .unwrap());
+    fixture.fail_begin(true);
+    assert!(fixture
+        .controller()
+        .reconcile_ordinary(decide(&settings, known()), now)
+        .is_err());
+    assert!(fixture.controller().status().apply_failed);
+    assert!(fixture.controller().has_temporary_plan());
+    fixture.fail_begin(false);
+    let due = now + PowerPlanFixture::RETRY_INTERVAL;
+    assert!(!fixture
+        .controller()
+        .reconcile_ordinary(decide(&settings, known()), due - Duration::from_millis(1))
+        .unwrap());
+    assert!(fixture
+        .controller()
+        .reconcile_ordinary(decide(&settings, known()), due)
+        .unwrap());
+    assert!(!fixture.controller().has_temporary_plan());
+    assert!(!fixture.controller().status().apply_failed);
+    assert_eq!(fixture.active(), "original");
+    assert_eq!(writes(&fixture), ["managed", "original"]);
+}
+
+#[test]
+fn ordinary_switch_suppression_uses_the_effective_limit_and_preserves_retry_timing() {
+    let mut settings = configured();
+    settings.advanced.execution_failure_suppression_threshold = 0;
+    let mut fixture = PowerPlanFixture::new("original");
+    let now = Instant::now();
+    fixture.fail_begin(true);
+    let first = decide(&settings, running());
+    assert_eq!(first.switch_failure_limit, 1);
+    assert!(fixture.controller().reconcile_ordinary(first, now).is_err());
+    fixture.fail_begin(false);
+    let due = now + PowerPlanFixture::RETRY_INTERVAL;
+    assert!(fixture.controller().status().apply_failed);
+    settings.advanced.execution_failure_suppression_threshold = 2;
+    assert!(!fixture
+        .controller()
+        .reconcile_ordinary(decide(&settings, running()), due - Duration::from_millis(1))
+        .unwrap());
+    settings.advanced.execution_failure_suppression_threshold = 1;
+    assert!(!fixture
+        .controller()
+        .reconcile_ordinary(decide(&settings, running()), due)
+        .unwrap());
+    fixture.controller().clear_failures();
+    assert!(fixture
+        .controller()
+        .reconcile_ordinary(decide(&settings, running()), due)
+        .unwrap());
+    assert!(!fixture.controller().status().apply_failed);
+    assert_eq!(writes(&fixture), ["managed"]);
+}
+
+#[test]
 fn pending_focus_handoff_waits_for_a_confirmed_pid_change_then_restores_once() {
     let mut settings = configured();
     settings.general.restore_previous_power_plan = true;
