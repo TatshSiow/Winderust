@@ -567,10 +567,11 @@ fn missing_visible_windows_pause_trim_only_when_exclusion_is_enabled() {
 }
 
 #[test]
-fn temporary_visible_window_exclusion_preserves_trim_failures() {
+fn window_exclusion_preserves_trim_failures_but_a_saved_exclusion_retires_them() {
     let processes = batch_processes(1);
     let process = &processes[0];
-    let key = executable_grouping_key(process.image_path.as_deref().unwrap());
+    let path = process.image_path.as_deref().unwrap();
+    let key = executable_grouping_key(path);
     let mut manager = MemoryTrimManager::default();
     manager.failure_suppression.suppress_key_failure(&*key);
     let settings = MemoryTrimSettings {
@@ -579,24 +580,35 @@ fn temporary_visible_window_exclusion_preserves_trim_failures() {
         process_working_set_threshold_mb: 1,
         ..Default::default()
     };
-    let mut run = |windows| {
+    let mut run = |settings: &MemoryTrimSettings, owners| {
         manager.update_with_mode(
             &mut MemoryTrimController::with_platform(BatchTestPlatform::new(Instant::now(), 0)),
-            &settings,
+            settings,
             &Default::default(),
             true,
             true,
             MemoryTrimMode::Manual,
             &mut batch_observations(&processes, r"C:\Foreground\foreground.exe")
-                .with_visible_windows(windows),
+                .with_visible_windows(owners),
             &mut ActionLog::new(16),
             || Ok(90),
         )
     };
-    assert_eq!(run(BTreeSet::from([process.id])).trimmed_processes, 0);
-    let hidden = run(BTreeSet::new());
+    let visible = BTreeSet::from([process.id]);
+    assert_eq!(run(&settings, visible.clone()).trimmed_processes, 0);
+    let hidden = run(&settings, BTreeSet::new());
     assert_eq!(hidden.skipped_processes, 1);
     assert_eq!(hidden.trimmed_processes, 0);
+
+    let excluded = MemoryTrimSettings {
+        exclusions: vec![crate::config::ProcessExclusionRule {
+            selector: path.to_str().unwrap().into(),
+            ..Default::default()
+        }],
+        ..settings.clone()
+    };
+    assert_eq!(run(&excluded, visible).trimmed_processes, 0);
+    assert_eq!(run(&settings, BTreeSet::new()).trimmed_processes, 1);
 }
 
 #[test]
@@ -908,19 +920,32 @@ fn trim_failure_suppression_preserves_native_executable_paths() {
             .collect::<Vec<_>>()
     };
 
-    let configured = MemoryTrimSettings {
-        exclusions: vec![crate::config::ProcessExclusionRule {
-            selector: replacement.to_owned().into(),
-            ..Default::default()
-        }],
-        ..settings
-    };
-    let (configured, configured_log) = run(
-        &mut MemoryTrimManager::default(),
-        &configured,
-        &processes[..2],
-        0,
-    );
+    // Even a matching text basename cannot stand in for an unrepresentable path.
+    for selector in [
+        replacement.to_owned().into(),
+        crate::config::ExecutableSelector::ExactName {
+            executable_name: "worker.exe".into(),
+        },
+    ] {
+        let configured = MemoryTrimSettings {
+            exclusions: vec![crate::config::ProcessExclusionRule {
+                selector,
+                ..Default::default()
+            }],
+            ..settings
+        };
+        let (snapshot, log) = run(
+            &mut MemoryTrimManager::default(),
+            &configured,
+            &processes[..2],
+            0,
+        );
+        assert_eq!(snapshot.trimmed_processes, 1);
+        assert_eq!(
+            outcomes(&log),
+            [(Some(processes[0].id), ActionLogResult::Applied)]
+        );
+    }
 
     for _ in 0..threshold {
         let (failed, _) = run(
@@ -944,11 +969,6 @@ fn trim_failure_suppression_preserves_native_executable_paths() {
     assert_eq!(
         outcomes(&repeated_log),
         [(Some(processes[1].id), ActionLogResult::Applied)]
-    );
-    assert_eq!(configured.trimmed_processes, 1);
-    assert_eq!(
-        outcomes(&configured_log),
-        [(Some(processes[0].id), ActionLogResult::Applied)]
     );
     assert_eq!(valid.skipped_processes, 2);
     assert_eq!(valid.auto_excluded_processes, [normal]);

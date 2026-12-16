@@ -141,8 +141,13 @@ evidence and the current executable. Only request evidence after the correspondi
 
 1. Request facts through the existing observation scope. Specify how the policy handles missing evidence and
    what work stops when disabled.
-2. Keep decisions independent of scheduling and Windows writes. Return a typed proposal. Let Runtime route it
-   to the controller that owns the mechanism. That owner also handles conflicts, withdrawal and recovery.
+2. Put feature decisions in Policy. Given the same settings, observed facts and prior state,
+   a policy test must reproduce the decision without a worker, native handle or Windows lookup.
+   Keep the treatment of missing facts, temporary exclusions and eligibility changes there too.
+   Runtime acquires requested facts lazily, routes the result and records the outcome. Check
+   both the call sites and the inventory when moving a manager. A clean dependency graph
+   alone cannot show whether the scheduler still interprets feature settings.
+   The controller owns fresh authorization, writes, conflicts, withdrawal and recovery.
 3. Keep feature families independent. Extend shared contracts only when necessary and test existing consumers.
    A display-only Process List column, for example, should reuse the sampler and require no controller changes.
 4. Check both allowed and forbidden uses. Prefer private modules and narrow Rust visibility. Extract a crate
@@ -328,8 +333,9 @@ and limits of source analysis.
 
 ### Process actions, timers, and suspension
 
-- [Memory Trim policy](../src/features/watchdog/memory_trim.rs) evaluates eligibility, pressure,
-  idle time, cooldown and the attempt limit. [Runtime](../src/runtime/automation/memory_trim.rs)
+- [Memory Trim policy](../src/features/watchdog/memory_trim.rs) evaluates saved selector matches,
+  focus and visibility, pressure, idle time, cooldown and the attempt limit.
+  [Runtime](../src/runtime/automation/memory_trim.rs)
   gathers evidence, submits eligible targets to the controller and records outcomes in Action Log.
   [Model](../src/memory_trim_values.rs) defines the process sample, status, readback and snapshot values.
 - `src/control/memory_trim.rs` and `src/control/process_termination.rs` validate irreversible queued commands and

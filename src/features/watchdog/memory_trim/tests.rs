@@ -69,6 +69,28 @@ fn catalog_requires_a_verified_interactive_generation() {
 }
 
 #[test]
+fn only_confirmed_saved_exclusions_block_native_paths() {
+    assert!(!eligible_executable(SavedExclusionMatch::Matched));
+    assert!(eligible_executable(SavedExclusionMatch::Unmatched));
+    assert!(eligible_executable(SavedExclusionMatch::Unrepresentable));
+}
+
+#[test]
+fn only_requested_window_matches_block_trimming() {
+    let mut settings = MemoryTrimSettings::default();
+    let focused = WindowExclusions::from_settings(&settings);
+    assert!(!focused.allows(true, false));
+    assert!(focused.allows(false, true));
+
+    settings.exclude_foreground = false;
+    settings.exclude_visible_windows = true;
+    let visible = WindowExclusions::from_settings(&settings);
+    assert!(visible.allows(true, false));
+    assert!(!visible.allows(false, true));
+    assert!(!visible.allows(true, true));
+}
+
+#[test]
 fn manual_skips_cpu_but_both_modes_require_the_working_set_floor() {
     let settings = MemoryTrimSettings {
         process_working_set_threshold_mb: 1,
