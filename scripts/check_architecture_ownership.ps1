@@ -191,8 +191,13 @@ Assert-NoSourceMatch `
 
 Assert-NoSourceMatch `
     -Boundary 'Memory Trim feature remains policy-only' `
-    -Pattern 'SetProcessWorkingSetSize|K32GetProcessMemoryInfo|GetProcessTimes|PROCESS_SET_QUOTA|struct ProcessHandle' `
-    -Paths @('src/features/watchdog/memory_trim.rs')
+    -Pattern 'SetProcessWorkingSetSize|K32GetProcessMemoryInfo|GetProcessTimes|PROCESS_SET_QUOTA|struct ProcessHandle|GlobalMemoryStatusEx|windows_sys|MemoryTrimController|MemoryTrimPlatform|unsafe' `
+    -Paths @('src/features/watchdog/memory_trim.rs', 'src/features/watchdog/memory_trim')
+
+Assert-NoSourceMatch `
+    -Boundary 'Memory Trim orchestration delegates native operations' `
+    -Pattern 'SetProcessWorkingSetSize|K32GetProcessMemoryInfo|GetProcessTimes|PROCESS_SET_QUOTA|struct ProcessHandle|GlobalMemoryStatusEx|windows_sys|unsafe' `
+    -Paths @('src/runtime/automation/memory_trim.rs')
 
 Assert-NoSourceMatch `
     -Boundary 'Memory Trim remains irreversible and outside recovery ownership' `

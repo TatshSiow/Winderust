@@ -76,9 +76,7 @@ fn worker() {
     black_box(memory);
 }
 
-#[test]
-#[ignore = "Spawns and trims only private workers; requires ordinary Windows process access"]
-fn native_process_list_trim_releases_resident_pages_and_refills() {
+fn private_workers(count: usize) -> (Fixture, PathBuf) {
     let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let name = format!("memory-trim-{}-{}", process::id(), unique.as_nanos());
     let target = std::env::current_dir().unwrap().join("target");
@@ -93,7 +91,7 @@ fn native_process_list_trim_releases_resident_pages_and_refills() {
     fs::hard_link(std::env::current_exe().unwrap(), &executable).unwrap();
     let module = module_path!().split_once("::").unwrap().1;
     let entry = format!("{module}::worker");
-    for _ in 0..2 {
+    for _ in 0..count {
         let child = Command::new(&executable)
             .args(["--ignored", "--exact", &entry])
             .current_dir(&fixture.directory)
@@ -105,14 +103,90 @@ fn native_process_list_trim_releases_resident_pages_and_refills() {
             .unwrap();
         fixture.workers.push(child);
     }
+    await_evidence("private worker allocations", || {
+        fixture
+            .workers
+            .iter()
+            .all(|child| marker(&fixture.directory, "ready", child.id()).is_file())
+    });
+    (fixture, executable)
+}
+
+#[test]
+#[ignore = "Requires a Windows desktop session and trims only one private worker"]
+fn native_bulk_trim_completes_once_with_an_automatic_deadline_due() {
+    use super::{
+        run_scheduled_memory_trim, shared_automation_state, sync_channel, CycleObservations,
+        ProcessControlCommand, RefreshDomain, RefreshSchedule, RefreshScheduler, RuntimeCore,
+        MEMORY_TRIM_REFRESH_INTERVAL,
+    };
+    use crate::{foreground::list_processes_with_paths, memory_trim_values::MemoryTrimStatus};
+
+    let (fixture, executable) = private_workers(1);
+    let selected = fixture.workers[0].id();
+    let target = capture_process_action_target(selected, &executable, false).unwrap();
+    // Restrict even the bulk pass to a single verified child from this fixture.
+    let row = list_processes_with_paths()
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id == selected)
+        .unwrap();
+    assert_eq!(row.creation_time, Some(target.creation_time));
+    assert_eq!(row.image_path.as_ref(), Some(&target.executable_path));
+    let mut observations = CycleObservations::with_processes(vec![row]);
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.general.allow_cross_session_process_control = false;
+    settings.memory_trim.enabled = true;
+    settings.memory_trim.exclude_foreground = false;
+    settings.memory_trim.exclude_visible_windows = false;
+    settings.memory_trim.process_working_set_threshold_mb = 1;
+    let shared = shared_automation_state(settings);
+    let mut runner = RuntimeCore::default();
+    let now = Instant::now();
+    let mut scheduler = RefreshScheduler::new(now);
+    let mut schedule = RefreshSchedule::default();
+    schedule.set(
+        RefreshDomain::MemoryTrim,
+        true,
+        MEMORY_TRIM_REFRESH_INTERVAL,
+    );
+    assert!(schedule.is_due(&scheduler, RefreshDomain::MemoryTrim, now));
+    let (result, reply) = sync_channel(2);
+    let commands = runner.run_process_control_commands(
+        &shared,
+        [ProcessControlCommand::MemoryTrim { result }].into(),
+        &mut observations,
+    );
+    let status = reply.try_recv().unwrap().unwrap();
+    assert_eq!(status.status, MemoryTrimStatus::ManualCompleted);
+    assert_eq!((status.scanned_processes, status.trimmed_processes), (1, 1));
+    assert_eq!(commands.memory_trim.as_ref(), Some(&status));
+    assert_eq!(
+        reply.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    );
+    run_scheduled_memory_trim(
+        &shared,
+        &schedule,
+        &mut scheduler,
+        now,
+        commands.memory_trim.is_some(),
+        || panic!("the successful manual pass already handled this deadline"),
+    );
+    let log = runner.action_log.entries();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].feature, ActionLogFeature::MemoryTrim);
+    assert_eq!(log[0].process_id, Some(selected));
+    assert_eq!(log[0].result, ActionLogResult::Applied);
+}
+
+#[test]
+#[ignore = "Spawns and trims only private workers; requires ordinary Windows process access"]
+fn native_process_list_trim_releases_resident_pages_and_refills() {
+    let (fixture, executable) = private_workers(2);
     let selected = fixture.workers[0].id();
     let unselected = fixture.workers[1].id();
-    await_evidence("both worker allocations", || {
-        [selected, unselected]
-            .into_iter()
-            .all(|id| marker(&fixture.directory, "ready", id).is_file())
-    });
-
     let selected_target = capture_process_action_target(selected, &executable, false).unwrap();
     let unselected_target = capture_process_action_target(unselected, &executable, false).unwrap();
     let mut controller = MemoryTrimController::default();

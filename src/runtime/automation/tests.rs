@@ -794,7 +794,7 @@ fn runtime_handle_rejects_commands_after_shutdown_starts() {
 
 #[test]
 fn manual_memory_trim_request_starts_worker_and_always_replies() {
-    use crate::memory_trim::MemoryTrimStatus;
+    use crate::memory_trim_values::MemoryTrimStatus;
 
     let mut settings = Settings::default();
     settings.general.enabled = false;
@@ -868,7 +868,7 @@ fn process_memory_trim_reports_each_target_failure_with_automation_disabled() {
 
 #[test]
 fn manual_memory_trim_uses_shared_settings_with_or_without_a_known_source() {
-    use crate::memory_trim::MemoryTrimStatus;
+    use crate::memory_trim_values::MemoryTrimStatus;
 
     let mut settings = Settings::default();
     settings
@@ -890,6 +890,75 @@ fn manual_memory_trim_uses_shared_settings_with_or_without_a_known_source() {
         assert_eq!(result.status, MemoryTrimStatus::ForegroundUnknown);
         assert!(!result.enabled);
     }
+}
+
+#[test]
+fn only_a_bulk_trim_reply_suppresses_a_due_automatic_pass() {
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.memory_trim.enabled = true;
+    settings.memory_trim.exclude_foreground = true;
+    let shared = shared_automation_state(settings);
+    let mut runner = RuntimeCore::default();
+    let now = Instant::now();
+    let mut scheduler = RefreshScheduler::new(now);
+    let mut schedule = RefreshSchedule::default();
+    schedule.set(
+        RefreshDomain::MemoryTrim,
+        true,
+        MEMORY_TRIM_REFRESH_INTERVAL,
+    );
+    let mut observations = CycleObservations::with_adaptive_cpu_sample(Vec::new(), None, None);
+    let (result, reply) = sync_channel(2);
+    let bulk = runner.run_process_control_commands(
+        &shared,
+        VecDeque::from([ProcessControlCommand::MemoryTrim { result }]),
+        &mut observations,
+    );
+    let status = reply.try_recv().unwrap().unwrap();
+    assert_eq!(
+        status.status,
+        crate::memory_trim_values::MemoryTrimStatus::ForegroundUnknown
+    );
+    assert_eq!(bulk.memory_trim.as_ref(), Some(&status));
+    assert_eq!(
+        reply.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    );
+
+    // Keep the deadline due to exercise suppression even if a wake rearmed the domain.
+    assert!(schedule.is_due(&scheduler, RefreshDomain::MemoryTrim, now));
+    run_scheduled_memory_trim(
+        &shared,
+        &schedule,
+        &mut scheduler,
+        now,
+        bulk.memory_trim.is_some(),
+        || panic!("a blocked manual pass must not trigger an automatic retry in the same pass"),
+    );
+
+    let (result, reply) = sync_channel(1);
+    let selected = runner.run_process_control_commands(
+        &shared,
+        VecDeque::from([ProcessControlCommand::ProcessMemoryTrim {
+            targets: Vec::new(),
+            result,
+        }]),
+        &mut observations,
+    );
+    assert!(reply.try_recv().unwrap().unwrap().results.is_empty());
+    run_scheduled_memory_trim(
+        &shared,
+        &schedule,
+        &mut scheduler,
+        now,
+        selected.memory_trim.is_some(),
+        MemoryTrimSnapshot::default,
+    );
+    assert_eq!(
+        scheduler.remaining(RefreshDomain::MemoryTrim, now),
+        MEMORY_TRIM_REFRESH_INTERVAL
+    );
 }
 
 #[test]
@@ -1004,35 +1073,69 @@ fn process_control_batch_summary_preserves_first_failure() {
 
 #[test]
 fn process_control_command_queue_is_bounded_and_drained_on_shutdown() {
-    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
-    let mut receivers = Vec::new();
-    {
-        let mut state = lock_unpoisoned(&automation.shared.state);
-        for _ in 0..PROCESS_CONTROL_COMMAND_QUEUE_CAPACITY {
-            let (result, receiver) = sync_channel(1);
-            state
-                .process_control_commands
-                .push_back(ProcessControlCommand::DynamicPriorityBoost {
-                    targets: Vec::new(),
-                    state: DynamicPriorityBoostState::Enabled,
-                    result,
-                });
-            receivers.push(receiver);
-        }
-    }
-
-    assert_eq!(
-        automation
-            .request_dynamic_priority_boost_action(Vec::new(), DynamicPriorityBoostState::Enabled,)
-            .err(),
-        Some(RuntimeCommandError::QueueFull)
-    );
-    automation.shutdown().expect("shutdown");
-    for receiver in receivers {
+    fn assert_stopped_once<T>(receiver: Receiver<Result<T, RuntimeCommandError>>) {
         assert!(matches!(
-            receiver.recv_timeout(Duration::from_secs(1)),
+            receiver.try_recv(),
             Ok(Err(RuntimeCommandError::RuntimeStopped))
         ));
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        ));
+    }
+
+    let automation = RuntimeHandle::start(&runtime_settings(Settings::default()));
+    // Exercise real admission while the worker waits for shutdown without executing commands.
+    let (result, trim) = sync_channel(2);
+    automation
+        .sync_worker_with_spawn(
+            Some(ProcessControlCommand::MemoryTrim { result }),
+            |shared| {
+                thread::Builder::new().spawn(move || {
+                    let _stopped = shared
+                        .changed
+                        .wait_while(shared.lock_state(), |state| !state.stop_requested)
+                        .unwrap();
+                    Ok(())
+                })
+            },
+        )
+        .unwrap();
+    let stop = automation.request_process_termination(Vec::new()).unwrap();
+    let mut receivers = Vec::new();
+    for _ in 2..PROCESS_CONTROL_COMMAND_QUEUE_CAPACITY {
+        receivers.push(
+            automation
+                .request_dynamic_priority_boost_action(
+                    Vec::new(),
+                    DynamicPriorityBoostState::Enabled,
+                )
+                .unwrap(),
+        );
+    }
+    assert_eq!(
+        automation
+            .shared
+            .lock_state()
+            .process_control_commands
+            .len(),
+        32
+    );
+    let (result, rejected) = sync_channel(1);
+    assert_eq!(
+        automation.request_memory_trim_now(result),
+        Err(RuntimeCommandError::QueueFull)
+    );
+    assert_eq!(
+        rejected.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    );
+    automation.shutdown().expect("shutdown");
+    automation.shutdown().expect("shutdown");
+    assert_stopped_once(trim);
+    assert_stopped_once(stop);
+    for receiver in receivers {
+        assert_stopped_once(receiver);
     }
 }
 

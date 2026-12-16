@@ -1,6 +1,6 @@
 use super::*;
-use crate::features::watchdog::memory_trim::MemoryTrimStatus;
 use crate::features::watchdog::sleep_prevention::SleepPreventionEnvironment;
+use crate::memory_trim_values::MemoryTrimStatus;
 #[cfg(test)]
 use crate::rules::DecisionState;
 use crate::runtime::observations::{CycleObservations, ForegroundCpuHistory};

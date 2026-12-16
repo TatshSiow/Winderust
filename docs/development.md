@@ -189,16 +189,17 @@ clean release, not actual idle sleep, Modern Standby expiry, lid behavior, or re
 
 ## Process List Memory Trim check
 
-The ignored native check sends the same targeted trim command as Process List. It reads Windows working-set sizes
-for two disposable workers, verifies that the action targets the selected PID, and checks that the selected worker
-can read its data again after the working set is reduced.
+Run both ignored Windows checks in a desktop session with ordinary access to child processes.
+The Process List check trims one of two disposable workers. It verifies that only the selected
+worker loses resident pages, then rechecks its data after refill. The bulk check supplies a catalog
+containing only its verified child. It makes an automatic deadline due, runs a manual trim and
+checks for one reply, one applied action and no second automatic dispatch.
 
 ```powershell
-cargo test --locked --bin winderust native_process_list_trim_releases_resident_pages_and_refills -- --ignored --nocapture --test-threads=1
+cargo test --locked --bin winderust memory_trim_native::native_ -- --ignored --nocapture --test-threads=1
 ```
 
-The check needs ordinary access to its child processes. Host memory pressure, automatic trim policy, and workload
-throughput require separate measurements.
+The checks exercise isolated targets. Host memory pressure and workload throughput require separate measurements.
 
 ## Energy performance preference check
 

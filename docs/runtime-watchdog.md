@@ -208,7 +208,8 @@
 ## Memory Trim
 
 - Trim now runs with the Winderust master switch or the Memory Trim switch off. It uses saved exclusions and
-  protected-process checks.
+  protected-process checks. Once the worker processes a bulk Trim now command, it skips any automatic
+  trim due in that pass, even if the command reports an error.
 - Automatic trimming and bulk Trim now skip detected service processes and require a verified interactive session
   and a known non-service account. When service enumeration fails, the bulk pass reports an error and breaks idle
   qualification. Exact-target trim actions retain their own eligibility checks.

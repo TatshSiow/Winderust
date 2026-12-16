@@ -1,16 +1,13 @@
 use std::time::Instant;
 
-use crate::{cpu::ProcessCpuSample, platform::windows::memory_trim, win_util::WinHandle};
+use crate::{
+    memory_trim_values::MemoryTrimProcessSample, platform::windows::memory_trim,
+    process_values::ProcessCpuSample, win_util::WinHandle,
+};
 
 use super::process::{
     open_process_for_working_set_trim, ProcessControlError, ProcessControlTarget,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct MemoryTrimProcessSample {
-    pub(crate) working_set_bytes: u64,
-    pub(crate) cpu: Option<ProcessCpuSample>,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MemoryTrimOutcome {

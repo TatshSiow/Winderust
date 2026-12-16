@@ -83,7 +83,7 @@ use crate::{
     gpu_priority::{GpuPriorityManager, GpuPrioritySnapshot},
     io_priority::{IoPriorityManager, IoPrioritySnapshot},
     memory_priority::{MemoryPriorityManager, MemoryPrioritySnapshot},
-    memory_trim::{MemoryTrimManager, MemoryTrimSnapshot},
+    memory_trim_values::MemoryTrimSnapshot,
     metric_values::{CpuUsageSnapshot, IoUsageSnapshot},
     power::{AdaptivePowerDemand, AdaptivePowerProfile},
     power_source,
@@ -103,6 +103,7 @@ use crate::{
 mod instance_balancing;
 mod instance_limits;
 mod keep_running;
+mod memory_trim;
 mod priority_dispatch;
 mod priority_plan;
 mod refresh_plan;
@@ -114,6 +115,7 @@ mod wake;
 mod wake_schedule;
 
 pub(crate) use instance_balancing::{InstanceBalancingDetail, InstanceBalancingSnapshot};
+use memory_trim::MemoryTrimManager;
 use priority_dispatch::PriorityDispatch;
 use priority_plan::PriorityPlan;
 use refresh_plan::{PassInputs, RefreshPlan, RunningAppRefresh};
@@ -2016,18 +2018,14 @@ fn run_background_automation(
             scheduler.schedule_now(RefreshDomain::ByRunningApp, now);
             scheduler.schedule_now(RefreshDomain::AdaptiveEngineProcess, now);
         }
-        if !manual_memory_trim_processed
-            && schedule.is_due(&scheduler, RefreshDomain::MemoryTrim, now)
-        {
-            let status = runner.run_memory_trim_update(&configured_settings, &mut observations);
-            let (scheduled_at, interval) = if status.has_deferred_candidates {
-                (Instant::now(), MEMORY_TRIM_FOLLOW_UP_INTERVAL)
-            } else {
-                (now, schedule.interval(RefreshDomain::MemoryTrim))
-            };
-            update_memory_trim_status(&shared, status);
-            scheduler.schedule_after(RefreshDomain::MemoryTrim, scheduled_at, interval);
-        }
+        run_scheduled_memory_trim(
+            &shared,
+            schedule,
+            &mut scheduler,
+            now,
+            manual_memory_trim_processed,
+            || runner.run_memory_trim_update(&configured_settings, &mut observations),
+        );
         // CPU rules and Memory Trim can reuse the same window matches until this point.
         if plan.priority.needs_visible_windows(settings) {
             if let Some(visible) = observations.take_priority_visibility() {
@@ -2608,6 +2606,27 @@ fn automation_worker_can_exit(
     // The managed-state check takes the suspension lock. Both checks are
     // relevant only when no deadline already keeps this worker alive.
     wait_for.is_none() && !automation_required() && !has_managed_process_state()
+}
+
+fn run_scheduled_memory_trim(
+    shared: &SharedAutomationState,
+    schedule: &RefreshSchedule,
+    scheduler: &mut RefreshScheduler,
+    now: Instant,
+    manual_processed: bool,
+    update: impl FnOnce() -> MemoryTrimSnapshot,
+) {
+    if manual_processed || !schedule.is_due(scheduler, RefreshDomain::MemoryTrim, now) {
+        return;
+    }
+    let status = update();
+    let (scheduled_at, interval) = if status.has_deferred_candidates {
+        (Instant::now(), MEMORY_TRIM_FOLLOW_UP_INTERVAL)
+    } else {
+        (now, schedule.interval(RefreshDomain::MemoryTrim))
+    };
+    update_memory_trim_status(shared, status);
+    scheduler.schedule_after(RefreshDomain::MemoryTrim, scheduled_at, interval);
 }
 
 fn run_scheduled_power_plan_check(

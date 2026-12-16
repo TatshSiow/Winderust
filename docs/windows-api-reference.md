@@ -39,6 +39,12 @@ and processor counts from `src/cpu.rs`. Keep the Toolhelp fallback for unusable 
 [Window ownership](../src/runtime/observations/window_owners.rs) and [CPU history](../src/runtime/observations/cpu_history.rs)
 consume those readings without issuing commands.
 
+[Memory Trim](windows-watchdog.md#memory-trim) reads system pressure through
+[`system_memory.rs`](../src/platform/windows/system_memory.rs) using
+[GlobalMemoryStatusEx](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-globalmemorystatusex).
+The [controller](../src/control/memory_trim.rs) rechecks the working set on the verified handle
+immediately before trimming.
+
 [Thread Priority discovery](windows-priority.md#shared-thread-priority-inventory)
 in `src/control/thread_priority.rs` can request
 [thread-only process snapshots](https://learn.microsoft.com/en-us/windows/win32/api/processsnapshot/ne-processsnapshot-pss_capture_flags)

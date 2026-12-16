@@ -15,6 +15,7 @@ mod cpu;
 mod cpu_topology;
 mod features;
 mod foreground;
+mod memory_trim_values;
 mod memory_units;
 mod metric_values;
 mod platform;
@@ -36,7 +37,7 @@ use features::{
         dynamic_priority_boost, efficiency_mode, gpu_priority, io_priority, memory_priority,
         process_priority, thread_priority,
     },
-    watchdog::{app_suspension, memory_trim, sleep_prevention},
+    watchdog::{app_suspension, sleep_prevention},
 };
 
 rust_i18n::i18n!("locales", fallback = "en");

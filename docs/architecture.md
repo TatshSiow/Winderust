@@ -328,6 +328,10 @@ and limits of source analysis.
 
 ### Process actions, timers, and suspension
 
+- [Memory Trim policy](../src/features/watchdog/memory_trim.rs) evaluates eligibility, pressure,
+  idle time, cooldown and the attempt limit. [Runtime](../src/runtime/automation/memory_trim.rs)
+  gathers evidence, submits eligible targets to the controller and records outcomes in Action Log.
+  [Model](../src/memory_trim_values.rs) defines the process sample, status, readback and snapshot values.
 - `src/control/memory_trim.rs` and `src/control/process_termination.rs` validate irreversible queued commands and
   return typed results. Stop Tree preserves captured roots through confirmation. Abort on changed roots. Accept
   parent edges only with known creation times and children no older than parents.
