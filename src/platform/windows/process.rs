@@ -18,7 +18,7 @@ use crate::win_util::{last_error, WinHandle};
 use super::ProcessOperationError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ProcessAccess {
+pub(super) enum ProcessAccess {
     SetInformation,
     SafetyOnly,
     Observation,
@@ -117,7 +117,12 @@ pub(crate) fn poll_exit(process: &WinHandle) -> Result<bool, ProcessOperationErr
     }
 }
 
-pub(crate) fn open(process_id: u32, access: ProcessAccess) -> Result<WinHandle, ProcessOpenError> {
+#[cfg(any(test, feature = "runtime-benchmark"))]
+pub(crate) fn open_safety_only(process_id: u32) -> Result<WinHandle, ProcessOpenError> {
+    open(process_id, ProcessAccess::SafetyOnly)
+}
+
+pub(super) fn open(process_id: u32, access: ProcessAccess) -> Result<WinHandle, ProcessOpenError> {
     let mut last_open_error = ERROR_ACCESS_DENIED;
     for desired_access in desired_access_masks(access) {
         // SAFETY: process_id came from a captured process observation or typed command target and

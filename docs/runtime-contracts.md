@@ -236,7 +236,8 @@ evidence lives in [Windows API reference](windows-api-reference.md); UI presenta
 - Cross-session process control is owned by Winderust Behaviour and defaults on. Disabling it restores
   same-session-only acquisition/targeting; it never blocks restoration of exact state Winderust already owns.
   Windows access checks and existing protected-process safeguards always remain active for new mutations.
-- `src/control/process.rs` owns typed command targets and stable identity keys.
+- `src/control/process.rs` owns typed command targets and stable identity keys. Only this module can construct
+  the command consumed by `src/platform/windows/process_command.rs`.
   `src/platform/windows/verified_process.rs` checks the identity on each newly acquired handle.
   `src/platform/windows/process.rs` alone translates operation-specific minimal access into `OpenProcess` and
   preserves App Suspension's synchronize-first fallback. Platform acquisition does not import feature, foreground,

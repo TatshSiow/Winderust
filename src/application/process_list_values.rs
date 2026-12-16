@@ -11,6 +11,9 @@ use crate::{
     },
     foreground::{ProcessActionTarget, ProcessActionTargetError, ProcessInfo},
     memory_units::MEBIBYTE,
+    runtime::automation::{
+        ProcessControlActionReceiver, ProcessListSetting, RuntimeCommandError, RuntimeHandle,
+    },
 };
 
 mod ordering;
@@ -32,6 +35,37 @@ pub(crate) fn snapshot_target(
         return Err(ProcessActionTargetError::ProtectedProcess);
     }
     property_target(p)
+}
+
+pub(crate) fn request_priority(
+    runtime: &RuntimeHandle,
+    value: Value,
+    restore: bool,
+    targets: impl FnOnce() -> Vec<Result<ProcessActionTarget, ProcessActionTargetError>>,
+) -> Result<ProcessControlActionReceiver, RuntimeCommandError> {
+    let unsupported =
+        || RuntimeCommandError::InvalidRequest(t!("process_list.no_action_targets").into_owned());
+    let setting = match value {
+        Value::Process(value) => ProcessListSetting::ProcessPriority(value),
+        Value::Thread(value) => ProcessListSetting::ThreadPriority(value),
+        Value::Io(value) => {
+            ProcessListSetting::IoPriority(value.priority().ok_or_else(unsupported)?)
+        }
+        Value::Gpu(value) => {
+            ProcessListSetting::GpuPriority(value.priority().ok_or_else(unsupported)?)
+        }
+        Value::Memory(value) => {
+            ProcessListSetting::MemoryPriority(value.priority().ok_or_else(unsupported)?)
+        }
+        Value::DynamicBoost(value) => {
+            ProcessListSetting::dynamic_priority_boost(value).ok_or_else(unsupported)?
+        }
+    };
+    if restore {
+        runtime.request_restore_process_list_setting(targets(), setting)
+    } else {
+        runtime.request_process_list_setting(targets(), setting)
+    }
 }
 
 fn property_target(p: &ProcessInfo) -> Result<ProcessActionTarget, ProcessActionTargetError> {
@@ -251,6 +285,58 @@ pub(crate) fn is_default(v: Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn priority_requests_validate_before_capture_and_keep_restore_distinct() {
+        use crate::{
+            application::settings::RuntimeSettingsSnapshot,
+            config::{Settings, SettingsRevision},
+        };
+        use std::time::Duration;
+
+        let mut settings = Settings::default();
+        settings.general.enabled = false;
+        let runtime = RuntimeHandle::start(&RuntimeSettingsSnapshot {
+            value: settings.into(),
+            persisted_revision: SettingsRevision::initial(),
+            runtime_revision: SettingsRevision::initial(),
+        });
+        for value in [
+            Value::Io(ProcessIoPrioritySetting::Default),
+            Value::Gpu(ProcessGpuPrioritySetting::Default),
+            Value::Memory(ProcessMemoryPrioritySetting::Default),
+            Value::DynamicBoost(ProcessDynamicPriorityBoostSetting::Default),
+        ] {
+            for restore in [false, true] {
+                let result =
+                    request_priority(&runtime, value, restore, || panic!("captured targets"));
+                assert!(matches!(
+                    result,
+                    Err(RuntimeCommandError::InvalidRequest(message))
+                        if message == t!("process_list.no_action_targets")
+                ));
+            }
+        }
+
+        let submit = |restore| {
+            request_priority(
+                &runtime,
+                Value::DynamicBoost(ProcessDynamicPriorityBoostSetting::Enabled),
+                restore,
+                Vec::new,
+            )
+            .expect("queue priority request")
+            .recv_timeout(Duration::from_secs(2))
+            .expect("priority reply")
+        };
+        assert!(submit(false).expect("empty batch").results.is_empty());
+        assert!(matches!(
+            submit(true),
+            Err(RuntimeCommandError::InvalidRequest(message))
+                if message == t!("process_list.no_override_to_restore")
+        ));
+        runtime.shutdown().expect("stop test runtime");
+    }
 
     #[test]
     #[ignore = "profiles live Process List reads with both GPU columns enabled"]

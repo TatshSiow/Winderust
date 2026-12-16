@@ -15,7 +15,7 @@ use crate::{
 };
 
 use super::process::{
-    apply_journaled_change, open_process_for_set_information, retained_process_error, ControlOwner,
+    acquire_set_information, apply_journaled_change, retained_process_error, ControlOwner,
     ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessRecoveryIntent,
     ProcessTargetKey, ShutdownFailures, TransitionFailure,
 };
@@ -271,7 +271,7 @@ impl CpuAllocationPlatform for WindowsCpuAllocationPlatform {
         target: &ProcessControlTarget,
         allow_cross_session_process_control: bool,
     ) -> Result<(ProcessIdentity, Self::Process), ProcessControlError> {
-        open_process_for_set_information(target, allow_cross_session_process_control)
+        acquire_set_information(target, allow_cross_session_process_control)
     }
 
     fn query_affinity(

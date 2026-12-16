@@ -8,10 +8,10 @@ use crate::{
     action_log::MUTATION_RECOVERY_BLOCKED,
     backend::crash_recovery::RecoveryIntent,
     config::{executable_path_key, ProcessGuardSettings},
-    foreground::{process_session_id, ProcessActionAccess, ProcessActionTarget},
+    foreground::{process_session_id, ProcessActionTarget},
     platform::windows::{
-        process::{self as windows_process, ProcessAccess},
-        verified_process::{classify_identity_failure, open_for_action, VerificationError},
+        process as windows_process, process_command,
+        verified_process::{classify_identity_failure, ProcessAction, VerificationError},
         ProcessOperationError,
     },
     win_util::WinHandle,
@@ -486,15 +486,24 @@ impl From<ProcessOperationError> for ProcessControlError {
     }
 }
 
+// The native fixtures and the CPU Limiter benchmark use this same verified
+// acquisition. Normal builds expose it only to the controllers below.
+#[cfg(any(test, feature = "runtime-benchmark"))]
 pub(crate) fn open_process_for_set_information(
+    target: &ProcessControlTarget,
+    allow_cross_session: bool,
+) -> Result<(ProcessIdentity, WinHandle), ProcessControlError> {
+    acquire_set_information(target, allow_cross_session)
+}
+
+pub(super) fn acquire_set_information(
     target: &ProcessControlTarget,
     allow_cross_session_process_control: bool,
 ) -> Result<(ProcessIdentity, WinHandle), ProcessControlError> {
     open_process_with_access(
         target,
         allow_cross_session_process_control,
-        ProcessAccess::SetInformation,
-        ProcessActionAccess::SetInformation,
+        ProcessAction::SetInformation,
     )
 }
 
@@ -505,8 +514,7 @@ pub(crate) fn open_process_for_thread_control(
     open_process_with_access(
         target,
         allow_cross_session_process_control,
-        ProcessAccess::SafetyOnly,
-        ProcessActionAccess::SafetyOnly,
+        ProcessAction::ThreadControl,
     )
 }
 
@@ -517,44 +525,40 @@ pub(crate) fn open_process_for_observation(
     open_process_with_access(
         target,
         allow_cross_session_process_control,
-        ProcessAccess::Observation,
-        ProcessActionAccess::SafetyOnly,
+        ProcessAction::Observation,
     )
 }
 
-pub(crate) fn open_process_for_thread_snapshot(
+pub(super) fn open_process_for_thread_snapshot(
     target: &ProcessControlTarget,
     allow_cross_session_process_control: bool,
 ) -> Result<(ProcessIdentity, WinHandle), ProcessControlError> {
     open_process_with_access(
         target,
         allow_cross_session_process_control,
-        ProcessAccess::ThreadSnapshot,
-        ProcessActionAccess::SafetyOnly,
+        ProcessAction::ThreadSnapshot,
     )
 }
 
-pub(crate) fn open_process_for_working_set_trim(
+pub(super) fn open_process_for_working_set_trim(
     target: &ProcessControlTarget,
     allow_cross_session_process_control: bool,
 ) -> Result<(ProcessIdentity, WinHandle), ProcessControlError> {
     open_process_with_access(
         target,
         allow_cross_session_process_control,
-        ProcessAccess::WorkingSetTrim,
-        ProcessActionAccess::TrimWorkingSet,
+        ProcessAction::WorkingSetTrim,
     )
 }
 
-pub(crate) fn open_process_for_termination(
+pub(super) fn open_process_for_termination(
     target: &ProcessControlTarget,
     allow_cross_session_process_control: bool,
 ) -> Result<(ProcessIdentity, WinHandle), ProcessControlError> {
     open_process_with_access(
         target,
         allow_cross_session_process_control,
-        ProcessAccess::Termination,
-        ProcessActionAccess::Terminate,
+        ProcessAction::Termination,
     )
 }
 
@@ -565,8 +569,7 @@ pub(super) fn open_process_for_restart(
     let (identity, process) = open_process_with_access(
         target,
         allow_cross_session_process_control,
-        ProcessAccess::Restart,
-        ProcessActionAccess::Terminate,
+        ProcessAction::Restart,
     )?;
     let current_session = process_session_id(std::process::id()).ok_or_else(|| {
         ProcessControlError::Unavailable("Winderust's Windows session is unavailable.".to_owned())
@@ -581,38 +584,61 @@ pub(super) fn open_process_for_restart(
     Ok((identity, process))
 }
 
-pub(crate) fn open_process_for_job_assignment(
+pub(super) fn open_process_for_job_assignment(
     target: &ProcessControlTarget,
     allow_cross_session_process_control: bool,
 ) -> Result<(ProcessIdentity, WinHandle), ProcessControlError> {
     open_process_with_access(
         target,
         allow_cross_session_process_control,
-        ProcessAccess::JobAssignment,
-        ProcessActionAccess::AssignToJob,
+        ProcessAction::JobAssignment,
     )
+}
+
+#[cfg(test)]
+pub(crate) fn assert_helper_access_denied(target: &ProcessControlTarget) {
+    for acquire in [
+        acquire_set_information,
+        open_process_for_thread_control,
+        open_process_for_observation,
+        open_process_for_thread_snapshot,
+        open_process_for_working_set_trim,
+        open_process_for_termination,
+        open_process_for_restart,
+        open_process_for_job_assignment,
+    ] {
+        for cross_session in [false, true] {
+            assert!(matches!(
+                acquire(target, cross_session),
+                Err(ProcessControlError::AccessDenied(_))
+            ));
+        }
+    }
+}
+
+/// The private action field limits command construction to this controller.
+pub(crate) struct ProcessCommand<'a> {
+    pub(crate) target: &'a ProcessControlTarget,
+    pub(crate) allow_cross_session: bool,
+    action: ProcessAction,
+}
+
+impl ProcessCommand<'_> {
+    pub(crate) fn action(&self) -> ProcessAction {
+        self.action
+    }
 }
 
 fn open_process_with_access(
     target: &ProcessControlTarget,
     allow_cross_session_process_control: bool,
-    desired_access: ProcessAccess,
-    action_access: ProcessActionAccess,
+    action: ProcessAction,
 ) -> Result<(ProcessIdentity, WinHandle), ProcessControlError> {
-    let (verified, handle) = open_for_action(
-        ProcessActionTarget {
-            id: target.id,
-            name: target.name.clone(),
-            executable_path: target.executable_path.clone(),
-            creation_time: target.creation_time,
-            session_id: None,
-            is_service_account: None,
-        },
-        allow_cross_session_process_control,
-        action_access,
-        target.guard_disabled,
-        |id| windows_process::open(id, desired_access),
-    )?;
+    let (verified, handle) = process_command::open(ProcessCommand {
+        target,
+        allow_cross_session: allow_cross_session_process_control,
+        action,
+    })?;
     let mut identity = ProcessIdentity::new(
         verified.id,
         verified.name,
@@ -717,7 +743,7 @@ mod tests {
                 .map_err(|error| error.to_string())?;
         let target = ProcessControlTarget::from_action_target(&target);
         let (_, retained) =
-            open_process_for_set_information(&target, false).map_err(|error| error.to_string())?;
+            acquire_set_information(&target, false).map_err(|error| error.to_string())?;
         let (_, observed) =
             open_process_for_observation(&target, false).map_err(|error| error.to_string())?;
         assert_eq!(windows_process::exit_confirmed(&retained), Ok(false));
@@ -733,7 +759,7 @@ mod tests {
             ProcessControlError::ProcessExited
         );
         assert!(matches!(
-            open_process_for_set_information(&target, false),
+            acquire_set_information(&target, false),
             Err(ProcessControlError::ProcessExited)
         ));
         Ok(())

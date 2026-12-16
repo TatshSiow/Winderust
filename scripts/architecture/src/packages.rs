@@ -11,15 +11,15 @@ use std::{
 #[cfg(test)]
 mod tests;
 
-struct Product {
+pub(super) struct Product {
     manifest: &'static str,
     owner: &'static str,
-    roots: &'static [(&'static str, &'static str, &'static str)],
+    pub(super) roots: &'static [(&'static str, &'static str, &'static str)],
 }
 
 // The host still contains all components. An extracted member needs its own
 // manifest, logical owner and scanned entry points before it can be used.
-const PRODUCTS: &[Product] = &[Product {
+pub(super) const PRODUCTS: &[Product] = &[Product {
     manifest: "Cargo.toml",
     owner: "host",
     roots: source::ROOTS,
@@ -49,6 +49,8 @@ struct Target {
 
 #[derive(Deserialize)]
 struct Dependency {
+    name: String,
+    rename: Option<String>,
     path: Option<PathBuf>,
 }
 
@@ -67,6 +69,7 @@ struct Node {
 
 #[derive(Deserialize)]
 struct Resolved {
+    name: String,
     pkg: String,
 }
 
@@ -92,6 +95,18 @@ fn canonical(path: &Path) -> Result<PathBuf, String> {
 
 fn check_member(root: &Path, product: &Product, package: &Package) -> Result<(), String> {
     let name = product.manifest;
+    if name != "Cargo.toml" {
+        let directory = Path::new(name).parent().unwrap();
+        if !directory.starts_with("crates")
+            || !product.roots.iter().all(|&(module, _, path)| {
+                !module.is_empty()
+                    && Path::new(path).starts_with(directory)
+                    && policy::owner(module) == product.owner
+            })
+        {
+            return Err(format!("unscanned member or mismatched owner in {name}"));
+        }
+    }
     let mut expected: BTreeSet<_> = product
         .roots
         .iter()
@@ -199,9 +214,21 @@ fn inspect(root: &Path, products: &[Product], data: &Metadata) -> Result<Invento
         let Some(from) = local.get(&package.id) else {
             continue;
         };
-        for path in package.dependencies.iter().filter_map(|d| d.path.as_ref()) {
-            let to = lookup(&path.join("Cargo.toml"))?;
-            graph.declared.insert(edge("declared", from, to)?);
+        for dep in &package.dependencies {
+            // The source inventory classifies these bindings by their Rust name.
+            if let Some(alias) = &dep.rename {
+                if matches!(
+                    dep.name.as_str(),
+                    "windows" | "windows-sys" | "winreg" | "cpui" | "cpui-test" | "rfd"
+                ) && alias.replace('-', "_") != dep.name.replace('-', "_")
+                {
+                    return Err(format!("renamed binding {} in {}", dep.name, from.manifest));
+                }
+            }
+            if let Some(path) = &dep.path {
+                let to = lookup(&path.join("Cargo.toml"))?;
+                graph.declared.insert(edge("declared", from, to)?);
+            }
         }
     }
 
@@ -217,6 +244,16 @@ fn inspect(root: &Path, products: &[Product], data: &Metadata) -> Result<Invento
             }
             if let (Some(from), Some(to)) = (local.get(&node.id), local.get(&dep.pkg)) {
                 graph.resolved.insert(edge("resolved", from, to)?);
+                if !to
+                    .roots
+                    .iter()
+                    .any(|&(module, kind, _)| kind == "lib" && module == dep.name)
+                {
+                    return Err(format!(
+                        "untracked library binding {} in {}",
+                        dep.name, from.manifest
+                    ));
+                }
             }
         }
     }

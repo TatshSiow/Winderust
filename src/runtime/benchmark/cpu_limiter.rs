@@ -37,8 +37,7 @@ use crate::{
     foreground::{process_runs_as_service_account_from_handle, query_process_image_path},
     platform::windows::{
         cpu_allocation as windows_cpu_allocation,
-        priority_efficiency as windows_priority_efficiency,
-        process::{self as windows_process, ProcessAccess},
+        priority_efficiency as windows_priority_efficiency, process as windows_process,
         runtime_benchmark as diagnostics,
     },
     power,
@@ -155,7 +154,7 @@ fn run(path: &Path) -> Result<(), String> {
             return Err(error);
         }
         check_kernel()?;
-        let own_process = windows_process::open(std::process::id(), ProcessAccess::SafetyOnly)
+        let own_process = windows_process::open_safety_only(std::process::id())
             .map_err(|e| format!("Open benchmark host: {e:?}"))?;
         let mut baseline = None;
         for pass in 0..PASSES {
@@ -280,7 +279,7 @@ fn placement(process: &WinHandle) -> Result<Placement, String> {
 }
 
 fn inspect_worker(worker: &Worker) -> Result<(SuspensionTarget, WinHandle, Placement), String> {
-    let process = windows_process::open(worker.child.id(), ProcessAccess::SafetyOnly)
+    let process = windows_process::open_safety_only(worker.child.id())
         .map_err(|e| format!("Open worker: {e:?}"))?;
     let path = query_process_image_path(&process).map_err(|e| format!("Worker image path: {e}"))?;
     let name = path
@@ -895,7 +894,7 @@ impl Drop for CpuWorkers {
 
 fn run_worker(count: usize) -> Result<(), String> {
     check_kernel()?;
-    let process = windows_process::open(std::process::id(), ProcessAccess::SafetyOnly)
+    let process = windows_process::open_safety_only(std::process::id())
         .map_err(|e| format!("Open worker CPU clock: {e:?}"))?;
     let started = Instant::now();
     let mut workers = CpuWorkers::start(count)?;

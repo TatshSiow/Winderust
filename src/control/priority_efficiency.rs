@@ -22,10 +22,9 @@ use crate::{
 };
 
 use super::process::{
-    open_process_for_set_information, restore_process_property_without_journal,
-    retained_process_error, ControlOwner, ProcessControlError, ProcessControlTarget,
-    ProcessIdentity, ProcessPropertyOwnership as PropertyOwnership, ProcessTargetKey,
-    ShutdownFailures,
+    acquire_set_information, restore_process_property_without_journal, retained_process_error,
+    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity,
+    ProcessPropertyOwnership as PropertyOwnership, ProcessTargetKey, ShutdownFailures,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -342,7 +341,7 @@ impl PriorityEfficiencyPlatform for WindowsPriorityEfficiencyPlatform {
         target: &ProcessControlTarget,
         allow_cross_session_process_control: bool,
     ) -> Result<(ProcessIdentity, Self::Process), ProcessControlError> {
-        open_process_for_set_information(target, allow_cross_session_process_control)
+        acquire_set_information(target, allow_cross_session_process_control)
     }
 
     fn query_priority(&mut self, process: &Self::Process) -> Result<u32, ProcessControlError> {

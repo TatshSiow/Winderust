@@ -127,6 +127,67 @@ fn w1_desktop_query_passes_but_direct_controller_and_native_writes_fail() {
     }
 }
 
+// Compile the rejected examples against real bindings, without running any native operation.
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../fixtures/native_wildcards.rs"]
+mod native_wildcards;
+
+#[test]
+fn w1_native_wildcards_cannot_hide_unqualified_acquisition() {
+    let scan = graph(include_str!("../fixtures/native_wildcards.rs"));
+    for caller in [
+        "desktop\tnative\tui#module",
+        "app\tnative\tapplication#bypass",
+    ] {
+        assert!(
+            scan.violations.keys().any(|id| id.contains(caller)
+                && id.ends_with("windows_sys::Win32::System::Threading::*")),
+            "{:?}",
+            scan.violations
+        );
+    }
+    let grouped =
+        graph("mod ui { use windows::Win32::{System::Threading::*, Foundation::HANDLE}; }");
+    assert!(grouped
+        .violations
+        .keys()
+        .any(|id| id.ends_with("windows::Win32::System::Threading::*")));
+    let allowed = graph(
+        "mod ui { use super::*; use windows_sys::Win32::System::Threading::GetCurrentProcessId; }",
+    );
+    assert!(allowed.violations.is_empty());
+}
+
+#[test]
+fn desktop_and_application_cannot_open_native_process_or_thread_handles() {
+    let scan = graph(
+        r#"
+        mod application {
+            use windows_sys::Win32::System::Threading::OpenProcess as acquire;
+            fn bypass() { let _ = acquire; }
+        }
+        mod ui { fn bypass() { let _ = windows_sys::Win32::System::Threading::OpenThread; } }
+        mod platform { mod windows { mod process {
+            fn acquire() { let _ = windows_sys::Win32::System::Threading::OpenProcess; }
+        } } }
+    "#,
+    );
+    for (caller, api) in [
+        ("application#bypass", "OpenProcess"),
+        ("ui#bypass", "OpenThread"),
+    ] {
+        assert!(scan
+            .violations
+            .keys()
+            .any(|key| key.contains(caller) && key.ends_with(api)));
+    }
+    assert!(!scan
+        .violations
+        .keys()
+        .any(|key| key.contains("process#acquire")));
+}
+
 #[test]
 fn w1_follows_grouped_imports_reexports_and_relative_aliases() {
     let scan = graph(

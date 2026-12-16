@@ -18,3 +18,4 @@ toml = "0.8"
 
 [dev-dependencies]
 tempfile = { version = "3", default-features = false }
+windows-sys = { version = "0.101.0", features = ["Win32_System_Threading"] }

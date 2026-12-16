@@ -7,13 +7,12 @@ use crate::{
     application::{
         priority_control::{Kind, Value},
         process_list_values::{
-            is_default, live_action_available, read_current, snapshot_target, value_kind,
-            CurrentControls,
+            is_default, live_action_available, read_current, request_priority, snapshot_target,
+            value_kind, CurrentControls,
         },
         SettingsEditor,
     },
-    config::{ProcessDynamicPriorityBoostSetting, ProcessGuardSettings},
-    control::dynamic_priority_boost::DynamicPriorityBoostState,
+    config::ProcessGuardSettings,
     foreground::{self, ProcessInfo},
     runtime::automation::{
         ProcessControlActionReceiver, ProcessListSetting, RuntimeFeatureStatus, RuntimeHandle,
@@ -866,7 +865,6 @@ fn request(
             .map(|p| snapshot_target(p, guard))
             .collect()
     };
-    let unsupported = || t!("process_list.no_action_targets").into_owned();
     match action {
         Action::Efficiency(value) => runtime.request_efficiency_mode_action(targets(), value),
         Action::RestoreEfficiency(value) => runtime.request_restore_process_list_setting(
@@ -881,38 +879,9 @@ fn request(
                 .map(|p| snapshot_target(p, guard))
                 .collect(),
         ),
-        Action::Priority(value) | Action::RestorePriority(value) => {
-            let setting = match value {
-                Value::Process(value) => ProcessListSetting::ProcessPriority(value),
-                Value::Thread(value) => ProcessListSetting::ThreadPriority(value),
-                Value::Io(value) => {
-                    ProcessListSetting::IoPriority(value.priority().ok_or_else(unsupported)?)
-                }
-                Value::Gpu(value) => {
-                    ProcessListSetting::GpuPriority(value.priority().ok_or_else(unsupported)?)
-                }
-                Value::Memory(value) => {
-                    ProcessListSetting::MemoryPriority(value.priority().ok_or_else(unsupported)?)
-                }
-                Value::DynamicBoost(value) => {
-                    ProcessListSetting::DynamicPriorityBoost(match value {
-                        ProcessDynamicPriorityBoostSetting::Enabled => {
-                            DynamicPriorityBoostState::Enabled
-                        }
-                        ProcessDynamicPriorityBoostSetting::Disabled => {
-                            DynamicPriorityBoostState::Disabled
-                        }
-                        ProcessDynamicPriorityBoostSetting::Default => return Err(unsupported()),
-                    })
-                }
-            };
-            if matches!(action, Action::RestorePriority(_)) {
-                runtime.request_restore_process_list_setting(targets(), setting)
-            } else {
-                runtime.request_process_list_setting(targets(), setting)
-            }
-        }
-        _ => return Err(unsupported()),
+        Action::Priority(value) => request_priority(runtime, value, false, targets),
+        Action::RestorePriority(value) => request_priority(runtime, value, true, targets),
+        _ => return Err(t!("process_list.no_action_targets").into_owned()),
     }
     .map_err(|error| error.to_string())
 }

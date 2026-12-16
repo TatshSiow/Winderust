@@ -442,7 +442,7 @@ where
         self.thaw_keep_key(&key, true)
     }
 
-    pub(crate) fn set_cpu_limiter_phase(
+    pub(super) fn set_cpu_limiter_phase(
         &mut self,
         target: &SuspensionTarget,
         frozen: bool,
@@ -505,7 +505,7 @@ where
         }
     }
 
-    pub(crate) fn cpu_limiter_job_contains(
+    pub(super) fn cpu_limiter_job_contains(
         &mut self,
         owner: &SuspensionTarget,
         candidate: &SuspensionTarget,
@@ -522,7 +522,7 @@ where
         )
     }
 
-    pub(crate) fn release_cpu_limiter_target(
+    pub(super) fn release_cpu_limiter_target(
         &mut self,
         target: &SuspensionTarget,
         force: bool,
