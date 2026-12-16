@@ -13,7 +13,6 @@ use crate::{
     memory_units::MEBIBYTE,
 };
 
-#[cfg(test)]
 mod ordering;
 mod priorities;
 #[cfg(test)]

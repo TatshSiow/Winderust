@@ -34,17 +34,7 @@ pub(crate) enum PriorityState {
 
 impl PriorityState {
     pub(crate) fn sort_key(self) -> i8 {
-        // Memory Priority is declared low to high. Other priority settings run high to low.
-        match self {
-            Self::Value(Value::Process(v)) => -(v as i8),
-            Self::Value(Value::Thread(v)) => -(v as i8),
-            Self::Value(Value::Io(v)) => -(v as i8),
-            Self::Value(Value::Gpu(v)) => -(v as i8),
-            Self::Value(Value::Memory(v)) => v as i8,
-            Self::Value(Value::DynamicBoost(v)) => -(v as i8),
-            Self::EfficiencyMode(enabled) => i8::from(enabled),
-            Self::Mixed => i8::MAX,
-        }
+        super::ordering::sort_key(self)
     }
 }
 
