@@ -1,6 +1,5 @@
 use crate::{
-    config::ProcessGuardSettings,
-    foreground::{process_session_id, ProcessInfo},
+    config::ProcessGuardSettings, foreground::process_session_id, process_values::ProcessInfo,
 };
 
 mod classification;
@@ -20,27 +19,6 @@ pub(crate) fn skip_priority_target(process_id: u32, current_process_id: u32) -> 
     process_id == 0
         || process_id == current_process_id
         || crate::backend::is_helper_process(process_id)
-}
-
-#[derive(Default)]
-struct PriorityEligibilityRow {
-    builtin_name: Option<Option<&'static str>>,
-    allow_default: Option<bool>,
-}
-
-/// Only facts derived from the current pass's exact catalog rows belong here.
-/// Live session checks, Process Guard settings and access requirements stay at the caller.
-#[derive(Default)]
-pub(crate) struct PriorityEligibility(Vec<PriorityEligibilityRow>);
-
-impl PriorityEligibility {
-    fn row(&mut self, index: usize) -> &mut PriorityEligibilityRow {
-        if self.0.len() <= index {
-            self.0
-                .resize_with(index + 1, PriorityEligibilityRow::default);
-        }
-        &mut self.0[index]
-    }
 }
 
 /// The common preflight for automatic claims. The controller still validates
@@ -275,11 +253,14 @@ mod tests {
             classifier.classify(0, &unverified_row, path),
             Some((background, false))
         );
-        let cached_rows = &observations.priority_eligibility.0;
-        assert_eq!(cached_rows[0].builtin_name, Some(Some("winlogon.exe")));
-        assert_eq!(cached_rows[0].allow_default, Some(true));
-        assert_eq!(cached_rows[1].builtin_name, Some(None));
-        assert_eq!(cached_rows[1].allow_default, Some(false));
+        assert_eq!(
+            classifier.builtin_name(0, &catalog[0]),
+            Some("winlogon.exe")
+        );
+        assert_eq!(
+            classifier.classify(0, &catalog[0], path),
+            Some((background, true))
+        );
     }
 
     #[test]

@@ -259,9 +259,8 @@ fn process_tree_excludes_children_older_than_a_reused_parent_pid() {
     );
 }
 
-#[test]
-fn protected_processes_match_foreground_and_visible_apps_by_pid_or_path() {
-    let process = |id, path: &str| ProcessInfo {
+fn window_owner(id: u32, path: &str) -> ProcessInfo {
+    ProcessInfo {
         id,
         creation_time: Some(u64::from(id)),
         parent_id: None,
@@ -272,20 +271,30 @@ fn protected_processes_match_foreground_and_visible_apps_by_pid_or_path() {
         can_set_information: true,
         name: "app.exe".to_owned(),
         image_path: Some(PathBuf::from(path)),
-    };
+    }
+}
+
+#[test]
+fn protected_processes_match_foreground_and_visible_apps_by_pid_or_path() {
     let processes = [
-        process(42, r"C:\Apps\Foreground\app.exe"),
-        process(77, r"C:\Apps\Visible\app.exe"),
+        window_owner(42, r"C:\Apps\Foreground\app.exe"),
+        window_owner(77, r"C:\Apps\Visible\app.exe"),
     ];
-    let protected =
-        ProtectedProcesses::capture(&processes, Some(42), BTreeSet::from([77]), None, None);
+    let protected = ProtectedProcesses::capture(
+        &processes,
+        Some(42),
+        BTreeSet::from([77]),
+        None,
+        None,
+        verified_process_executable_path,
+    );
 
     assert!(protected.contains(42, Path::new(r"C:\Apps\helper.exe")));
     assert!(protected.contains(77, Path::new(r"C:\Apps\helper.exe")));
     assert!(protected.contains(99, Path::new(r"c:\apps\visible\APP.EXE")));
     assert!(!protected.contains(99, Path::new(r"D:\Other\app.exe")));
 
-    let mut candidate = process(99, r"D:\Other\app.exe");
+    let mut candidate = window_owner(99, r"D:\Other\app.exe");
     candidate.image_path = None;
     assert!(protected.may_contain(&candidate));
     candidate.name = "unrelated.exe".to_owned();
@@ -296,47 +305,35 @@ fn protected_processes_match_foreground_and_visible_apps_by_pid_or_path() {
     candidate.image_path = Some(PathBuf::from(r"C:\Apps\Visible\app.exe"));
     assert!(protected.may_contain(&candidate));
 
-    let unprotected = ProtectedProcesses::capture(&processes, None, BTreeSet::new(), None, None);
+    let unprotected = ProtectedProcesses::capture(
+        &processes,
+        None,
+        BTreeSet::new(),
+        None,
+        None,
+        verified_process_executable_path,
+    );
     assert!(!unprotected.contains(42, Path::new(r"C:\Apps\Foreground\app.exe")));
 }
 
 #[test]
-fn visible_path_changes_ignore_order_and_duplicate_owners_but_keep_raw_spelling() {
-    let windows = |paths: &[&str]| ProtectedProcesses {
-        executable_paths: paths.iter().map(PathBuf::from).collect(),
-        ..Default::default()
-    };
-    let a = r"C:\Apps\a.exe";
-    let b = r"C:\Apps\b.exe";
-    let old = windows(&[a, b, a]);
-    assert_eq!(old.added_window_paths(&old), (vec![], false));
-    assert_eq!(windows(&[b, a]).added_window_paths(&old), (vec![], false));
-    assert_eq!(windows(&[a]).added_window_paths(&old), (vec![], true));
-
-    let c = r"C:\Apps\c.exe";
-    let next = windows(&[b, c, c, a]);
-    let (added, removed) = next.added_window_paths(&old);
-    assert!(!removed);
-    assert_eq!(added, [1]);
-    assert_eq!(
-        next.window_path_match(Path::new(a), Some(&added)),
-        (false, true)
-    );
-    assert_eq!(
-        next.window_path_match(Path::new(c), Some(&added)),
-        (true, true)
-    );
-    let respelled = windows(&["C:/Apps/a.exe", r"C:\Apps\B.exe"]);
-    assert_eq!(respelled.added_window_paths(&old), (vec![0, 1], true));
-}
-
-#[test]
 fn visible_path_matches_recheck_filesystem_dependent_comparisons() {
-    // The invalid directory keeps canonicalization failures deterministic.
-    let mut windows = ProtectedProcesses {
-        executable_paths: vec![r"C:\<missing>\ä.exe".into(), r"C:\<missing>\b.exe".into()],
-        ..Default::default()
+    let capture = |rows: &[ProcessInfo]| {
+        ProtectedProcesses::capture(
+            rows,
+            None,
+            rows.iter().map(|row| row.id).collect::<BTreeSet<_>>(),
+            None,
+            None,
+            verified_process_executable_path,
+        )
     };
+    // The invalid directory keeps canonicalization failures deterministic.
+    let mut rows = vec![
+        window_owner(2, r"C:\<missing>\ä.exe"),
+        window_owner(3, r"C:\<missing>\b.exe"),
+    ];
+    let visible = capture(&rows);
     for (path, expected, stable) in [
         (r"C:\<missing>\ä.exe", true, true),
         ("C:/<missing>/b.exe", true, true),
@@ -346,16 +343,25 @@ fn visible_path_matches_recheck_filesystem_dependent_comparisons() {
         (r"C:\<missing>\Ä.exe", false, false),
     ] {
         let path = Path::new(path);
-        assert_eq!(windows.contains(1, path), expected);
-        assert_eq!(windows.window_path_match(path, None), (expected, stable));
+        assert_eq!(visible.contains(1, path), expected);
+        assert_eq!(
+            visible.window_path_match(path, None, executable_path_match),
+            (expected, stable)
+        );
     }
-    let exact = Path::new(r"C:\<missing>\B.exe");
-    windows.executable_paths.push(exact.into());
+    let exact = r"C:\<missing>\B.exe";
+    rows.push(window_owner(4, exact));
     // The first positive ends the search even when a later match would be stable.
-    assert_eq!(windows.window_path_match(exact, None), (true, false));
-    let exact = Path::new(r"C:\<missing>\Ä.exe");
-    windows.executable_paths.push(exact.into());
-    assert_eq!(windows.window_path_match(exact, None), (true, true));
+    assert_eq!(
+        capture(&rows).window_path_match(Path::new(exact), None, executable_path_match),
+        (true, false)
+    );
+    let exact = r"C:\<missing>\Ä.exe";
+    rows.push(window_owner(5, exact));
+    assert_eq!(
+        capture(&rows).window_path_match(Path::new(exact), None, executable_path_match),
+        (true, true)
+    );
 }
 
 #[test]
@@ -632,6 +638,7 @@ fn observed_image_and_visible_siblings_require_the_captured_generation() {
             BTreeSet::from([id]),
             None,
             None,
+            verified_process_executable_path,
         )
     };
     observed.image_path = None;

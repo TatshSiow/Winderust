@@ -17,6 +17,45 @@ fn process(id: u32, app: &str) -> ProcessInfo {
 }
 
 #[test]
+fn isolated_owners_do_not_reuse_or_replace_shared_priority_history() {
+    let mut pass =
+        CycleObservations::with_processes(vec![process(1, "owner.exe"), process(2, "alias.exe")])
+            .with_visible_windows(BTreeSet::from([1]));
+    let catalog = pass.processes_with_paths().unwrap();
+    let owners = pass.visible_window_process_ids().unwrap();
+    pass.sources.verified_path = |row| {
+        assert_eq!(row.id, 1);
+        row.image_path.as_deref().map(std::borrow::Cow::Borrowed)
+    };
+    pass.sources.priority_path_match = |candidate, path| {
+        assert!(candidate.ends_with("owner.exe"));
+        assert!(path.ends_with("alias.exe"));
+        (true, true)
+    };
+    let shared = pass.priority_visible_processes(&catalog, true).unwrap();
+    let alias = &catalog[1];
+    let path = alias.image_path.as_deref().unwrap();
+    assert!(pass.priority_visible_match(&shared, 1, &alias.clone(), path));
+    assert_eq!(pass.priority_windows.cached(1), None);
+    assert!(pass.priority_visible_match(&shared, 1, alias, path));
+
+    pass.sources.priority_path_match = |_, _| panic!("the shared match should remain cached");
+    pass.sources.verified_path = |row| {
+        assert_eq!(row.id, 1);
+        None
+    };
+    let isolated = pass.protected_processes(&catalog, owners);
+    assert!(isolated.contains(1, path));
+    assert!(!isolated.contains(2, catalog[0].image_path.as_deref().unwrap()));
+
+    pass.sources.verified_path = |_| panic!("the shared snapshot is complete");
+    let cached = pass.priority_visible_processes(&catalog, true).unwrap();
+    assert!(Arc::ptr_eq(&shared, &cached));
+    assert!(pass.priority_visible_match(&cached, 1, alias, path));
+    assert!(pass.take_priority_visibility().is_some());
+}
+
+#[test]
 fn focus_passes_match_full_visibility_as_owners_and_processes_change() {
     let mut rows = vec![
         process(1, "a.exe"),

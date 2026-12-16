@@ -1311,11 +1311,9 @@ impl RuntimeCore {
             return (false, None);
         };
         let workload = observations.adaptive_workload(&processes);
-        let cpu_sample = observations.adaptive_cpu_sample(&workload);
         let identity = workload.get(&id).map(|&creation| (id, creation));
-        let foreground_cpu_percent = self
-            .adaptive_foreground_cpu_history
-            .update(workload, cpu_sample);
+        let foreground_cpu_percent =
+            observations.foreground_cpu_usage(&mut self.adaptive_foreground_cpu_history, workload);
         let changed = identity.is_some() && identity != self.adaptive_foreground_identity;
         if identity.is_some() {
             self.adaptive_foreground_identity = identity;

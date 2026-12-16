@@ -3,6 +3,8 @@ mod action_log_tests;
 pub(crate) mod automation;
 #[cfg(feature = "runtime-benchmark")]
 pub(crate) mod benchmark;
+#[cfg(test)]
+mod observation_tests;
 pub(crate) mod observations;
 #[cfg(feature = "runtime-benchmark")]
 pub(crate) mod pressure_trace;

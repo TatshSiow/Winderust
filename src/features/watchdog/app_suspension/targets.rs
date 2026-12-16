@@ -13,7 +13,7 @@ use crate::{
     features::priority_control::PriorityProcessTier,
     foreground::{
         process_list::{catalog_process_executable_path, verified_process_executable_path},
-        process_session_id, same_executable_path, ProtectedProcesses,
+        process_session_id, same_executable_path,
     },
     runtime::observations::CycleObservations,
 };
@@ -63,6 +63,7 @@ impl AppSuspensionManager {
                 policy.suspend_visible_window_apps != policy.suspend_background_apps
             })
             .then(|| observations.visible_window_process_ids());
+        let read_owners = observations.window_owner_reader();
         let processes = observations
             .processes_for_path_matching(|process| {
                 process.id == foreground_process_id || matches_enabled_name(&process.name)
@@ -80,13 +81,7 @@ impl AppSuspensionManager {
             )
         };
         let visible_processes = match window_owners {
-            Some(Ok(window_owners)) => Some(ProtectedProcesses::capture(
-                &processes,
-                None,
-                window_owners,
-                None,
-                None,
-            )),
+            Some(Ok(window_owners)) => Some(read_owners(&processes, window_owners)),
             Some(Err(_)) => {
                 return Err(TargetObservationFailure::VisibleWindowsUnknown(
                     self.targets_to_release_without_visibility(
