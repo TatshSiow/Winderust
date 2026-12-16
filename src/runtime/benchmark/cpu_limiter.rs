@@ -125,7 +125,8 @@ fn run(path: &Path) -> Result<(), String> {
                 .to_owned(),
         );
     }
-    let mut recovery = crash_recovery::RecoveryClient::start();
+    // Benchmarks run before Host logging starts and inspect startup_error directly.
+    let mut recovery = crash_recovery::RecoveryClient::start(|_| {});
     let mut report = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "release_build": !cfg!(debug_assertions),

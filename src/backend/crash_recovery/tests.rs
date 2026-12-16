@@ -77,9 +77,7 @@ fn watchdog_handoff_reserves_the_mutex_through_the_operation() -> std::io::Resul
     })
 }
 
-#[test]
-fn recovery_helper_is_rejected_by_every_process_control_acquisition() {
-    use crate::control::process::{self, ProcessControlTarget};
+pub(crate) fn with_test_watchdog(check: impl FnOnce(u32)) {
     // Holding the journal lock also verifies protection never tries to re-lock it.
     let _runtime = RUNTIME.lock().unwrap();
     struct RestoreId(u32);
@@ -89,22 +87,24 @@ fn recovery_helper_is_rejected_by_every_process_control_acquisition() {
         }
     }
     let _restore = RestoreId(WATCHDOG_PROCESS_ID.swap(u32::MAX, Ordering::Relaxed));
-    let target = ProcessControlTarget::automatic(
-        u32::MAX,
-        "renamed-helper.exe".into(),
-        r"C:/Apps/renamed-helper.exe".into(),
-        1,
-    );
-    assert!(is_watchdog_process(target.id));
-    assert!(!is_watchdog_process(0));
-    assert!(!is_watchdog_process(std::process::id()));
-    let current = std::process::id();
-    let skip = crate::features::priority_control::skip_priority_target;
-    assert!(skip(target.id, current));
-    assert!(skip(current, current));
-    assert!(skip(0, current));
-    assert!(!skip(current.wrapping_add(1), current));
-    process::assert_helper_access_denied(&target);
+    check(u32::MAX);
+}
+
+#[test]
+fn recovery_helper_is_rejected_by_every_process_control_acquisition() {
+    use crate::control::process::{self, ProcessControlTarget};
+    with_test_watchdog(|id| {
+        let target = ProcessControlTarget::automatic(
+            id,
+            "renamed-helper.exe".into(),
+            r"C:/Apps/renamed-helper.exe".into(),
+            1,
+        );
+        assert!(is_watchdog_process(target.id));
+        assert!(!is_watchdog_process(0));
+        assert!(!is_watchdog_process(std::process::id()));
+        process::assert_helper_access_denied(&target);
+    });
 }
 
 struct FrozenJobCleanup {
@@ -202,7 +202,12 @@ fn test_runtime(mut child: Child) -> Result<RecoveryRuntime, String> {
         .ok_or_else(|| "The recovery helper stdout pipe is unavailable.".to_owned())?;
     Ok(RecoveryRuntime {
         child,
-        transport: RecoveryTransport::start(stdin, BufReader::new(stdout), Duration::from_secs(2))?,
+        transport: RecoveryTransport::start(
+            stdin,
+            BufReader::new(stdout),
+            Duration::from_secs(2),
+            |_| {},
+        )?,
         next_intent_id: 1,
     })
 }
@@ -832,11 +837,35 @@ fn stale_adaptive_cleanup_runs_despite_unrelated_replay_failure() {
 }
 
 #[test]
+fn watchdog_reports_rejection_and_keeps_the_pipe_usable() {
+    let mut rejected = Vec::new();
+    let mut output = Vec::new();
+    run_watchdog_loop(
+        Cursor::new(b"invalid\n{\"command\":\"forget_power_plan\"}\n"),
+        &mut output,
+        |diagnostic| match diagnostic {
+            RecoveryDiagnostic::Rejected(message) => rejected.push(message.to_owned()),
+            _ => panic!("unexpected watchdog diagnostic"),
+        },
+        |_| Ok(()),
+        |has_entries| {
+            assert!(!has_entries);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(rejected.len(), 1);
+    assert!(rejected[0].starts_with("Invalid recovery command:"));
+    assert_eq!(output, format!("error:{}\nok\n", rejected[0]).as_bytes());
+}
+
+#[test]
 fn watchdog_attempts_adaptive_cleanup_with_an_empty_journal() {
     let mut cleanup_calls = 0;
     run_watchdog_loop(
         std::io::empty(),
         std::io::sink(),
+        |_| panic!("unexpected watchdog diagnostic"),
         |_| panic!("the journal is empty"),
         |had_replay_entries| {
             assert!(!had_replay_entries);
@@ -1599,6 +1628,7 @@ fn live_nonreplying_watchdog_cannot_block_transport_or_shutdown() {
         child.child.stdin.take().unwrap(),
         BufReader::new(child.child.stdout.take().unwrap()),
         Duration::from_millis(50),
+        |_| {},
     )
     .unwrap();
     let started = Instant::now();
@@ -1655,6 +1685,7 @@ fn blocked_write_times_out_and_late_ack_cannot_acknowledge_another_command() {
         },
         Cursor::new(b"ok\n"),
         Duration::from_millis(50),
+        |_| {},
     )
     .unwrap();
     let command = RecoveryCommand::Cancel { id: 9 };
@@ -1680,6 +1711,7 @@ fn explicit_watchdog_rejection_does_not_poison_a_synchronized_transport() {
         Vec::new(),
         Cursor::new(b"error:rejected\nok\n"),
         Duration::from_secs(1),
+        |_| {},
     )
     .unwrap();
     assert_eq!(
@@ -1790,6 +1822,7 @@ fn watchdog_frames_are_flushed_individually_and_replies_cannot_be_reused() {
     run_watchdog_loop(
         Cursor::new(&pipe.bytes),
         &mut output,
+        |_| panic!("unexpected watchdog diagnostic"),
         |_| Ok(()),
         |has_entries| {
             assert!(!has_entries);

@@ -91,6 +91,17 @@ static STARTUP_ERROR: OnceLock<String> = OnceLock::new();
 #[cfg(feature = "recovery-smoke")]
 pub(crate) mod smoke;
 
+/// Read-only notifications. Host owns logging and supplies a sink before any pipe starts.
+pub(crate) enum RecoveryDiagnostic<'a> {
+    StartupFailed(&'a str),
+    Unresolved(&'a str),
+    Rejected(&'a str),
+    Uncertain(&'a str),
+    LateResult(&'static str),
+}
+
+type Report = fn(RecoveryDiagnostic<'_>);
+
 #[derive(Debug)]
 struct RecoveryRuntime {
     child: Child,
@@ -295,8 +306,9 @@ impl RecoveryIntent {
             runtime.transport.block(|| error.to_owned());
             return Err(error.to_owned());
         };
+        let report = runtime.transport.report;
         retain_pending_recovery(runtime, self.id, &entry, reason, |message| {
-            super::diagnostics::error("recovery.mutation.unresolved", message);
+            report(RecoveryDiagnostic::Unresolved(&message));
         });
         Ok(())
     }
@@ -443,45 +455,37 @@ fn with_named_watchdog_handoff<T>(
     Ok(work())
 }
 
-pub(crate) fn run_watchdog_if_requested() -> bool {
+pub(crate) fn run_watchdog_if_requested(
+    open_diagnostics: impl FnOnce() -> Report,
+) -> Option<Result<(), String>> {
     if std::env::args_os()
         .nth(1)
         .is_none_or(|argument| argument != WATCHDOG_ARGUMENT)
     {
-        return false;
+        return None;
     }
-    super::diagnostics::initialize("winderust-recovery");
+    let report = open_diagnostics();
     // Take ownership before acknowledging any mutation, and hold it through recovery.
-    let recovery = match with_watchdog_handoff(|| {
-        run_watchdog_loop(
-            BufReader::new(std::io::stdin()),
-            std::io::stdout(),
-            |_| Ok(()),
-            |_| delete_stale_inactive_adaptive_plans(),
-        )
-    }) {
-        Ok(outcome) => outcome,
-        Err(error) => Err(format!("Could not acquire the recovery handoff: {error}")),
-    };
-    if let Err(error) = recovery {
-        super::diagnostics::error(
-            "recovery.watchdog.failed",
-            format_args!("Crash recovery failed: {error}"),
-        );
-        super::diagnostics::finish();
-        std::process::exit(2);
-    }
-    super::diagnostics::event(
-        "recovery.watchdog.finished",
-        "Recovery helper finished restoration.",
-    );
-    super::diagnostics::finish();
-    true
+    Some(
+        match with_watchdog_handoff(|| {
+            run_watchdog_loop(
+                BufReader::new(std::io::stdin()),
+                std::io::stdout(),
+                report,
+                |_| Ok(()),
+                |_| delete_stale_inactive_adaptive_plans(),
+            )
+        }) {
+            Ok(outcome) => outcome,
+            Err(error) => Err(format!("Could not acquire the recovery handoff: {error}")),
+        },
+    )
 }
 
 fn run_watchdog_loop(
     mut input: impl BufRead,
     mut output: impl Write,
+    mut report: impl FnMut(RecoveryDiagnostic<'_>),
     mut authorize: impl FnMut(&RecoveryCommand) -> Result<(), String>,
     mut cleanup: impl FnMut(bool) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -508,7 +512,7 @@ fn run_watchdog_loop(
         let sent = match result {
             Ok(()) => output.write_all(b"ok\n"),
             Err(error) => {
-                super::diagnostics::error("recovery.protocol.rejected", &error);
+                report(RecoveryDiagnostic::Rejected(&error));
                 writeln!(output, "error:{error}")
             }
         };
@@ -667,11 +671,13 @@ pub(crate) struct RecoveryClient {
 }
 
 impl RecoveryClient {
-    pub(crate) fn start() -> Self {
-        match initialize_inner() {
+    pub(crate) fn start(report: Report) -> Self {
+        match initialize_inner(report) {
             Ok(()) => Self { active: true },
             Err(error) => {
-                set_startup_error(format!("Crash recovery protection is unavailable: {error}"));
+                let message = format!("Crash recovery protection is unavailable: {error}");
+                report(RecoveryDiagnostic::StartupFailed(&message));
+                let _ = STARTUP_ERROR.set(message);
                 Self { active: false }
             }
         }
@@ -725,12 +731,12 @@ impl Drop for RecoveryClient {
     }
 }
 
-fn initialize_inner() -> Result<(), String> {
+fn initialize_inner(report: Report) -> Result<(), String> {
     let (child, stdin, stdout) = spawn_watchdog()?;
     let watchdog_id = child.id();
     let mut runtime = RecoveryRuntime {
         child,
-        transport: RecoveryTransport::start(stdin, stdout, Duration::from_secs(2))?,
+        transport: RecoveryTransport::start(stdin, stdout, Duration::from_secs(2), report)?,
         next_intent_id: 1,
     };
     let mut current = RUNTIME
@@ -1836,11 +1842,6 @@ fn fnv1a64(input: impl IntoIterator<Item = u16>) -> u64 {
     hash
 }
 
-fn set_startup_error(error: String) {
-    super::diagnostics::error("recovery.watchdog.start_failed", &error);
-    let _ = STARTUP_ERROR.set(error);
-}
-
 unsafe extern "system" {
     fn NtQueryInformationProcess(
         process_handle: HANDLE,
@@ -1859,3 +1860,5 @@ unsafe extern "system" {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::with_test_watchdog;

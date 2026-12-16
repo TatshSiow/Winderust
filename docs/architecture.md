@@ -245,7 +245,14 @@ and limits of source analysis.
   within a pass. `wake.rs` handles the shared wait and input hooks,
   `status.rs` publishes status and `requirements.rs` defines feature
   requirements and refresh intervals.
+- Host selects the recovery modes before normal startup. With `recovery-smoke`, the
+  [scenario driver](../src/recovery_smoke_driver.rs) dispatches verified fixture requests
+  and coordinates the Runtime command and App shutdown sequence. [Fixture operations](../src/backend/crash_recovery/smoke.rs)
+  stay in Control, including target verification, helper operations and process placement.
 - `src/backend/crash_recovery.rs` owns the watchdog lifecycle and native restoration.
+  The active mode creates one client. The production controllers share its protected state.
+  Host supplies a diagnostic callback at startup and owns logger initialization and flushing.
+  The callback carries events only. It grants no access to the pipe, native handles or journal.
   `src/backend/crash_recovery/transport.rs` handles ordered pipe requests, replies,
   timeout diagnostics and connection blocking. `src/backend/crash_recovery/journal.rs` groups entries
   by target and property, compacts committed changes and determines the baseline

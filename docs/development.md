@@ -122,7 +122,10 @@ measurements under `target/`.
 
 ## Recovery subprocess tests
 
-The optional recovery harness launches the actual executable as a fixture parent and helper. It verifies native
+The optional recovery harness launches the actual executable as a fixture parent and helper.
+The [Host driver](../src/recovery_smoke_driver.rs) dispatches the scenario before normal startup.
+The [Control fixtures](../src/backend/crash_recovery/smoke.rs) retain target verification and native operations.
+The harness verifies native
 Process Priority restoration after pipe EOF or forced parent termination. It also verifies that the runtime
 restores Process Priority before finishing recovery on clean exit, with no helper replay. For the CPU Sets case,
 the test driver sets a default CPU Set on its owned child. The fixture parent clears it under a pending intent.
