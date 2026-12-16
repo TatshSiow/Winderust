@@ -28,9 +28,9 @@ use crate::{
     bottleneck_classifier::{BottleneckClassifier, BottleneckSnapshot},
     config::{
         AccentColorSource, AppThemeMode, CpuAllocationSettings, PowerPlanSettings,
-        PowerSourceProfile, ProcessGpuPriority, ProcessIoPriority, ProcessMemoryPriority,
-        ProcessPrioritySetting, ProcessThreadPrioritySetting, Settings, CHECK_INTERVAL_MAX_MS,
-        CHECK_INTERVAL_MIN_MS,
+        PowerSourceProfile, ProcessDynamicPriorityBoostSetting, ProcessGpuPriority,
+        ProcessIoPriority, ProcessMemoryPriority, ProcessPrioritySetting,
+        ProcessThreadPrioritySetting, Settings, CHECK_INTERVAL_MAX_MS, CHECK_INTERVAL_MIN_MS,
     },
     control::{
         cpu_allocation::CpuAllocationCoordinator,
@@ -230,6 +230,33 @@ pub(crate) enum ProcessListSetting {
     IoPriority(ProcessIoPriority),
     GpuPriority(ProcessGpuPriority),
     MemoryPriority(ProcessMemoryPriority),
+}
+
+impl ProcessListSetting {
+    pub(crate) fn dynamic_priority_boost(
+        value: ProcessDynamicPriorityBoostSetting,
+    ) -> Option<Self> {
+        value
+            .disabled_flag()
+            .map(DynamicPriorityBoostState::from_disabled)
+            .map(Self::DynamicPriorityBoost)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn process_list_boost_preserves_explicit_states() {
+    use ProcessDynamicPriorityBoostSetting as Setting;
+
+    for (value, expected) in [
+        (Setting::Enabled, DynamicPriorityBoostState::Enabled),
+        (Setting::Disabled, DynamicPriorityBoostState::Disabled),
+    ] {
+        assert!(matches!(
+            ProcessListSetting::dynamic_priority_boost(value),
+            Some(ProcessListSetting::DynamicPriorityBoost(state)) if state == expected
+        ));
+    }
 }
 
 enum ProcessControlCommand {
