@@ -987,6 +987,7 @@ process_priority:
   at_launch_path_placeholder: "Enter a full .exe path or search running apps"
   at_launch_reconcile_failed: "Settings were saved, but Windows could not apply every At launch change. %{error}"
   at_launch_invalid: "At launch requires a full .exe path and at least one supported priority. Check “%{path}”."
+  at_launch_identity_unavailable: "Windows could not verify the executable at “%{path}”. Try again."
   at_launch_duplicate: "At launch already has a rule for “%{path}”."
   enable: "Process Priority"
   enable_help: "Set how Windows prioritizes CPU time for each app."

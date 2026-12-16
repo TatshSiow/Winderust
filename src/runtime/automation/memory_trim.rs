@@ -16,8 +16,8 @@ use crate::{
     },
     cpu::process_cpu_usage_percent,
     features::watchdog::memory_trim::{
-        eligible_executable, eligible_generation, unmet_load_threshold, Attempt, IdleQualification,
-        MemoryTrimMode, SampleDecision, TrimPass, WindowExclusions,
+        eligible_executable, eligible_generation, retain_failure_history, unmet_load_threshold,
+        Attempt, IdleQualification, MemoryTrimMode, SampleDecision, TrimPass, WindowExclusions,
     },
     foreground::{executable_grouping_key, process_executable_path, same_executable_path},
     memory_trim_values::{MemoryTrimReadback, MemoryTrimSnapshot, MemoryTrimStatus},
@@ -276,13 +276,13 @@ impl MemoryTrimManager {
             let Some(executable_path) = process_executable_path(process) else {
                 continue;
             };
-            if !eligible_executable(
-                settings.exclusion_match(&executable_path, &ExecutableObservations),
-            ) {
+            let saved = settings.exclusion_match(&executable_path, &ExecutableObservations);
+            if retain_failure_history(saved) {
+                active_target_paths.insert(executable_grouping_key(&executable_path).into_owned());
+            }
+            if !eligible_executable(saved) {
                 continue;
             }
-            // Window state can change between passes. Preserve failures for running apps.
-            active_target_paths.insert(executable_grouping_key(&executable_path).into_owned());
             let (focused, visible) = observations.process_window_flags(
                 index,
                 process,

@@ -24,7 +24,11 @@ pub struct ProcessPriorityAtLaunchRule {
 
 impl ProcessPriorityAtLaunchRule {
     pub(crate) fn matches_path(&self, path: &str, identity: &impl ExecutableIdentity) -> bool {
-        identity.same_name(
+        self.try_matches_path(path, identity) == Some(true)
+    }
+
+    fn try_matches_path(&self, path: &str, identity: &impl ExecutableIdentity) -> Option<bool> {
+        identity.try_same_name(
             &normalize_path_slashes(&self.executable_path),
             &normalize_path_slashes(path),
         )
@@ -130,18 +134,30 @@ impl ProcessPriorityAtLaunchSettings {
                 )
                 .into_owned());
             }
-            if identity.same_path(Path::new(&rule.executable_path), &own_executable) {
-                return Err(rust_i18n::t!("process_priority.at_launch_self").into_owned());
-            }
-            if self.rules[..index]
-                .iter()
-                .any(|other| other.matches_path(&rule.executable_path, identity))
-            {
-                return Err(rust_i18n::t!(
-                    "process_priority.at_launch_duplicate",
+            let unavailable = || {
+                rust_i18n::t!(
+                    "process_priority.at_launch_identity_unavailable",
                     path = &rule.executable_path
                 )
-                .into_owned());
+                .into_owned()
+            };
+            if identity
+                .try_same_path(Path::new(&rule.executable_path), &own_executable)
+                .ok_or_else(unavailable)?
+            {
+                return Err(rust_i18n::t!("process_priority.at_launch_self").into_owned());
+            }
+            for other in &self.rules[..index] {
+                if other
+                    .try_matches_path(&rule.executable_path, identity)
+                    .ok_or_else(unavailable)?
+                {
+                    return Err(rust_i18n::t!(
+                        "process_priority.at_launch_duplicate",
+                        path = &rule.executable_path
+                    )
+                    .into_owned());
+                }
             }
         }
         Ok(())

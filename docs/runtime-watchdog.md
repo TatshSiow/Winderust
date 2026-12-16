@@ -208,8 +208,10 @@
 ## Memory Trim
 
 - Bulk Memory Trim and Resource Thresholds use the same saved exclusion decision.
-  Only enabled selectors are compared, in order, until the first match. Paths that cannot be
-  represented as text bypass saved selectors and retain their native identity for verification.
+  Only enabled selectors are compared, in order, until a match or an unavailable comparison.
+  An unavailable comparison skips trimming and window checks for this pass. Bulk Trim
+  retains the failure history for retry. Paths that cannot be represented as text bypass
+  saved selectors and retain their native identity for verification.
   Bulk Trim retains failure history for apps temporarily excluded by focus or visibility.
   A saved exclusion skips window matching and drops the path from failure tracking.
   Losing eligibility interrupts idle qualification without rearming a trimmed episode.

@@ -6,7 +6,7 @@ use std::{
 use crate::{
     config::{
         executable_identity::{
-            executable_basename_may_match, path_has_executable_name, ExecutableIdentity,
+            path_has_executable_name, try_executable_basename_match, ExecutableIdentity,
         },
         ByRunningAppRule, ByRunningAppSettings, ExecutableSelector, ProcessGuardSettings,
     },
@@ -460,6 +460,15 @@ where
         process: &ProcessInfo,
         target: RuleExecutable<'_>,
     ) -> Option<(ByRunningAppPreviewMatch, Option<&Path>)> {
+        self.classify_with_identity(process, target, &ExecutableObservations)
+    }
+
+    fn classify_with_identity(
+        &mut self,
+        process: &ProcessInfo,
+        target: RuleExecutable<'_>,
+        identity: &impl ExecutableIdentity,
+    ) -> Option<(ByRunningAppPreviewMatch, Option<&Path>)> {
         if process.id == 0
             || process.id == self.current_process_id
             || process.is_critical == Some(true)
@@ -467,14 +476,15 @@ where
             return None;
         }
         let name_matches = if target.path.is_some() {
-            executable_basename_may_match(&process.name, target.name, &ExecutableObservations)
+            try_executable_basename_match(&process.name, target.name, identity)
         } else {
-            target
-                .selector
-                .matches_name(&process.name, &ExecutableObservations)
+            target.selector.try_matches_name(&process.name, identity)
         };
-        if !name_matches || self.process_guard.excludes(&process.name) {
+        if name_matches == Some(false) || self.process_guard.excludes(&process.name) {
             return None;
+        }
+        if name_matches.is_none() {
+            return Some((ByRunningAppPreviewMatch::Unavailable, None));
         }
         let observation = self
             .candidates
@@ -500,18 +510,16 @@ where
             return None;
         };
         let path = path.as_deref();
+        let verified = process.is_critical == Some(false) && *session_known;
         let kind = match (path, target.path) {
-            (Some(path), Some(expected_path))
-                if !ExecutableObservations.same_path(path, expected_path) =>
-            {
-                ByRunningAppPreviewMatch::SameNameDifferentPath
-            }
+            (Some(path), Some(expected)) => match identity.try_same_path(path, expected) {
+                Some(false) => ByRunningAppPreviewMatch::SameNameDifferentPath,
+                Some(true) if verified => ByRunningAppPreviewMatch::Match,
+                _ => ByRunningAppPreviewMatch::Unavailable,
+            },
             (Some(path), None)
-                if !path_has_executable_name(path, &process.name, &ExecutableObservations) =>
+                if verified && path_has_executable_name(path, &process.name, identity) =>
             {
-                ByRunningAppPreviewMatch::Unavailable
-            }
-            (Some(_), _) if process.is_critical == Some(false) && *session_known => {
                 ByRunningAppPreviewMatch::Match
             }
             _ => ByRunningAppPreviewMatch::Unavailable,
@@ -1037,6 +1045,38 @@ mod tests {
         assert_eq!(preview.winner, Some(selected.rule_index));
         assert_eq!(selected.process_id, 3);
         assert_eq!(selected.target_guid, "pattern-plan");
+    }
+
+    #[test]
+    fn uncertain_exact_path_is_unavailable_until_the_comparison_recovers() {
+        use crate::config::executable_identity::ComparisonFixture;
+        use ByRunningAppPreviewMatch::{Match, SameNameDifferentPath, Unavailable};
+
+        let selector = ExecutableSelector::from(r"C:\Games\Game.exe");
+        let target = RuleExecutable::new(&selector).unwrap();
+        let process = observed_process(42, "game.exe", Some(r"C:\Games\game.exe"), Some(false));
+        let guard = ProcessGuardSettings::default();
+        let mut matcher = ProcessMatcher::new(
+            &guard,
+            1,
+            1,
+            |_| Some(1),
+            |process: &ProcessInfo| process.image_path.clone(),
+        );
+        for (path, expected) in [
+            (None, Unavailable),
+            (Some(false), SameNameDifferentPath),
+            (Some(true), Match),
+        ] {
+            let identity = ComparisonFixture {
+                name: Some(true),
+                path,
+            };
+            let (kind, _) = matcher
+                .classify_with_identity(&process, target, &identity)
+                .unwrap();
+            assert_eq!(kind, expected);
+        }
     }
 
     #[test]

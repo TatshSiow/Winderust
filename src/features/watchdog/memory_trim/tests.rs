@@ -69,7 +69,10 @@ fn catalog_requires_a_verified_interactive_generation() {
 }
 
 #[test]
-fn only_confirmed_saved_exclusions_block_native_paths() {
+fn uncertain_saved_exclusions_defer_trimming_without_losing_failures() {
+    assert!(!eligible_executable(SavedExclusionMatch::Unavailable));
+    assert!(retain_failure_history(SavedExclusionMatch::Unavailable));
+    assert!(!retain_failure_history(SavedExclusionMatch::Matched));
     assert!(!eligible_executable(SavedExclusionMatch::Matched));
     assert!(eligible_executable(SavedExclusionMatch::Unmatched));
     assert!(eligible_executable(SavedExclusionMatch::Unrepresentable));

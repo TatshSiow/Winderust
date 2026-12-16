@@ -92,12 +92,20 @@ impl ExecutableSelector {
     }
 
     pub(crate) fn matches_name(&self, name: &str, identity: &impl ExecutableIdentity) -> bool {
+        self.try_matches_name(name, identity) == Some(true)
+    }
+
+    pub(crate) fn try_matches_name(
+        &self,
+        name: &str,
+        identity: &impl ExecutableIdentity,
+    ) -> Option<bool> {
         match self {
-            Self::ExactPath { .. } => false,
-            Self::ExactName { executable_name } => identity.same_name(name, executable_name),
+            Self::ExactPath { .. } => Some(false),
+            Self::ExactName { executable_name } => identity.try_same_name(name, executable_name),
             Self::NamePattern {
                 executable_name_pattern,
-            } => executable_name_pattern.matches(name, identity),
+            } => executable_name_pattern.try_matches(name, identity),
         }
     }
 
@@ -116,20 +124,27 @@ impl ExecutableSelector {
     }
 
     pub(crate) fn matches_path(&self, path: &Path, identity: &impl ExecutableIdentity) -> bool {
-        match self.exact_path() {
-            Some(target) => {
-                let target = target.trim_start();
-                !target.is_empty()
-                    && !path.as_os_str().is_empty()
-                    && identity.same_path(Path::new(target), path)
+        self.try_matches_path(path, identity) == Some(true)
+    }
+
+    pub(crate) fn try_matches_path(
+        &self,
+        path: &Path,
+        identity: &impl ExecutableIdentity,
+    ) -> Option<bool> {
+        if let Some(target) = self.exact_path() {
+            let target = target.trim_start();
+            if target.is_empty() || path.as_os_str().is_empty() {
+                return Some(false);
             }
-            None => {
-                path.is_absolute()
-                    && path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| self.matches_name(name, identity))
-            }
+            return identity.try_same_path(Path::new(target), path);
+        }
+        if !path.is_absolute() {
+            return Some(false);
+        }
+        match path.file_name().and_then(|name| name.to_str()) {
+            Some(name) => self.try_matches_name(name, identity),
+            None => Some(false),
         }
     }
 
@@ -214,9 +229,15 @@ impl ExecutableNamePattern {
     }
 
     pub(crate) fn matches(&self, name: &str, identity: &impl ExecutableIdentity) -> bool {
+        self.try_matches(name, identity) == Some(true)
+    }
+
+    fn try_matches(&self, name: &str, identity: &impl ExecutableIdentity) -> Option<bool> {
         if name.is_empty() {
-            return false;
+            return Some(false);
         }
+        // A later star retry can prove a match even after an ordinal failure.
+        let mut mismatch = Some(false);
         let mut pattern = self.as_str();
         let mut remaining = name;
         // Keep the last star so it can consume another character if the suffix fails.
@@ -240,12 +261,17 @@ impl ExecutableNamePattern {
                     let (Some(expected), Some(actual)) =
                         (pattern.chars().next(), remaining.chars().next())
                     else {
-                        return false;
+                        return mismatch;
                     };
                     let expected_len = expected.len_utf8();
                     let actual_len = actual.len_utf8();
                     if expected == '?'
-                        || identity.same_name(&pattern[..expected_len], &remaining[..actual_len])
+                        || identity
+                            .try_same_name(&pattern[..expected_len], &remaining[..actual_len])
+                            .unwrap_or_else(|| {
+                                mismatch = None;
+                                false
+                            })
                     {
                         pattern = &pattern[expected_len..];
                         remaining = &remaining[actual_len..];
@@ -255,16 +281,20 @@ impl ExecutableNamePattern {
                 _ => {}
             }
             let Some((suffix, rest)) = retry else {
-                return false;
+                return mismatch;
             };
             let Some(next) = rest.chars().next() else {
-                return false;
+                return mismatch;
             };
             remaining = &rest[next.len_utf8()..];
             pattern = suffix;
             retry = Some((suffix, remaining));
         }
-        pattern.bytes().all(|byte| byte == b'*')
+        if pattern.bytes().all(|byte| byte == b'*') {
+            Some(true)
+        } else {
+            mismatch
+        }
     }
 }
 
@@ -278,12 +308,12 @@ mod tests {
         struct RejectBasename;
 
         impl ExecutableIdentity for RejectBasename {
-            fn same_name(&self, left: &str, right: &str) -> bool {
+            fn try_same_name(&self, left: &str, right: &str) -> Option<bool> {
                 assert_eq!((left, right), ("other.exe", "worker.exe"));
-                false
+                Some(false)
             }
 
-            fn same_path(&self, _: &Path, _: &Path) -> bool {
+            fn try_same_path(&self, _: &Path, _: &Path) -> Option<bool> {
                 panic!("rejected candidates must skip path comparisons")
             }
         }

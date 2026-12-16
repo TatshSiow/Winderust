@@ -7,11 +7,11 @@ use super::{
 };
 use crate::{
     backend::{crash_recovery::is_watchdog_process, interrupt_timing::is_worker_process},
-    config::ProcessGuardSettings,
+    config::{ExecutableIdentity, ProcessGuardSettings},
     foreground::{
         ensure_process_action_target_access_on_handle, process_session_id,
-        query_process_image_path, same_executable_path, same_process_name, ProcessActionAccess,
-        ProcessActionTarget, ProcessActionTargetError,
+        query_process_image_path, same_process_name, ProcessActionAccess, ProcessActionTarget,
+        ProcessActionTargetError,
     },
     win_util::WinHandle,
 };
@@ -201,10 +201,23 @@ fn validate_identity_observation(
         return Err(VerificationError::ProcessExited);
     }
     let path = path().map_err(|code| unavailable("QueryFullProcessImageNameW", code))?;
-    if !same_executable_path(&path, &target.executable_path) {
-        return Err(VerificationError::ProcessExited);
+    let same =
+        super::executable_identity::WindowsIdentity.try_same_path(&path, &target.executable_path);
+    verified_generation(target.id, creation, same)
+}
+
+fn verified_generation(
+    id: u32,
+    creation: u64,
+    same_path: Option<bool>,
+) -> Result<u64, VerificationError> {
+    match same_path {
+        Some(true) => Ok(creation),
+        Some(false) => Err(VerificationError::ProcessExited),
+        None => Err(VerificationError::Unavailable(format!(
+            "Could not compare executable paths for process {id}."
+        ))),
     }
-    Ok(creation)
 }
 
 pub(super) fn retained_process_error(
@@ -278,6 +291,21 @@ mod tests {
         ] {
             assert_eq!(action.access(), (rights, check));
         }
+    }
+
+    #[test]
+    fn uncertain_path_preserves_the_claim_unless_the_handle_confirms_exit() {
+        let unavailable = verified_generation(42, 7, None).unwrap_err();
+        assert!(matches!(unavailable, VerificationError::Unavailable(_)));
+        assert_eq!(
+            classify_identity_failure(unavailable.clone(), Ok(false)),
+            unavailable
+        );
+        assert_eq!(
+            classify_identity_failure(unavailable, Ok(true)),
+            VerificationError::ProcessExited
+        );
+        assert_eq!(verified_generation(42, 7, Some(true)), Ok(7));
     }
 
     #[test]

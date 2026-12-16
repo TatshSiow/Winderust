@@ -12,6 +12,8 @@ use std::{
 };
 
 use crate::config::ExecutableIdentity;
+#[cfg(test)]
+use crate::platform::windows::executable_identity::executable_path_match;
 use crate::platform::windows::executable_identity::WindowsIdentity;
 use crate::{
     config::{
@@ -276,7 +278,10 @@ fn capture_process_action_target_inner(
     }
     let executable_path = process_image_path_from_handle(&process)
         .ok_or(ProcessActionTargetError::IdentityUnavailable)?;
-    if !same_executable_path(&executable_path, expected_executable_path) {
+    if !WindowsIdentity
+        .try_same_path(&executable_path, expected_executable_path)
+        .ok_or(ProcessActionTargetError::IdentityUnavailable)?
+    {
         return Err(ProcessActionTargetError::ProcessChanged);
     }
     let name = executable_path
@@ -931,11 +936,7 @@ pub(crate) fn power_profile_executable_path_key(path: &str) -> Cow<'_, str> {
 
 // Native executable paths preserve literal filename whitespace.
 pub fn same_executable_path(left: &Path, right: &Path) -> bool {
-    executable_path_match(left, right).0
-}
-
-fn executable_path_match(left: &Path, right: &Path) -> (bool, bool) {
-    crate::platform::windows::executable_identity::executable_path_match(left, right)
+    WindowsIdentity.same_path(left, right)
 }
 
 pub(crate) fn unicode_case_match(left: &str, right: &str) -> bool {

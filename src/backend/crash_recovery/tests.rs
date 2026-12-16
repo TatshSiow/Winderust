@@ -281,6 +281,24 @@ impl CommittedJournal {
     }
 }
 
+#[test]
+fn recovery_defers_an_uncertain_path_but_skips_reused_pids_without_comparing() {
+    let saved = identity();
+    assert_eq!(
+        matches_recovery_process(&saved, 12, || panic!("reused PID")),
+        Ok(false)
+    );
+    assert!(matches_recovery_process(&saved, 11, || Ok(None)).is_err());
+    assert_eq!(
+        matches_recovery_process(&saved, 11, || Ok(Some(false))),
+        Ok(false)
+    );
+    assert_eq!(
+        matches_recovery_process(&saved, 11, || Ok(Some(true))),
+        Ok(true)
+    );
+}
+
 fn identity() -> ProcessIdentity {
     ProcessIdentity {
         id: 7,

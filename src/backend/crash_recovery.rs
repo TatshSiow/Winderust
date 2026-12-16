@@ -45,8 +45,9 @@ use windows_sys::{
 
 use crate::{
     action_log::MUTATION_RECOVERY_BLOCKED,
-    foreground::same_executable_path,
+    config::ExecutableIdentity,
     platform::windows::{
+        executable_identity::WindowsIdentity,
         process::{exit_confirmed, image_path_from_handle},
         suspension::{JobObjectFreezeInformation, JOB_OBJECT_FREEZE_INFORMATION_CLASS},
         thread_suspension::{self, CapturedThread, ThreadSuspensionError},
@@ -1665,16 +1666,28 @@ fn open_matching_process_with_access(
     if exit_code != STILL_ACTIVE as u32 {
         return Ok(None);
     }
-    if process_creation_time(handle.raw())? != identity.creation_time
-        || !same_executable_path(
-            Path::new(&process_executable_path(handle.raw())?),
-            Path::new(&identity.executable_path),
-        )
-    {
-        Ok(None)
-    } else {
-        Ok(Some(handle))
+    let same = matches_recovery_process(identity, process_creation_time(handle.raw())?, || {
+        let observed = process_executable_path(handle.raw())?;
+        Ok(WindowsIdentity
+            .try_same_path(Path::new(&observed), Path::new(&identity.executable_path)))
+    })?;
+    Ok(same.then_some(handle))
+}
+
+fn matches_recovery_process(
+    identity: &ProcessIdentity,
+    creation: u64,
+    compare: impl FnOnce() -> Result<Option<bool>, String>,
+) -> Result<bool, String> {
+    if creation != identity.creation_time {
+        return Ok(false);
     }
+    compare()?.ok_or_else(|| {
+        format!(
+            "Could not compare executable paths for process {}.",
+            identity.id
+        )
+    })
 }
 
 fn process_identity(handle: HANDLE) -> Result<ProcessIdentity, String> {

@@ -6,6 +6,7 @@ pub(crate) enum SavedExclusionMatch {
     Matched,
     Unmatched,
     Unrepresentable,
+    Unavailable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
