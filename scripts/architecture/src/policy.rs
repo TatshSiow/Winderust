@@ -31,6 +31,7 @@ const MAP: &[(&str, &str)] = &[
     ("features", "policy"),
     ("foreground", "winread"),
     ("foreground::process_list::ProtectedProcesses", "observe"),
+    ("memory_trim_values", "model"),
     ("memory_units", "model"),
     ("metric_values", "model"),
     ("platform::windows", "winread"),

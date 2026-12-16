@@ -127,6 +127,7 @@ pub(crate) mod self_power;
 pub(crate) mod service_hosts;
 pub(crate) mod sleep_prevention;
 pub(crate) mod suspension;
+pub(crate) mod system_memory;
 mod thread_inventory;
 pub(crate) mod thread_priority;
 pub(crate) mod thread_suspension;

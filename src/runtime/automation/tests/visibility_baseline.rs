@@ -138,9 +138,9 @@ fn recovered_visibility_drives_cpu_and_trim_across_focus_changes() {
         config::PriorityChildProtectionSettings,
         features::{
             cpu_control::cpu_limiter::CpuLimiterManager, priority_control::PriorityProcessTier,
-            watchdog::memory_trim::MemoryTrimManager,
         },
         foreground::is_foreground_process,
+        runtime::automation::memory_trim::MemoryTrimManager,
     };
 
     let mut rows = vec![

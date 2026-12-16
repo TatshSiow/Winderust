@@ -156,21 +156,18 @@ Parent-token inheritance does not preserve the new token object's security descr
 
 ## Memory Trim
 
-Implementation entry points:
-
-- `src/features/watchdog/memory_trim.rs`
-- `src/control/memory_trim.rs`
-- `src/platform/windows/memory_trim.rs`
-- `src/runtime/automation/runner/resource_thresholds.rs` dispatches the Resource
-  Thresholds memory response through the same controller as the Process List
-  command in `src/runtime/automation/runner.rs`.
+[Bulk Memory Trim](../src/runtime/automation/memory_trim.rs),
+[Resource Thresholds](../src/runtime/automation/runner/resource_thresholds.rs) and the
+[Process List command](../src/runtime/automation/runner.rs) use the same
+[controller](../src/control/memory_trim.rs). Each trim reopens the target and checks
+the minimum working set on the handle used for the irreversible operation.
 
 | API | Used for | Reference |
 | --- | --- | --- |
-| `GlobalMemoryStatusEx` | Reads overall physical-memory load and availability. | https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-globalmemorystatusex |
+| `GlobalMemoryStatusEx` | `src/platform/windows/system_memory.rs` reads the physical memory load percentage for bulk Memory Trim. A failed read breaks idle qualification. | https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-globalmemorystatusex |
 | `GetProcessTimes`, `QueryFullProcessImageNameW` | With focus exclusion enabled, Memory Trim uses the foreground image associated with the current catalog generation. When the catalog has no image, `src/foreground/process_list.rs::observed_process_executable_path` confirms the observed creation time and reads the image on one query handle. Trimming pauses if this image is unavailable. | [Times](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes) / [Image path](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew) |
-| `EnumWindows`, `IsWindowVisible`, `IsIconic` | With visible-window exclusion enabled, `src/features/watchdog/memory_trim.rs` uses the per-cycle window inventory in `src/runtime/observations.rs` and shares Process Priority's PID and executable-path protection. Trimming pauses if the inventory is unavailable. | [EnumWindows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumwindows) / [IsWindowVisible](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowvisible) / [IsIconic](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-isiconic) |
-| `K32GetProcessMemoryInfo` | The typed command boundary measures before/after working-set reduction, not system RAM reclaimed; failed post-trim queries leave the reduction unknown. | https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-getprocessmemoryinfo |
+| `EnumWindows`, `IsWindowVisible`, `IsIconic` | With visible-window exclusion enabled, Runtime uses the [pass-local window inventory](../src/runtime/observations/priority_windows.rs) and shares Process Priority's PID and executable-path protection. Trimming pauses if the inventory is unavailable. | [EnumWindows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumwindows) / [IsWindowVisible](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowvisible) / [IsIconic](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-isiconic) |
+| `K32GetProcessMemoryInfo` | The controller measures the working-set reduction on the same handle. A failed post-trim query leaves the reduction unknown. A successful read can report zero. | https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-getprocessmemoryinfo |
 | `SetProcessWorkingSetSize` | `src/platform/windows/memory_trim.rs` alone passes `SIZE_T(-1)` for both bounds to remove as many pages as possible. `MemoryTrimController` supplies a handle with exact creation/path identity, critical/PPL, current-session policy, and `PROCESS_SET_QUOTA` validation immediately before the irreversible call. | https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-setprocessworkingsetsize |
 
 ## Service host detection

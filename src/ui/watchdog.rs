@@ -39,7 +39,7 @@ use crate::{
     },
     features::watchdog::keep_running::KeepRunningState,
     foreground::same_executable_path,
-    memory_trim::{MemoryTrimSnapshot, MemoryTrimStatus},
+    memory_trim_values::{MemoryTrimSnapshot, MemoryTrimStatus},
     memory_units::capacity_label,
     platform::windows::local_clock::local_time,
     runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
@@ -1386,7 +1386,7 @@ mod tests {
     fn manual_memory_trim_result_appears_only_in_the_toast() {
         use cpui::accesskit::{Live, Role};
 
-        use crate::memory_trim::MemoryTrimReadback;
+        use crate::memory_trim_values::MemoryTrimReadback;
 
         struct App(Editor, Option<SettingsEditor>);
 
