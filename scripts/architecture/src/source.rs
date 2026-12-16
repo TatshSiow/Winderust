@@ -17,6 +17,14 @@ use syn::{
 
 pub type Files = BTreeMap<String, String>;
 
+// Module, Cargo target kind and repository-relative entry point. Both the
+// source walk and the resolved package check must use the same roots.
+pub const ROOTS: &[(&str, &str, &str)] = &[
+    ("", "bin", "src/main.rs"),
+    ("build_script", "custom-build", "build.rs"),
+    ("recovery_smoke", "test", "tests/recovery_smoke.rs"),
+];
+
 pub fn working_tree(root: &Path) -> Files {
     fn add(root: &Path, dir: &Path, files: &mut Files) {
         for entry in fs::read_dir(dir).unwrap() {
@@ -221,11 +229,7 @@ impl Index {
 
     pub fn parse(files: &Files) -> Self {
         let mut index = Index::default();
-        for (name, file) in [
-            ("", "src/main.rs"),
-            ("build_script", "build.rs"),
-            ("recovery_smoke", "tests/recovery_smoke.rs"),
-        ] {
+        for &(name, _, file) in ROOTS {
             Walker {
                 files,
                 index: &mut index,
@@ -359,6 +363,20 @@ impl Walker<'_> {
             }
             Expr::MethodCall(call) if call.method == "upgrade" && call.args.is_empty() => {
                 self.receiver_path(&call.receiver).upgrade()
+            }
+            Expr::MethodCall(call) if call.method == "join" && call.args.len() == 1 => {
+                self.receiver_path(&call.receiver).project(|receiver| {
+                    let Receiver::Named(name) = receiver else {
+                        return Receiver::Unknown;
+                    };
+                    let reference = self.reference(join(name, "join"), call.method.span());
+                    match self.index.resolve(&reference).as_deref() {
+                        Some("std::path::Path::join" | "std::path::PathBuf::join") => {
+                            Receiver::Named("std::path::PathBuf".into())
+                        }
+                        _ => Receiver::Unknown,
+                    }
+                })
             }
             Expr::Call(call) if call.args.len() <= 1 => {
                 let Expr::Path(func) = call.func.as_ref() else {
