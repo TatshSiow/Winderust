@@ -125,8 +125,9 @@ IPC or ownership transfer. Costs of untried splits remain unknown.
 [Member fixtures](../scripts/architecture/src/packages/tests.rs) exercise a legal query and
 forbidden imports, aliases and native symbols inside a disposable library. Register every future
 member and repeat those probes there. [Source and package checks](development.md#architecture-checks)
-cover member roots, declared and resolved edges, features and inherited lints. Native writer scans
-include `crates/`. The syntax checker cannot prove arbitrary macro expansion, generated code or
+cover member roots, declared and resolved edges, features and inherited lints. The package check
+also rejects unregistered local library names and Cargo aliases such as `win` for `windows-sys`.
+Native writer scans include `crates/`. The syntax checker cannot prove arbitrary macro expansion, generated code or
 all alias resolution. Review public exports and rerun compiler probes on each proposed layout.
 
 ## Costs and verification limits
@@ -149,7 +150,11 @@ measurement was 16.28 ms per refresh on both sides.
 
 In five alternating debug pairs for this change, median full-column latency was 36.82 ms before
 and 35.07 ms after. The respective p95 values were 42.83 and 43.41 ms. Hidden columns requested
-zero readings across 240 warm refreshes. The debug runs did not measure CPU. Keep the same seven
+zero readings across 240 warm refreshes.
+
+In a separate 12-pair debug run, median CPU per full-column refresh went from 33.53 to 31.25 ms.
+Each batch used process CPU deltas over 24 warm refreshes. Median returned values stayed at 995.
+These timings include test overhead and cannot predict release performance. Keep the same seven
 readings, no extra hidden requests, shared verified property handle, reused Efficiency Mode sample
 and lazy thread inventory.
 

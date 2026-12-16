@@ -94,7 +94,7 @@ fn dependencies_follow_the_manifest_across_renames_kinds_and_targets() {
         "target.'cfg(target_os = \"none\")'.dependencies",
     ] {
         let dir = workspace(
-            &format!("[{table}]\nalias = {{ package='child', path='./crates/child' }}"),
+            &format!("[{table}]\nconfig = {{ package='child', path='./crates/child' }}"),
             "",
         );
         let root = dir.path();
@@ -111,7 +111,7 @@ fn dependencies_follow_the_manifest_across_renames_kinds_and_targets() {
 #[test]
 fn optional_edges_are_checked_before_and_after_activation() {
     let dir = workspace(
-        "[dependencies]\nalias = { package='child', path='crates/child', optional=true }",
+        "[dependencies]\nconfig = { package='child', path='crates/child', optional=true }",
         "",
     );
     let root = dir.path();
@@ -154,13 +154,14 @@ fn excluded_local_packages_fail_before_and_after_activation() {
 #[test]
 fn an_allowed_reverse_dev_edge_still_forms_a_package_cycle() {
     let dir = workspace(
-        "[dependencies]\nchild = { path='crates/child' }",
-        "[dev-dependencies]\nparent = { path='../..' }",
+        "[dependencies]\nconfig = { package='child', path='crates/child' }",
+        "[dev-dependencies]\naction_log = { package='parent', path='../..' }",
     );
     let root = dir.path();
     let peers = [
         Product {
             owner: CHILD.owner,
+            roots: &[("action_log", "lib", "src/lib.rs")],
             ..ROOT
         },
         CHILD,
@@ -170,7 +171,10 @@ fn an_allowed_reverse_dev_edge_still_forms_a_package_cycle() {
 
 #[test]
 fn incomplete_resolution_cannot_hide_package_edges() {
-    let dir = workspace("[dependencies]\nchild = { path='crates/child' }", "");
+    let dir = workspace(
+        "[dependencies]\nconfig = { package='child', path='crates/child' }",
+        "",
+    );
     let mut data = metadata(dir.path(), &["--offline"]).unwrap();
     data.resolve.nodes.pop();
     let error = inspect(dir.path(), &[ROOT, CHILD], &data).unwrap_err();
@@ -249,6 +253,18 @@ fn inherited_clippy_policy_requires_a_safety_rationale() {
     assert!(repaired.status.success(), "{repaired:?}");
 }
 
+const DESKTOP: &[Product] = &[
+    Product {
+        roots: &[("application", "lib", "src/lib.rs")],
+        ..ROOT
+    },
+    Product {
+        owner: "desktop",
+        roots: &[("ui", "lib", "crates/child/src/lib.rs")],
+        ..CHILD
+    },
+];
+
 #[test]
 fn desktop_member_checks_the_query_and_rejects_control_and_native_bypasses() {
     // Exercise the actual member manifest and its nested source file. Never
@@ -258,17 +274,6 @@ fn desktop_member_checks_the_query_and_rejects_control_and_native_bypasses() {
         "[dependencies]\napplication = { package='parent', path='../..' }",
     );
     let root = dir.path();
-    let products = [
-        Product {
-            roots: &[("application", "lib", "src/lib.rs")],
-            ..ROOT
-        },
-        Product {
-            owner: "desktop",
-            roots: &[("ui", "lib", "crates/child/src/lib.rs")],
-            ..CHILD
-        },
-    ];
     fs::write(
         root.join("src/lib.rs"),
         "mod control { pub fn write() {} } pub fn read_current() -> Option<bool> { Some(true) }",
@@ -280,7 +285,7 @@ fn desktop_member_checks_the_query_and_rejects_control_and_native_bypasses() {
         fs::write(&view, code).unwrap();
         crate::Graph::scan(&source::Index::parse_products(
             &source::working_tree(root),
-            &products,
+            DESKTOP,
         ))
     };
     let check = || cargo(root, &["check", "--offline", "--locked", "--workspace"]);
@@ -290,7 +295,7 @@ fn desktop_member_checks_the_query_and_rejects_control_and_native_bypasses() {
     let valid = check();
     assert!(valid.status.success(), "{valid:?}");
     let data = metadata(root, &["--offline"]).unwrap();
-    let allowed = inspect(root, &products, &data).unwrap();
+    let allowed = inspect(root, DESKTOP, &data).unwrap();
     assert_eq!(
         allowed.resolved,
         Edges::from([(CHILD.manifest.into(), ROOT.manifest.into())])
@@ -332,4 +337,56 @@ fn desktop_member_checks_the_query_and_rejects_control_and_native_bypasses() {
                 && error.contains("SetPriorityClass")));
         }
     }
+}
+
+#[test]
+fn member_cargo_aliases_cannot_hide_tracked_imports() {
+    let dir = workspace(
+        "",
+        "[dependencies]\napi = { package='parent', path='../..' }",
+    );
+    let root = dir.path();
+    // Model a legal package edge with a binding the source inventory cannot resolve.
+    fs::write(root.join("src/lib.rs"), "pub fn read_current() {}").unwrap();
+    let view = root.join("crates/child/src/lib.rs");
+    fs::write(&view, "pub fn view() { api::read_current(); }").unwrap();
+    assert!(
+        cargo(root, &["check", "--offline", "--locked", "--workspace"])
+            .status
+            .success()
+    );
+
+    reject(root, DESKTOP, "untracked library binding api");
+
+    // A stand-in binding keeps the negative fixture offline and compile-only.
+    for product in DESKTOP {
+        let path = root.join(product.manifest);
+        let contents = fs::read_to_string(&path).unwrap();
+        fs::write(
+            path,
+            contents
+                .replace("parent", "windows-sys")
+                .replace("api =", "win ="),
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub mod Win32 { pub mod System { pub mod Threading { pub fn OpenProcess() {} } } }",
+    )
+    .unwrap();
+    fs::write(
+        view,
+        "pub fn view() { let _ = win::Win32::System::Threading::OpenProcess; }",
+    )
+    .unwrap();
+    assert!(cargo(root, &["generate-lockfile", "--offline"])
+        .status
+        .success());
+    assert!(
+        cargo(root, &["check", "--offline", "--locked", "--workspace"])
+            .status
+            .success()
+    );
+    reject(root, DESKTOP, "renamed binding windows-sys");
 }
