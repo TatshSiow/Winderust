@@ -131,9 +131,10 @@ impl AdaptiveEngineProcessManager {
             != AdaptivePressureSource::System
             || settings.dynamic_resource_zones_enabled
         {
-            let sample = observations.adaptive_cpu_sample(&foreground_workload);
-            self.foreground_cpu_history
-                .update(Arc::clone(&foreground_workload), sample)
+            observations.foreground_cpu_usage(
+                &mut self.foreground_cpu_history,
+                Arc::clone(&foreground_workload),
+            )
         } else {
             self.foreground_cpu_history = ForegroundCpuHistory::default();
             None
@@ -181,6 +182,7 @@ impl AdaptiveEngineProcessManager {
             .as_ref()
             .map(|(_, windows)| {
                 visible_window_group_ids(
+                    observations,
                     processes,
                     &foreground_group,
                     windows,

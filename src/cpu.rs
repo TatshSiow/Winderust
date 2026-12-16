@@ -1,7 +1,12 @@
+pub use crate::process_values::ProcessCpuSample;
+pub(crate) use crate::runtime::observations::{
+    process_cpu_demand_percent, process_cpu_time_percent,
+};
+#[cfg(test)]
+use std::time::Instant;
 use std::{
     ffi::c_void,
     ptr::{null, null_mut},
-    time::Instant,
 };
 
 use windows_sys::{
@@ -48,12 +53,6 @@ pub struct CpuUsageMonitor {
 #[derive(Debug, Default)]
 pub struct PerProcessorUsageMonitor {
     previous_times: Option<Vec<CpuTimeCounters>>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProcessCpuSample {
-    pub cpu_time_100ns: u64,
-    pub sampled_at: Instant,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -300,7 +299,7 @@ impl PerProcessorUsageMonitor {
     }
 }
 
-fn logical_processor_count() -> usize {
+pub(crate) fn logical_processor_count() -> usize {
     std::thread::available_parallelism()
         .map(usize::from)
         .unwrap_or(1)
@@ -328,33 +327,6 @@ pub(crate) fn process_cpu_usage_batch(
             *processor_count.get_or_insert_with(logical_processor_count),
         )
     }
-}
-
-pub fn process_cpu_demand_percent(
-    previous: ProcessCpuSample,
-    current: ProcessCpuSample,
-) -> Option<f32> {
-    process_cpu_time_percent(previous, current, 1)
-}
-
-pub(crate) fn process_cpu_time_percent(
-    previous: ProcessCpuSample,
-    current: ProcessCpuSample,
-    processor_count: usize,
-) -> Option<f32> {
-    let elapsed = current.sampled_at.duration_since(previous.sampled_at);
-    let elapsed_100ns = elapsed.as_nanos() / 100;
-    if elapsed_100ns == 0 {
-        return None;
-    }
-
-    let cpu_delta = current
-        .cpu_time_100ns
-        .checked_sub(previous.cpu_time_100ns)? as f64;
-    Some(
-        ((cpu_delta / (elapsed_100ns as f64 * processor_count.max(1) as f64)) * 100.0)
-            .clamp(0.0, 100.0) as f32,
-    )
 }
 
 fn read_system_cpu_times() -> Option<CpuTimeCounters> {

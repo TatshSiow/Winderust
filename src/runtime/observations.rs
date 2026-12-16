@@ -4,24 +4,22 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Instant,
 };
 
 use crate::{
-    audio_activity::active_audio_process_ids,
     config::PriorityChildProtectionSettings,
-    cpu::{process_cpu_usage_percent, ProcessCpuSample},
-    features::priority_control::PriorityEligibility,
-    foreground::{
-        active_window::{process_from_id, ForegroundProcess},
-        foreground_process_id, is_foreground_process,
-        process_list::{
-            enrich_policy_process_path, list_catalog_process_entries, list_process_ancestry,
-            observe_policy_process_metadata, process_cpu_times, verified_process_executable_path,
-        },
-        top_level_window_process_ids, visible_window_process_ids, ProcessInfo, ProtectedProcesses,
-    },
+    process_values::{ForegroundProcess, ProcessCpuSample, ProcessInfo},
 };
+
+mod catalog_facts;
+mod cpu_history;
+mod window_owners;
+
+use cpu_history::sample_workload;
+pub(crate) use cpu_history::{
+    process_cpu_demand_percent, process_cpu_time_percent, ForegroundCpuHistory,
+};
+pub(crate) use window_owners::{is_foreground_process, ProtectedProcesses};
 
 pub(crate) type AdaptiveWorkload = Arc<BTreeMap<u32, u64>>;
 
@@ -52,49 +50,9 @@ impl PriorityChildProcesses {
     }
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct ForegroundCpuHistory(Option<(AdaptiveWorkload, ProcessCpuSample)>);
-
-impl ForegroundCpuHistory {
-    pub(crate) fn update(
-        &mut self,
-        workload: AdaptiveWorkload,
-        sample: Option<ProcessCpuSample>,
-    ) -> Option<f32> {
-        let previous = std::mem::replace(&mut self.0, sample.map(|sample| (workload, sample)));
-        let (previous_workload, previous) = previous?;
-        let (workload, current) = self.0.as_ref()?;
-        (&previous_workload == workload)
-            .then(|| process_cpu_usage_percent(previous, *current))
-            .flatten()
-    }
-}
-
-fn sample_workload(
-    workload: &BTreeMap<u32, u64>,
-    mut times: impl FnMut(u32) -> Option<(u64, u64)>,
-) -> Option<ProcessCpuSample> {
-    if workload.is_empty() {
-        return None;
-    }
-    let sampled_at = Instant::now();
-    let mut cpu_time_100ns = 0u64;
-    for (&id, &expected_creation) in workload {
-        let (creation, ticks) = times(id)?;
-        if creation != expected_creation {
-            return None;
-        }
-        cpu_time_100ns = cpu_time_100ns.checked_add(ticks)?;
-    }
-    Some(ProcessCpuSample {
-        cpu_time_100ns,
-        sampled_at,
-    })
-}
-
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ObservationAvailability {
+pub(super) enum ObservationAvailability {
     NotRequested,
     Available,
     Unavailable,
@@ -118,38 +76,25 @@ impl<T> Observation<T> {
     }
 }
 
+/// The pass requests only the facts its consumers need. Providers own OS access.
 #[derive(Clone, Copy)]
-struct ObservationSources {
-    process_entries: fn() -> Result<Vec<ProcessInfo>, String>,
-    process_metadata: fn(&mut ProcessInfo, bool),
-    enrich_process_path: fn(&mut ProcessInfo),
-    foreground_process_id: fn() -> Option<u32>,
-    process_from_id: fn(u32) -> Option<ForegroundProcess>,
-    visible_window_process_ids: fn() -> Option<BTreeSet<u32>>,
-    top_level_window_process_ids: fn() -> BTreeSet<u32>,
-    cpu_topology: fn() -> Result<crate::cpu_topology::CpuTopology, String>,
-    service_process_ids: fn() -> Result<BTreeSet<u32>, String>,
-    active_audio_process_ids: fn() -> Result<BTreeSet<u32>, String>,
-    current_session_id: fn() -> Option<u32>,
-}
-
-impl Default for ObservationSources {
-    fn default() -> Self {
-        Self {
-            process_entries: list_catalog_process_entries,
-            process_metadata: observe_policy_process_metadata,
-            enrich_process_path: enrich_policy_process_path,
-            foreground_process_id,
-            process_from_id,
-            visible_window_process_ids,
-            top_level_window_process_ids,
-            cpu_topology: crate::features::cpu_control::cpu_allocation::processor_topology,
-            service_process_ids:
-                crate::platform::windows::service_hosts::active_service_process_ids,
-            active_audio_process_ids,
-            current_session_id: || crate::foreground::process_session_id(std::process::id()),
-        }
-    }
+pub(crate) struct ObservationSources {
+    pub(crate) process_entries: fn() -> Result<Vec<ProcessInfo>, String>,
+    pub(crate) process_metadata: fn(&mut ProcessInfo, bool),
+    pub(crate) enrich_process_path: fn(&mut ProcessInfo),
+    pub(crate) process_ancestry: fn(u32) -> Result<Vec<ProcessInfo>, String>,
+    pub(crate) verified_path: fn(&ProcessInfo) -> Option<Cow<'_, Path>>,
+    pub(crate) priority_path_match: fn(&Path, &Path) -> (bool, bool),
+    pub(crate) process_cpu_times: fn(u32) -> Option<(u64, u64)>,
+    pub(crate) logical_processor_count: fn() -> usize,
+    pub(crate) foreground_process_id: fn() -> Option<u32>,
+    pub(crate) process_from_id: fn(u32) -> Option<ForegroundProcess>,
+    pub(crate) visible_window_process_ids: fn() -> Option<BTreeSet<u32>>,
+    pub(crate) top_level_window_process_ids: fn() -> BTreeSet<u32>,
+    pub(crate) cpu_topology: fn() -> Result<crate::cpu_topology::CpuTopology, String>,
+    pub(crate) service_process_ids: fn() -> Result<BTreeSet<u32>, String>,
+    pub(crate) active_audio_process_ids: fn() -> Result<BTreeSet<u32>, String>,
+    pub(crate) current_session_id: fn() -> Option<u32>,
 }
 
 /// Read-side Windows observations shared only within one runtime reconciliation pass.
@@ -173,7 +118,7 @@ pub(crate) struct CycleObservations {
     priority_focus: Option<PriorityFocus>,
     foreground_row: Option<usize>,
     priority_windows: PriorityWindows,
-    pub(crate) priority_eligibility: PriorityEligibility,
+    catalog_facts: catalog_facts::CatalogFacts,
     reuse_priority_checks: bool,
     priority_check_reused: bool,
     top_level_window_process_ids: Observation<Arc<BTreeSet<u32>>>,
@@ -206,12 +151,6 @@ fn enrich_observed_path(
         process.is_service_account = None;
         process.is_critical = None;
         process.can_set_information = false;
-    }
-}
-
-impl Default for CycleObservations {
-    fn default() -> Self {
-        Self::with_sources(ObservationSources::default())
     }
 }
 
@@ -257,7 +196,7 @@ impl CycleObservations {
         self.current_session_id.get() == Some(&None)
     }
 
-    fn with_sources(sources: ObservationSources) -> Self {
+    pub(crate) fn with_sources(sources: ObservationSources) -> Self {
         Self {
             sources,
             processes: Observation::NotRequested,
@@ -273,7 +212,7 @@ impl CycleObservations {
             priority_focus: None,
             foreground_row: None,
             priority_windows: PriorityWindows::default(),
-            priority_eligibility: PriorityEligibility::default(),
+            catalog_facts: Default::default(),
             reuse_priority_checks: false,
             priority_check_reused: false,
             top_level_window_process_ids: Observation::NotRequested,
@@ -328,7 +267,7 @@ impl CycleObservations {
             .filter(|&index| processes.get(index).is_some_and(|process| process.id == id))
             .or_else(|| processes.iter().position(|process| process.id == id));
         self.foreground_row = row;
-        verified_process_executable_path(&processes[row?])
+        (self.sources.verified_path)(&processes[row?])
     }
 
     /// A single focus group can span many PIDs. Compare its path once per row,
@@ -361,7 +300,7 @@ impl CycleObservations {
         *cache.matches[index].get_or_insert_with(check)
     }
 
-    pub(crate) fn is_priority_catalog_row(&self, index: usize, process: &ProcessInfo) -> bool {
+    fn is_priority_catalog_row(&self, index: usize, process: &ProcessInfo) -> bool {
         self.process_paths_enriched
             && matches!(&self.processes, Observation::Available(catalog)
                 if catalog.get(index).is_some_and(|row| std::ptr::eq(row, process)))
@@ -525,13 +464,22 @@ impl CycleObservations {
         }))
     }
 
+    pub(crate) fn foreground_cpu_usage(
+        &mut self,
+        history: &mut ForegroundCpuHistory,
+        workload: AdaptiveWorkload,
+    ) -> Option<f32> {
+        let sample = self.adaptive_cpu_sample(&workload);
+        history.update(workload, sample, self.sources.logical_processor_count)
+    }
+
     pub(crate) fn adaptive_cpu_sample(
         &mut self,
         workload: &BTreeMap<u32, u64>,
     ) -> Option<ProcessCpuSample> {
         *self
             .adaptive_cpu_sample
-            .get_or_insert_with(|| sample_workload(workload, process_cpu_times))
+            .get_or_insert_with(|| sample_workload(workload, self.sources.process_cpu_times))
     }
 
     pub(crate) fn foreground_process_ancestry(
@@ -542,7 +490,7 @@ impl CycleObservations {
             return self.processes();
         }
         if matches!(self.foreground_ancestry, Observation::NotRequested) {
-            self.foreground_ancestry = match list_process_ancestry(foreground_id) {
+            self.foreground_ancestry = match (self.sources.process_ancestry)(foreground_id) {
                 Ok(processes) => Observation::Available(Arc::from(processes)),
                 Err(error) => Observation::Unavailable(error),
             };
@@ -874,7 +822,52 @@ fn extend_process_group_from_index(
 }
 
 #[cfg(test)]
-mod tests {
+impl CycleObservations {
+    pub(super) fn with_ancestry(mut self, result: Result<Arc<[ProcessInfo]>, &str>) -> Self {
+        self.foreground_ancestry = match result {
+            Ok(rows) => Observation::Available(rows),
+            Err(error) => Observation::Unavailable(error.to_owned()),
+        };
+        self
+    }
+
+    pub(super) fn with_foreground_sample(
+        mut self,
+        id: u32,
+        sample: Option<ProcessCpuSample>,
+    ) -> Self {
+        self.foreground_process_id = Observation::Available(Some(id));
+        self.adaptive_cpu_sample = Some(sample);
+        self
+    }
+
+    pub(super) fn with_placement_catalog(rows: Vec<ProcessInfo>, foreground: u32) -> Self {
+        let mut pass = Self::with_processes(rows);
+        pass.foreground_process_id = Observation::Available(Some(foreground));
+        pass.sources.visible_window_process_ids = || Some(BTreeSet::new());
+        pass.sources.cpu_topology = || Ok(crate::cpu_topology::test_topology());
+        pass
+    }
+
+    pub(super) fn catalog_availability(&self) -> ObservationAvailability {
+        self.processes.availability()
+    }
+
+    pub(super) fn adaptive_workload_requested(&self) -> bool {
+        self.adaptive_workload.is_some()
+    }
+
+    pub(super) fn adaptive_sample_requested(&self) -> bool {
+        self.adaptive_cpu_sample.is_some()
+    }
+
+    pub(super) fn paths_enriched(&self) -> bool {
+        self.process_paths_enriched
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
     use std::{
         path::PathBuf,
         sync::{
@@ -885,14 +878,7 @@ mod tests {
 
     use super::*;
 
-    use crate::{
-        action_log::ActionLog,
-        config::{AppSuspensionRule, AppSuspensionSettings},
-        control::suspension::SuspensionController,
-        features::watchdog::app_suspension::AppSuspensionManager,
-    };
-
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
+    pub(in crate::runtime) static TEST_LOCK: Mutex<()> = Mutex::new(());
     static PROCESS_CALLS: AtomicUsize = AtomicUsize::new(0);
     static PROCESS_PATH_CALLS: AtomicUsize = AtomicUsize::new(0);
     static FOREGROUND_ID_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -915,409 +901,6 @@ mod tests {
     }
 
     #[test]
-    fn power_only_reads_exact_native_cpu_counters_without_the_control_catalogue() {
-        let mut observations = CycleObservations::with_sources(ObservationSources {
-            foreground_process_id: || Some(std::process::id()),
-            ..ObservationSources::default()
-        });
-        let pid = std::process::id();
-        let processes = observations.foreground_process_ancestry(pid).unwrap();
-        let root = processes.iter().find(|process| process.id == pid).unwrap();
-        assert!(root.creation_time.is_some());
-        assert!(!root.can_set_information);
-        assert!(root.is_critical.is_none());
-        let workload = observations.adaptive_workload(&processes);
-        assert_eq!(workload.get(&pid).copied(), root.creation_time);
-        let sample = observations.adaptive_cpu_sample(&workload).unwrap();
-        assert_eq!(observations.adaptive_cpu_sample(&workload), Some(sample));
-        assert_eq!(
-            observations.availability().processes,
-            ObservationAvailability::NotRequested
-        );
-    }
-
-    #[test]
-    fn adaptive_engine_requests_the_process_list_only_after_foreground_pressure() {
-        use crate::{
-            config::AdaptiveEngineProcessSettings,
-            features::cpu_control::adaptive_engine_process::{
-                AdaptiveEngineProcessManager, AdaptiveEngineProcessUpdate,
-            },
-        };
-        use std::time::Duration;
-
-        let _guard = TEST_LOCK.lock().unwrap();
-        let foreground = Arc::from(processes().unwrap());
-        let settings = AdaptiveEngineProcessSettings {
-            cpu_pressure_restraint_enabled: true,
-            foreground_or_system_cpu_threshold_percent: 50,
-            ..Default::default()
-        };
-        let mut manager = AdaptiveEngineProcessManager::default();
-        let mut allocation = Default::default();
-        let mut priority = Default::default();
-        let mut log = ActionLog::default();
-        let start = Instant::now();
-        for (seconds, ticks, pressured) in [(0, 0, false), (1, 0, false), (2, u64::MAX, true)] {
-            let mut observations = CycleObservations {
-                foreground_ancestry: Observation::Available(Arc::clone(&foreground)),
-                foreground_process_id: Observation::Available(Some(42)),
-                adaptive_cpu_sample: Some(Some(ProcessCpuSample {
-                    cpu_time_100ns: ticks,
-                    sampled_at: start + Duration::from_secs(seconds),
-                })),
-                sources: ObservationSources {
-                    process_entries: || Err("background list requested".into()),
-                    ..ObservationSources::default()
-                },
-                ..CycleObservations::default()
-            };
-            let status = manager.update(
-                AdaptiveEngineProcessUpdate {
-                    process_guard: &Default::default(),
-                    settings: &settings,
-                    automation_enabled: true,
-                    allow_cross_session_process_control: true,
-                    foreground_process_id: Some(42),
-                    total_cpu_usage_percent: Some(0.0),
-                    user_idle_for: None,
-                    running_app: &Default::default(),
-                    explicit_cpu_allocation_rules: &[],
-                    observations: &mut observations,
-                },
-                &mut allocation,
-                &mut priority,
-                &mut log,
-            );
-            let status = status.unwrap();
-            assert!(status.enabled);
-            assert_eq!(status.observation_paused, pressured);
-            if pressured {
-                assert_eq!(
-                    status.last_error.as_deref(),
-                    Some("background list requested")
-                );
-            } else {
-                assert_eq!(status.scanned_processes, 0);
-                assert_eq!(
-                    status.foreground_cpu_usage_tenths,
-                    (seconds > 0).then_some(0)
-                );
-                assert_eq!(
-                    observations.availability().processes,
-                    ObservationAvailability::NotRequested
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn adaptive_engine_skips_foreground_reads_only_during_known_quiet_system_pressure() {
-        use crate::{
-            config::{
-                AdaptiveEngineProcessSettings,
-                AdaptivePressureSource::{Either, System},
-            },
-            features::cpu_control::adaptive_engine_process::{
-                AdaptiveEngineProcessManager, AdaptiveEngineProcessUpdate,
-            },
-        };
-
-        let mut manager = AdaptiveEngineProcessManager::default();
-        let mut allocation = Default::default();
-        let mut priority = Default::default();
-        let mut log = ActionLog::default();
-        let ancestry_error = "foreground ancestry requested";
-        let catalog_error = "process list requested";
-        for (source, system_cpu, zones_enabled, expected_error) in [
-            (System, Some(74.0), false, None),
-            (System, Some(75.0), false, Some(catalog_error)),
-            (System, None, false, Some(ancestry_error)),
-            (Either, Some(74.0), false, Some(ancestry_error)),
-            (System, Some(74.0), true, Some(ancestry_error)),
-        ] {
-            let settings = AdaptiveEngineProcessSettings {
-                limit_background_processors_enabled: true,
-                dynamic_resource_zones_enabled: zones_enabled,
-                pressure_source: source,
-                foreground_or_system_cpu_threshold_percent: 75,
-                ..Default::default()
-            };
-            let mut observations = CycleObservations {
-                foreground_ancestry: Observation::Unavailable(ancestry_error.into()),
-                sources: ObservationSources {
-                    process_entries: || Err("process list requested".into()),
-                    ..ObservationSources::default()
-                },
-                ..CycleObservations::default()
-            };
-            let status = manager.update(
-                AdaptiveEngineProcessUpdate {
-                    process_guard: &Default::default(),
-                    settings: &settings,
-                    automation_enabled: true,
-                    allow_cross_session_process_control: true,
-                    foreground_process_id: Some(42),
-                    total_cpu_usage_percent: system_cpu,
-                    user_idle_for: None,
-                    running_app: &Default::default(),
-                    explicit_cpu_allocation_rules: &[],
-                    observations: &mut observations,
-                },
-                &mut allocation,
-                &mut priority,
-                &mut log,
-            );
-            let status = status.unwrap();
-            assert!(status.enabled);
-            assert_eq!(
-                status.last_error.as_deref(),
-                expected_error,
-                "{source:?} with load {system_cpu:?} and zones {zones_enabled}"
-            );
-            assert_eq!(status.observation_paused, expected_error.is_some());
-            if expected_error.is_none() {
-                assert_eq!(status.scanned_processes, 0);
-                assert!(observations.adaptive_workload.is_none());
-                assert!(observations.adaptive_cpu_sample.is_none());
-                assert_eq!(
-                    observations.availability().processes,
-                    ObservationAvailability::NotRequested
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn adaptive_engine_reuses_the_catalogue_only_for_known_system_pressure() {
-        use crate::{
-            config::{AdaptiveEngineProcessSettings, AdaptivePressureSource},
-            features::cpu_control::adaptive_engine_process::{
-                AdaptiveEngineProcessManager, AdaptiveEngineProcessUpdate,
-            },
-        };
-
-        #[derive(PartialEq, Eq)]
-        enum ExpectedPass {
-            Quiet,
-            SystemPressure,
-            ChangedAncestry,
-        }
-        use ExpectedPass::{ChangedAncestry, Quiet, SystemPressure};
-
-        fn catalogue_with_child() -> Result<Vec<ProcessInfo>, String> {
-            let mut rows = processes()?;
-            rows[0].can_set_information = false;
-            rows.push(ProcessInfo {
-                id: 101,
-                parent_id: Some(42),
-                creation_time: Some(2),
-                ..rows[0].clone()
-            });
-            Ok(rows)
-        }
-
-        let _guard = TEST_LOCK.lock().unwrap();
-        let foreground = Arc::from(processes().unwrap());
-        let mut manager = AdaptiveEngineProcessManager::default();
-        let mut allocation = Default::default();
-        let mut priority = Default::default();
-        let mut log = ActionLog::default();
-        for (case, threshold, system_cpu, expected) in [
-            ("fresh recovery band", 75, Some(72.0), Quiet),
-            ("entry", 75, Some(80.0), SystemPressure),
-            ("held recovery band", 75, Some(72.0), SystemPressure),
-            ("below recovery", 75, Some(69.0), Quiet),
-            ("re-entry", 75, Some(80.0), SystemPressure),
-            ("threshold changed", 76, Some(73.0), Quiet),
-            ("entry with new threshold", 76, Some(80.0), SystemPressure),
-            ("both signals unknown", 76, None, ChangedAncestry),
-        ] {
-            let settings = AdaptiveEngineProcessSettings {
-                dynamic_resource_zones_enabled: true,
-                pressure_source: AdaptivePressureSource::Either,
-                foreground_or_system_cpu_threshold_percent: threshold,
-                custom_rules: vec![crate::config::AdaptiveEngineExclusionRule::exact_name(
-                    "test.exe",
-                )],
-                ..Default::default()
-            };
-            let mut observations = CycleObservations {
-                foreground_ancestry: if expected == SystemPressure {
-                    Observation::Unavailable("unexpected standalone ancestry read".into())
-                } else {
-                    Observation::Available(Arc::clone(&foreground))
-                },
-                foreground_process_id: Observation::Available(Some(42)),
-                adaptive_cpu_sample: Some(None),
-                sources: ObservationSources {
-                    process_entries: catalogue_with_child,
-                    process_metadata: |_, _| {},
-                    visible_window_process_ids: || Some(BTreeSet::new()),
-                    ..ObservationSources::default()
-                },
-                ..CycleObservations::default()
-            };
-            let status = manager.update(
-                AdaptiveEngineProcessUpdate {
-                    process_guard: &Default::default(),
-                    settings: &settings,
-                    automation_enabled: true,
-                    allow_cross_session_process_control: true,
-                    foreground_process_id: Some(42),
-                    total_cpu_usage_percent: system_cpu,
-                    user_idle_for: None,
-                    running_app: &Default::default(),
-                    explicit_cpu_allocation_rules: &[],
-                    observations: &mut observations,
-                },
-                &mut allocation,
-                &mut priority,
-                &mut log,
-            );
-            let status = status.unwrap();
-            assert_eq!(
-                status.observation_paused,
-                expected == ChangedAncestry,
-                "{case}"
-            );
-            assert_eq!(
-                status.scanned_processes,
-                if expected == SystemPressure { 2 } else { 0 },
-                "{case}"
-            );
-            assert_eq!(
-                observations.availability().processes,
-                if expected == Quiet {
-                    ObservationAvailability::NotRequested
-                } else {
-                    ObservationAvailability::Available
-                },
-                "{case}"
-            );
-        }
-    }
-
-    #[test]
-    fn adaptive_engine_only_enriches_catalogue_for_an_enabled_path_exclusion() {
-        use crate::{
-            config::{
-                AdaptiveEngineExclusionRule, AdaptiveEngineProcessSettings, AdaptivePressureSource,
-            },
-            features::cpu_control::adaptive_engine_process::{
-                AdaptiveEngineProcessManager, AdaptiveEngineProcessUpdate,
-            },
-        };
-
-        let name = AdaptiveEngineExclusionRule::exact_name("test.exe");
-        let pattern = toml::from_str("executable_name_pattern = 'test*.exe'").unwrap();
-        let path = AdaptiveEngineExclusionRule::exact_path(r"C:\Apps\test.exe");
-        let disabled_path = AdaptiveEngineExclusionRule {
-            enabled: false,
-            ..path.clone()
-        };
-        let _guard = TEST_LOCK.lock().unwrap();
-        for (custom_rules, expected_enrichment) in [
-            (vec![name.clone(), disabled_path], false),
-            (vec![pattern], false),
-            (vec![name, path], true),
-        ] {
-            let settings = AdaptiveEngineProcessSettings {
-                limit_background_processors_enabled: true,
-                pressure_source: AdaptivePressureSource::System,
-                custom_rules,
-                ..Default::default()
-            };
-            let mut observations =
-                CycleObservations::with_adaptive_cpu_sample(processes().unwrap(), Some(42), None);
-            observations.adaptive_cpu_sample = None;
-            observations.sources.visible_window_process_ids = || Some(BTreeSet::new());
-            observations.sources.cpu_topology = || Ok(crate::cpu_topology::test_topology());
-            observations.sources.enrich_process_path = |_| {};
-            let status = AdaptiveEngineProcessManager::default().update(
-                AdaptiveEngineProcessUpdate {
-                    process_guard: &Default::default(),
-                    settings: &settings,
-                    automation_enabled: true,
-                    allow_cross_session_process_control: true,
-                    foreground_process_id: Some(42),
-                    total_cpu_usage_percent: Some(90.0),
-                    user_idle_for: None,
-                    running_app: &Default::default(),
-                    explicit_cpu_allocation_rules: &[],
-                    observations: &mut observations,
-                },
-                &mut Default::default(),
-                &mut Default::default(),
-                &mut ActionLog::default(),
-            );
-            let status = status.unwrap();
-            assert!(!status.observation_paused);
-            assert_eq!(status.scanned_processes, 1);
-            assert_eq!(observations.process_paths_enriched, expected_enrichment);
-            assert!(observations.adaptive_cpu_sample.is_none());
-        }
-    }
-
-    #[test]
-    fn adaptive_service_protection_reads_only_during_pressure_and_pauses_on_failure() {
-        use crate::{
-            config::{AdaptiveEngineProcessSettings, AdaptivePressureSource},
-            features::cpu_control::adaptive_engine_process::{
-                AdaptiveEngineProcessManager, AdaptiveEngineProcessUpdate,
-            },
-        };
-
-        let _guard = TEST_LOCK.lock().unwrap();
-        for (exclude, system_cpu, expected_pause) in [
-            (true, 20.0, false),
-            (false, 90.0, false),
-            (true, 90.0, true),
-        ] {
-            let settings = AdaptiveEngineProcessSettings {
-                limit_background_processors_enabled: true,
-                pressure_source: AdaptivePressureSource::System,
-                exclude_service_hosts: exclude,
-                ..Default::default()
-            };
-            let mut observations =
-                CycleObservations::with_adaptive_cpu_sample(processes().unwrap(), Some(42), None);
-            observations.sources.visible_window_process_ids = || Some(BTreeSet::new());
-            observations.sources.cpu_topology = || Ok(crate::cpu_topology::test_topology());
-            observations.sources.service_process_ids = if expected_pause {
-                || Err("Services database unavailable in test".into())
-            } else {
-                || panic!("service-host guard must not query the database for this pass")
-            };
-            let status = AdaptiveEngineProcessManager::default().update(
-                AdaptiveEngineProcessUpdate {
-                    process_guard: &Default::default(),
-                    settings: &settings,
-                    automation_enabled: true,
-                    allow_cross_session_process_control: true,
-                    foreground_process_id: Some(42),
-                    total_cpu_usage_percent: Some(system_cpu),
-                    user_idle_for: None,
-                    running_app: &Default::default(),
-                    explicit_cpu_allocation_rules: &[],
-                    observations: &mut observations,
-                },
-                &mut Default::default(),
-                &mut Default::default(),
-                &mut ActionLog::default(),
-            );
-            let status = status.unwrap();
-            assert_eq!(status.observation_paused, expected_pause);
-            if expected_pause {
-                assert_eq!(
-                    status.last_error.as_deref(),
-                    Some("Services database unavailable in test")
-                );
-            }
-        }
-    }
-
-    #[test]
     fn service_inventory_reuses_the_first_result_until_the_next_pass() {
         for source in [(|| Ok(BTreeSet::from([101]))) as fn() -> _, || {
             Err("Service enumeration failed in test".to_owned())
@@ -1327,70 +910,6 @@ mod tests {
             let first = observations.service_process_ids();
             observations.set_service_process_ids_source(|| panic!("inventory already read"));
             assert_eq!(observations.service_process_ids(), first);
-        }
-    }
-
-    #[test]
-    fn idle_restraint_still_scans_for_independently_enabled_placement() {
-        use crate::{
-            config::AdaptiveEngineProcessSettings,
-            features::cpu_control::adaptive_engine_process::{
-                AdaptiveEngineProcessManager, AdaptiveEngineProcessUpdate, RestraintIdlePause,
-            },
-        };
-        use std::time::Duration;
-
-        for placement_enabled in [false, true] {
-            let settings = AdaptiveEngineProcessSettings {
-                cpu_pressure_restraint_enabled: true,
-                pause_restraint_when_idle: true,
-                limit_background_processors_enabled: placement_enabled,
-                ..Default::default()
-            };
-            let mut observations = CycleObservations {
-                sources: ObservationSources {
-                    process_entries: || Err("background list requested".into()),
-                    ..ObservationSources::default()
-                },
-                ..CycleObservations::default()
-            };
-            let snapshot = AdaptiveEngineProcessManager::default().update(
-                AdaptiveEngineProcessUpdate {
-                    process_guard: &Default::default(),
-                    settings: &settings,
-                    automation_enabled: true,
-                    allow_cross_session_process_control: true,
-                    foreground_process_id: Some(42),
-                    total_cpu_usage_percent: Some(100.0),
-                    user_idle_for: Some(Duration::from_secs(
-                        settings.restraint_idle_timeout_seconds,
-                    )),
-                    running_app: &Default::default(),
-                    explicit_cpu_allocation_rules: &[],
-                    observations: &mut observations,
-                },
-                &mut Default::default(),
-                &mut Default::default(),
-                &mut ActionLog::default(),
-            );
-            let snapshot = snapshot.unwrap();
-            assert!(snapshot.enabled);
-            assert!(!snapshot.cpu_pressure_restraint_active);
-            assert_eq!(
-                snapshot.restraint_idle_pause,
-                Some(RestraintIdlePause::Idle)
-            );
-            if placement_enabled {
-                assert_eq!(
-                    snapshot.last_error.as_deref(),
-                    Some("background list requested")
-                );
-            } else {
-                assert_eq!(
-                    observations.availability().processes,
-                    ObservationAvailability::NotRequested
-                );
-            }
         }
     }
 
@@ -1448,7 +967,7 @@ mod tests {
         assert_eq!(TOPOLOGY_CALLS.load(Ordering::Relaxed), 3);
     }
 
-    fn processes() -> Result<Vec<ProcessInfo>, String> {
+    pub(in crate::runtime) fn processes() -> Result<Vec<ProcessInfo>, String> {
         PROCESS_CALLS.fetch_add(1, Ordering::Relaxed);
         Ok(vec![ProcessInfo {
             id: 42,
@@ -1550,97 +1069,6 @@ mod tests {
         assert_eq!(METADATA_CALLS.load(Ordering::Relaxed), 7);
         assert_eq!(PATH_ONLY_CALLS.load(Ordering::Relaxed), 6);
         assert_eq!(PROCESS_CALLS.load(Ordering::Relaxed), 2);
-    }
-
-    #[test]
-    fn enrichment_defers_new_generations_without_changing_cached_workload() {
-        let _guard = TEST_LOCK.lock().unwrap();
-        fn initial() -> Result<Vec<ProcessInfo>, String> {
-            let root = processes()?.remove(0);
-            Ok(vec![
-                root.clone(),
-                ProcessInfo {
-                    id: 101,
-                    parent_id: Some(42),
-                    creation_time: None,
-                    ..root.clone()
-                },
-                ProcessInfo {
-                    id: 102,
-                    parent_id: Some(42),
-                    creation_time: Some(2),
-                    ..root
-                },
-            ])
-        }
-        fn enrich(record: &mut ProcessInfo) {
-            enrich_path(record);
-            record.creation_time = match record.id {
-                101 => Some(3),
-                102 => Some(4),
-                _ => record.creation_time,
-            };
-        }
-        let mut observations = CycleObservations::with_sources(ObservationSources {
-            process_entries: initial,
-            process_metadata: |_, _| {},
-            enrich_process_path: enrich,
-            foreground_process_id: foreground_id,
-            process_from_id: foreground_process,
-            visible_window_process_ids: visible_windows,
-            top_level_window_process_ids: top_level_windows,
-            cpu_topology: topology,
-            ..ObservationSources::default()
-        });
-        let before = observations.processes().unwrap();
-        let workload = observations.adaptive_workload(&before);
-        assert_eq!(
-            *workload,
-            std::collections::BTreeMap::from([(42, 1), (102, 2)])
-        );
-        let selected = observations
-            .processes_for_path_matching(|process| process.id == 102)
-            .unwrap();
-        assert_eq!((selected.len(), selected[0].id), (1, 102));
-        assert_eq!(selected[0].creation_time, Some(2));
-        assert!(selected[0].image_path.is_none());
-        assert!(Arc::ptr_eq(&before, &observations.processes().unwrap()));
-        let after = observations.processes_with_paths().unwrap();
-        let reused = observations
-            .processes_for_path_matching(|_| panic!("full enrichment already available"))
-            .unwrap();
-        assert!(std::ptr::eq(reused.as_ref(), after.as_ref()));
-        assert_eq!(after[1].creation_time, None);
-        assert_eq!(after[2].creation_time, Some(2));
-        assert_eq!(observations.adaptive_workload(&after), workload);
-        assert!(before[2].image_path.is_some());
-        for record in &after[1..] {
-            assert!(record.image_path.is_none());
-            assert_eq!(record.is_critical, None);
-            assert!(!record.can_set_information);
-        }
-        // The actual Thread Priority consumer must skip deferred targets before opening them.
-        let mut manager =
-            crate::features::priority_control::thread_priority::ThreadPriorityManager::default();
-        let result = manager.update(
-            &mut crate::control::thread_priority::ThreadPriorityController::default(),
-            &crate::config::ThreadPrioritySettings {
-                enabled: true,
-                foreground_detection_enabled: true,
-                foreground_priority: crate::config::ProcessThreadPrioritySetting::Default,
-                background_priority: crate::config::ProcessThreadPrioritySetting::Idle,
-                ..Default::default()
-            },
-            &Default::default(),
-            true,
-            true,
-            Some(42),
-            &mut observations,
-            &mut ActionLog::default(),
-            false,
-        );
-        assert_eq!(result.failed_processes, 0);
-        assert_eq!(result.adjusted_processes, 0);
     }
 
     #[test]
@@ -1843,9 +1271,23 @@ mod tests {
             entry(11, None, None),
             entry(12, Some(11), Some(130)),
         ];
-        let windows =
-            ProtectedProcesses::capture(&processes, None, BTreeSet::from([6, 9, 11]), None, None);
-        let single = ProtectedProcesses::capture(&processes, None, BTreeSet::from([1]), None, None);
+        let verified_path = ObservationSources::default().verified_path;
+        let visible_owners = ProtectedProcesses::capture(
+            &processes,
+            None,
+            BTreeSet::from([6, 9, 11]),
+            None,
+            None,
+            verified_path,
+        );
+        let single = ProtectedProcesses::capture(
+            &processes,
+            None,
+            BTreeSet::from([1]),
+            None,
+            None,
+            verified_path,
+        );
         let shared = CycleObservations::default().priority_child_protection(
             PriorityChildProtectionSettings {
                 focused_app_children: true,
@@ -1870,10 +1312,18 @@ mod tests {
                 focused_app_children: focused,
                 visible_window_app_children: visible,
             };
-            let protected =
-                observations.priority_child_protection(settings, &processes, Some(1), &windows);
-            let protected_again =
-                observations.priority_child_protection(settings, &processes, Some(1), &windows);
+            let protected = observations.priority_child_protection(
+                settings,
+                &processes,
+                Some(1),
+                &visible_owners,
+            );
+            let protected_again = observations.priority_child_protection(
+                settings,
+                &processes,
+                Some(1),
+                &visible_owners,
+            );
             for process in &processes {
                 assert_eq!(
                     protected.contains(process.id),
@@ -1916,7 +1366,7 @@ mod tests {
         for (index, matches) in [(0, true), (2, false), (4, true)] {
             let process = &entries[index];
             assert_eq!(
-                crate::foreground::is_foreground_process(
+                is_foreground_process(
                     process.id,
                     process.image_path.as_deref().unwrap(),
                     Some(42),
@@ -2038,7 +1488,7 @@ mod tests {
         Some(42)
     }
 
-    fn enrich_path(process: &mut ProcessInfo) {
+    pub(in crate::runtime) fn enrich_path(process: &mut ProcessInfo) {
         PROCESS_PATH_CALLS.fetch_add(1, Ordering::Relaxed);
         process.image_path = Some(PathBuf::from(r"C:\Apps\test.exe"));
         process.is_service_account = Some(false);
@@ -2099,6 +1549,22 @@ mod tests {
         assert_eq!(READS.load(Ordering::Relaxed), 2);
     }
 
+    impl ObservationSources {
+        pub(in crate::runtime) fn counted_catalog() -> Self {
+            Self {
+                process_entries: processes,
+                process_metadata: |_, _| {},
+                enrich_process_path: enrich_path,
+                foreground_process_id: foreground_id,
+                process_from_id: foreground_process,
+                visible_window_process_ids: visible_windows,
+                top_level_window_process_ids: top_level_windows,
+                cpu_topology: topology,
+                ..ObservationSources::default()
+            }
+        }
+    }
+
     #[test]
     fn requested_domains_are_collected_once_and_a_new_cycle_starts_dormant() {
         let _guard = TEST_LOCK.lock().unwrap();
@@ -2113,17 +1579,8 @@ mod tests {
             counter.store(0, Ordering::Relaxed);
         }
 
-        let mut observations = CycleObservations::with_sources(ObservationSources {
-            process_entries: processes,
-            process_metadata: |_, _| {},
-            enrich_process_path: enrich_path,
-            foreground_process_id: foreground_id,
-            process_from_id: foreground_process,
-            visible_window_process_ids: visible_windows,
-            top_level_window_process_ids: top_level_windows,
-            cpu_topology: topology,
-            ..ObservationSources::default()
-        });
+        let mut observations =
+            CycleObservations::with_sources(ObservationSources::counted_catalog());
         assert_eq!(
             observations.availability(),
             ObservationAvailabilitySnapshot {
@@ -2198,170 +1655,6 @@ mod tests {
     fn unavailable_visible_windows() -> Option<BTreeSet<u32>> {
         VISIBLE_WINDOW_CALLS.fetch_add(1, Ordering::Relaxed);
         None
-    }
-
-    #[test]
-    fn app_suspension_reports_a_running_app_after_process_enrichment() {
-        let _guard = TEST_LOCK.lock().unwrap();
-
-        fn raw_processes() -> Result<Vec<ProcessInfo>, String> {
-            let background = ProcessInfo {
-                id: 42,
-                creation_time: Some(1),
-                parent_id: None,
-                session_id: Some(1),
-                user_name: None,
-                is_service_account: None,
-                is_critical: Some(false),
-                can_set_information: true,
-                name: "test.exe".to_owned(),
-                image_path: None,
-            };
-            let foreground = ProcessInfo {
-                id: 7,
-                name: "foreground.exe".to_owned(),
-                ..background.clone()
-            };
-            Ok(vec![background, foreground])
-        }
-
-        fn app_path(process: &mut ProcessInfo) {
-            enrich_path(process);
-            if process.id == 7 {
-                process.image_path = Some(PathBuf::from(r"C:\Apps\foreground.exe"));
-            }
-        }
-
-        let path = r"C:\Apps\test.exe";
-        let mut observations = CycleObservations::with_sources(ObservationSources {
-            process_entries: raw_processes,
-            process_metadata: |process, with_path| {
-                if with_path {
-                    app_path(process);
-                }
-            },
-            enrich_process_path: app_path,
-            foreground_process_id: || Some(7),
-            process_from_id: foreground_process,
-            visible_window_process_ids: visible_windows,
-            top_level_window_process_ids: top_level_windows,
-            cpu_topology: topology,
-            ..ObservationSources::default()
-        });
-        let settings = AppSuspensionSettings {
-            enabled: true,
-            background_delay_seconds: 60,
-            suspendable_apps: vec![AppSuspensionRule {
-                enabled: true,
-                selector: path.to_owned().into(),
-                window_policy: None,
-                network_wake_enabled: false,
-                audio_wake_enabled: false,
-                network_download_threshold_bytes: 0,
-                network_download_threshold_unit: Default::default(),
-                network_upload_threshold_bytes: 0,
-                network_upload_threshold_unit: Default::default(),
-            }],
-            ..Default::default()
-        };
-        let mut manager = AppSuspensionManager::default();
-        let mut controller = SuspensionController::default();
-        let mut action_log = ActionLog::new(8);
-
-        let snapshot = manager.update(
-            &mut controller,
-            &settings,
-            &Default::default(),
-            true,
-            true,
-            Some(7),
-            &[],
-            &mut observations,
-            &mut action_log,
-        );
-
-        assert_eq!(snapshot.running_apps, vec![path.to_owned()]);
-    }
-
-    #[test]
-    #[ignore = "profiles live Windows observations; run alone with --nocapture"]
-    fn profile_live_observation_costs() {
-        use std::time::{Duration, Instant};
-        let mut classifier = crate::bottleneck_classifier::BottleneckClassifier::default();
-        let mut cpu = crate::cpu::CpuUsageMonitor::default();
-        for sample in 0..12 {
-            let mut observations = CycleObservations::default();
-            let start = Instant::now();
-            let processes = observations.processes().expect("process observation");
-            let process_time = start.elapsed();
-            let start = Instant::now();
-            let visible = observations
-                .visible_window_process_ids()
-                .expect("visible windows");
-            let _ = observations.adaptive_workload(&processes);
-            let window_time = start.elapsed();
-            let protected = crate::foreground::ProtectedProcesses::capture(
-                &processes, None, visible, None, None,
-            );
-            let mut groups = Vec::new();
-            for prefilter in [false, true] {
-                let start = Instant::now();
-                let group: BTreeSet<_> = processes
-                    .iter()
-                    .filter(|process| !prefilter || protected.may_contain(process))
-                    .filter(|process| {
-                        crate::foreground::process_executable_path(process)
-                            .is_some_and(|path| protected.contains(process.id, &path))
-                    })
-                    .map(|process| process.id)
-                    .collect();
-                eprintln!(
-                    "sample={sample} prefilter={prefilter} grouping_us={}",
-                    start.elapsed().as_micros()
-                );
-                groups.push(group);
-            }
-            assert_eq!(
-                groups[0], groups[1],
-                "visible process membership changed during the probe"
-            );
-            let start = Instant::now();
-            let total_cpu = cpu.sample_usage();
-            let cpu_time = start.elapsed();
-            let start = Instant::now();
-            let status = classifier.sample(total_cpu.percent);
-            assert!(status.last_error.is_none(), "{:?}", status.last_error);
-            eprintln!(
-                "sample={sample} processes={:?} windows={:?} cpu={:?} bottleneck={:?}",
-                process_time,
-                window_time,
-                cpu_time,
-                start.elapsed()
-            );
-            std::thread::sleep(Duration::from_secs(1));
-        }
-    }
-
-    #[test]
-    fn native_catalog_keeps_toolhelp_identity_and_policy_metadata() {
-        let pid = std::process::id();
-        let mut expected = crate::foreground::process_list::list_process_entries()
-            .expect("Toolhelp snapshot")
-            .into_iter()
-            .find(|row| row.id == pid)
-            .expect("test process in Toolhelp snapshot");
-        observe_policy_process_metadata(&mut expected, true);
-        assert!(expected.creation_time.is_some());
-        assert!(expected.image_path.is_some());
-
-        let rows = CycleObservations::default()
-            .processes_with_paths()
-            .expect("automation catalog");
-        let observed = rows
-            .iter()
-            .find(|row| row.id == pid)
-            .expect("test process in automation catalog");
-        assert_eq!(observed, &expected);
     }
 
     #[test]

@@ -1,6 +1,18 @@
 use std::time::{Duration, Instant};
 
-use super::{InputHookConfig, InputHookEvents};
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InputHookEvents {
+    pub keyboard: bool,
+    pub mouse: bool,
+    pub app_switch: bool,
+    pub mouse_click: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InputHookConfig {
+    pub keyboard: bool,
+    pub mouse: bool,
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct InputActivityTracker {

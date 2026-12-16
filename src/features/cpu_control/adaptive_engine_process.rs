@@ -40,7 +40,7 @@ use crate::{
         process_list::{
             observed_process_executable_path_and_cpu, verified_process_executable_path,
         },
-        process_session_id, same_executable_path, ProcessInfo, ProtectedProcesses,
+        process_session_id, same_executable_path, ProcessInfo,
     },
     rules::{
         execution_failure_suppression_threshold, ExecutionFailureTracker, RunningAppSelection,
@@ -1367,12 +1367,13 @@ impl AdaptiveEngineProcessManager {
 }
 
 fn visible_window_group_ids(
+    observations: &CycleObservations,
     processes: &[ProcessInfo],
     foreground_group: &BTreeSet<u32>,
     windows: &Arc<BTreeSet<u32>>,
     executable_paths: &mut BTreeMap<u32, String>,
 ) -> BTreeSet<u32> {
-    let visible = ProtectedProcesses::capture(processes, None, Arc::clone(windows), None, None);
+    let visible = observations.protected_processes(processes, Arc::clone(windows));
     processes
         .iter()
         .filter(|process| !foreground_group.contains(&process.id))

@@ -4,8 +4,9 @@
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use crate::{
-    config::{builtin_process_name, PriorityChildProtectionSettings},
-    foreground::{ProcessInfo, ProtectedProcesses},
+    config::PriorityChildProtectionSettings,
+    foreground::ProtectedProcesses,
+    process_values::ProcessInfo,
     runtime::observations::{CycleObservations, PriorityChildProcesses},
 };
 
@@ -48,17 +49,7 @@ impl<'a> PriorityClassifier<'a> {
     }
 
     pub fn builtin_name(&mut self, index: usize, process: &ProcessInfo) -> Option<&'static str> {
-        let lookup = || builtin_process_name(&process.name);
-        if self.observations.is_priority_catalog_row(index, process) {
-            *self
-                .observations
-                .priority_eligibility
-                .row(index)
-                .builtin_name
-                .get_or_insert_with(lookup)
-        } else {
-            lookup()
-        }
+        self.observations.catalog_builtin_name(index, process)
     }
 
     /// Protected children only yield in the background. Unknown service
@@ -82,17 +73,8 @@ impl<'a> PriorityClassifier<'a> {
             return None;
         }
         let allow_default = self.services.as_deref().is_some_and(|ids| {
-            let check = || process.is_interactive_non_service(ids);
-            if self.observations.is_priority_catalog_row(index, process) {
-                *self
-                    .observations
-                    .priority_eligibility
-                    .row(index)
-                    .allow_default
-                    .get_or_insert_with(check)
-            } else {
-                check()
-            }
+            self.observations
+                .catalog_interactive_non_service(index, process, ids)
         });
         Some((tier, allow_default))
     }

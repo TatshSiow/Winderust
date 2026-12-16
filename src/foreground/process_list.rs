@@ -1,3 +1,5 @@
+pub use crate::process_values::{same_process_name, ProcessInfo, ProcessResourceSample};
+
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -16,12 +18,12 @@ use crate::{
         executable_identity, is_builtin_process_excluded, is_process_guard_override_path,
         normalize_path_slashes, BUILT_IN_PROCESS_EXCLUSIONS,
     },
-    cpu::ProcessCpuSample,
     platform::windows::{
         basic_snapshot,
         process::{image_path, ProcessImagePathError},
         token_user_sid, TokenUserStorage,
     },
+    process_values::ProcessCpuSample,
     win_util::WinHandle,
 };
 
@@ -68,52 +70,6 @@ unsafe extern "system" {
 
 const OBJECT_BASIC_INFORMATION_CLASS: i32 = 0;
 const WINDOWS_DIRECTORY_INITIAL_BUFFER_LEN: usize = 260;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProcessInfo {
-    pub id: u32,
-    pub creation_time: Option<u64>,
-    pub parent_id: Option<u32>,
-    pub session_id: Option<u32>,
-    pub user_name: Option<Arc<str>>,
-    pub is_service_account: Option<bool>,
-    pub is_critical: Option<bool>,
-    pub can_set_information: bool,
-    pub name: String,
-    pub image_path: Option<PathBuf>,
-}
-
-impl ProcessInfo {
-    pub(crate) fn is_interactive_non_service(&self, service_ids: &BTreeSet<u32>) -> bool {
-        self.session_id.is_some_and(|id| id != 0)
-            && self.is_service_account == Some(false)
-            && !service_ids.contains(&self.id)
-    }
-
-    fn from_entry(id: u32, parent_id: u32, name: String) -> Self {
-        Self {
-            id,
-            creation_time: None,
-            parent_id: (parent_id != 0).then_some(parent_id),
-            session_id: None,
-            user_name: None,
-            is_service_account: None,
-            is_critical: None,
-            can_set_information: false,
-            name,
-            image_path: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct ProcessResourceSample {
-    pub cpu: ProcessCpuSample,
-    pub creation_time: u64,
-    pub working_set_bytes: Option<u64>,
-    pub private_commit_bytes: Option<u64>,
-    pub efficiency_mode: Option<bool>,
-}
 
 #[derive(Clone, Copy)]
 pub enum ProcessResourceSampling {
@@ -952,151 +908,9 @@ pub fn process_session_id(process_id: u32) -> Option<u32> {
     (ok != 0).then_some(session_id)
 }
 
-pub fn is_foreground_process(
-    process_id: u32,
-    executable_path: &Path,
-    foreground_process_id: Option<u32>,
-    foreground_executable_path: Option<&Path>,
-) -> bool {
-    Some(process_id) == foreground_process_id
-        || foreground_executable_path
-            .is_some_and(|foreground| same_executable_path(foreground, executable_path))
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ProtectedProcesses {
-    process_ids: Arc<BTreeSet<u32>>,
-    foreground_process_id: Option<u32>,
-    executable_paths: Vec<PathBuf>,
-    unresolved_rows: BTreeSet<usize>,
-    pub(crate) window_paths_complete: bool,
-}
-
-impl ProtectedProcesses {
-    pub(crate) fn capture(
-        processes: &[ProcessInfo],
-        foreground_process_id: Option<u32>,
-        visible_window_process_ids: impl Into<Arc<BTreeSet<u32>>>,
-        previous: Option<&Arc<Self>>,
-        mut early_paths: Option<&mut BTreeMap<(usize, u32, u64), PathBuf>>,
-    ) -> Arc<Self> {
-        let process_ids = visible_window_process_ids.into();
-        if let Some(previous) = previous {
-            // Only the shared, enriched snapshot has a prior classification.
-            debug_assert!(Arc::ptr_eq(&process_ids, &previous.process_ids));
-            let mut visible = Arc::clone(previous);
-            for &row in &previous.unresolved_rows {
-                if let Some(path) = verified_process_executable_path(&processes[row]) {
-                    let updated = Arc::make_mut(&mut visible);
-                    updated.unresolved_rows.remove(&row);
-                    updated.executable_paths.push(path.into_owned());
-                    updated.window_paths_complete =
-                        updated.executable_paths.len() == process_ids.len();
-                }
-            }
-            return visible;
-        }
-        let mut executable_paths = Vec::new();
-        let mut unresolved_rows = BTreeSet::new();
-        for (index, process) in processes.iter().enumerate() {
-            if !process_ids.contains(&process.id) && foreground_process_id != Some(process.id) {
-                continue;
-            }
-            let Some(generation) = process.creation_time else {
-                continue;
-            };
-            let key = (index, process.id, generation);
-            if let Some(paths) = &mut early_paths {
-                if let Some(saved) = paths.get(&key).filter(|_| process.image_path.is_none()) {
-                    executable_paths.push(saved.clone());
-                    continue;
-                }
-            }
-            if let Some(path) = verified_process_executable_path(process) {
-                if let Some(paths) = &mut early_paths {
-                    paths.entry(key).or_insert_with(|| path.to_path_buf());
-                }
-                executable_paths.push(path.into_owned());
-            } else {
-                unresolved_rows.insert(index);
-            }
-        }
-        Arc::new(Self {
-            window_paths_complete: foreground_process_id.is_none()
-                && executable_paths.len() == process_ids.len(),
-            process_ids,
-            foreground_process_id,
-            executable_paths,
-            unresolved_rows,
-        })
-    }
-
-    pub fn contains(&self, process_id: u32, executable_path: &Path) -> bool {
-        self.process_ids.contains(&process_id)
-            || self.foreground_process_id == Some(process_id)
-            || self
-                .executable_paths
-                .iter()
-                .any(|protected_path| same_executable_path(protected_path, executable_path))
-    }
-
-    pub(crate) fn window_owner_ids(&self) -> &BTreeSet<u32> {
-        &self.process_ids
-    }
-
-    /// Indices belong to this snapshot. A different owner of the same raw path
-    /// does not change path membership.
-    pub(crate) fn added_window_paths(&self, previous: &Self) -> (Vec<usize>, bool) {
-        let paths = self.executable_paths.iter().map(|p| p.as_os_str());
-        let old = previous.executable_paths.iter().map(|p| p.as_os_str());
-        if paths.clone().eq(old.clone()) {
-            return (Vec::new(), false);
-        }
-        let old: BTreeSet<_> = old.collect();
-        let mut current = BTreeSet::new();
-        let mut added = Vec::new();
-        for (index, path) in paths.enumerate() {
-            if current.insert(path) && !old.contains(path) {
-                added.push(index);
-            }
-        }
-        (added, !old.is_subset(&current))
-    }
-
-    /// Return path membership and whether it can be carried to the next pass.
-    pub(crate) fn window_path_match(&self, path: &Path, subset: Option<&[usize]>) -> (bool, bool) {
-        let mut stable = true;
-        let check = |candidate: &PathBuf| {
-            let (same, reusable) = executable_path_match(candidate, path);
-            stable &= reusable;
-            same.then_some(reusable)
-        };
-        let matched = match subset {
-            Some(indices) => indices
-                .iter()
-                .map(|&i| &self.executable_paths[i])
-                .find_map(check),
-            None => self.executable_paths.iter().find_map(check),
-        };
-        (matched.is_some(), matched.unwrap_or(stable))
-    }
-
-    /// A name match only permits a path lookup; it never establishes membership.
-    pub(crate) fn may_contain(&self, process: &ProcessInfo) -> bool {
-        self.process_ids.contains(&process.id)
-            || self.foreground_process_id == Some(process.id)
-            || process.image_path.is_some()
-            || self.executable_paths.iter().any(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_none_or(|name| same_process_name(&process.name, name))
-            })
-    }
-}
-
-pub fn same_process_name(left: &str, right: &str) -> bool {
-    left.trim().eq_ignore_ascii_case(right.trim())
-}
+#[cfg(test)]
+pub(crate) use crate::runtime::observations::is_foreground_process;
+pub(crate) use crate::runtime::observations::ProtectedProcesses;
 
 pub(crate) fn executable_grouping_key(path: &Path) -> Cow<'_, OsStr> {
     match path.to_str().map(normalize_path_slashes) {

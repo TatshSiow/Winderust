@@ -8,15 +8,18 @@ pub use active_window::{
 pub(crate) use process_list::{
     ensure_process_action_target_access_on_handle, executable_grouping_key,
     process_runs_as_service_account_from_handle, query_process_image_path, ProcessActionAccess,
+    ProtectedProcesses,
 };
 pub use process_list::{
-    is_foreground_process, list_process_candidates, list_process_ids, list_processes_with_paths,
-    open_process_location, open_process_properties, process_count_label, process_executable_path,
-    process_failure_key, process_matches_executable_path, process_session_id,
-    process_tree_action_targets, same_executable_path, same_process_name, sample_process_resources,
-    ProcessActionTarget, ProcessActionTargetError, ProcessCandidateInfo, ProcessInfo,
-    ProcessResourceSample, ProcessResourceSampling, ProtectedProcesses,
+    list_process_candidates, list_process_ids, list_processes_with_paths, open_process_location,
+    open_process_properties, process_count_label, process_executable_path, process_failure_key,
+    process_matches_executable_path, process_session_id, process_tree_action_targets,
+    same_executable_path, same_process_name, sample_process_resources, ProcessActionTarget,
+    ProcessActionTargetError, ProcessCandidateInfo, ProcessInfo, ProcessResourceSample,
+    ProcessResourceSampling,
 };
 
 #[cfg(test)]
-pub(crate) use process_list::{capture_process_action_target, ProcessCandidateInstance};
+pub(crate) use process_list::{
+    capture_process_action_target, is_foreground_process, ProcessCandidateInstance,
+};

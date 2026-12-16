@@ -461,6 +461,7 @@ fn observed_window_owner_is_protected_without_an_executable_image() {
     let mut executable_paths = BTreeMap::new();
     assert_eq!(
         visible_window_group_ids(
+            &CycleObservations::default(),
             &processes,
             &BTreeSet::from([45]),
             &windows,
@@ -1535,6 +1536,7 @@ fn reset_pressure_observations_requires_fresh_cpu_intervals() {
             cpu_time_100ns: 10_000_000,
             sampled_at: started_at,
         }),
+        || panic!("a first sample cannot yield a CPU delta"),
     );
     assert!(observations.manager.update_background_pressure(
         &observations.settings,

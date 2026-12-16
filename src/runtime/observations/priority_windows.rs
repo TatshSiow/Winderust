@@ -103,7 +103,7 @@ impl CycleObservations {
         if !matches!(&self.visible_window_process_ids, Observation::Available(current) if Arc::ptr_eq(current, &owners))
             || !matches!(&self.processes, Observation::Available(current) if Arc::ptr_eq(current, processes))
         {
-            return ProtectedProcesses::capture(processes, None, owners, None, None);
+            return self.protected_processes(processes, owners);
         }
         // CPU placement can request paths before enrichment. Keep verified owner
         // paths separate so enriching the catalog need not copy it or alter any row.
@@ -112,7 +112,14 @@ impl CycleObservations {
                 .priority_windows
                 .before_enrichment
                 .get_or_insert_with(BTreeMap::new);
-            return ProtectedProcesses::capture(processes, None, owners, None, Some(paths));
+            return ProtectedProcesses::capture(
+                processes,
+                None,
+                owners,
+                None,
+                Some(paths),
+                self.sources.verified_path,
+            );
         }
         let previous = self
             .priority_windows
@@ -126,6 +133,7 @@ impl CycleObservations {
             owners,
             previous,
             self.priority_windows.before_enrichment.take().as_mut(),
+            self.sources.verified_path,
         );
         if previous.is_none_or(|old| !Arc::ptr_eq(old, &visible)) {
             self.priority_windows.capture(processes, &visible);
@@ -146,7 +154,7 @@ impl CycleObservations {
             self.priority_foreground_match(foreground_id, foreground_path, index, process, path);
         let windowed = !focused
             && visible
-                .is_some_and(|windows| self.priority_visible_match(windows, index, process, path));
+                .is_some_and(|owners| self.priority_visible_match(owners, index, process, path));
         (focused, windowed)
     }
 
@@ -157,14 +165,17 @@ impl CycleObservations {
         process: &ProcessInfo,
         path: &Path,
     ) -> bool {
-        let windows = &mut self.priority_windows;
-        let Some(cache) = &mut windows.current else {
-            return visible.contains(process.id, path);
+        let compare = self.sources.priority_path_match;
+        // Bypassing the cache must not change what counts as the same path.
+        let uncached = || visible.contains_with(process.id, path, |a, b| compare(a, b).0);
+        let history = &mut self.priority_windows;
+        let Some(cache) = &mut history.current else {
+            return uncached();
         };
         if !std::ptr::eq(cache.visible.as_ref(), visible)
             || !Self::same_catalog_row(&cache.catalog, index, process, path)
         {
-            return visible.contains(process.id, path);
+            return uncached();
         }
         cache.matches[index]
             .get_or_insert_with(|| {
@@ -174,23 +185,23 @@ impl CycleObservations {
                         stable: false,
                     };
                 }
-                let previous = windows
+                let previous = history
                     .previous
                     .as_ref()
                     .and_then(|old| old.stable_match(index, process, path));
                 // A negative can only change on an addition. A positive needs
                 // another search if a path that supported it could have left.
                 let subset = match previous {
-                    Some(true) if !windows.removed => {
+                    Some(true) if !history.removed => {
                         return WindowMatch {
                             visible: true,
                             stable: true,
                         }
                     }
-                    Some(false) => Some(windows.added.as_slice()),
+                    Some(false) => Some(history.added.as_slice()),
                     _ => None,
                 };
-                let (visible, stable) = visible.window_path_match(path, subset);
+                let (visible, stable) = visible.window_path_match(path, subset, compare);
                 WindowMatch { visible, stable }
             })
             .visible

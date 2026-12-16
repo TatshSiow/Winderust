@@ -125,7 +125,7 @@ fn trace_shared_visibility_after_owner_path_lookup_recovers() {
     });
     assert!(pass.take_priority_visibility().is_some());
 
-    let fresh = ProtectedProcesses::capture(&catalog, None, BTreeSet::from([1, 2]), None, None);
+    let fresh = pass.protected_processes(&catalog, Arc::new(BTreeSet::from([1, 2])));
     let fresh_siblings = classify_siblings(&mut pass, &fresh);
     trace("uncached capture", &fresh, fresh_siblings);
     assert_eq!(fresh_siblings, [false, true]);
@@ -206,7 +206,7 @@ fn recovered_visibility_drives_cpu_and_trim_across_focus_changes() {
         let focus = next.foreground_process_id().unwrap();
         let image = next.foreground_path_in(&catalog, focus).unwrap();
         let visible = next.priority_visible_processes(&catalog, true).unwrap();
-        let reference = ProtectedProcesses::capture(&catalog, None, owners, None, None);
+        let reference = next.protected_processes(&catalog, owners.into());
         let children = next.priority_child_protection(
             PriorityChildProtectionSettings {
                 focused_app_children: true,
