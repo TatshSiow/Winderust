@@ -27,7 +27,7 @@ use super::{
     widgets::{
         editor_tabs_with_errors, rule_editor_body_height, rule_editor_buttons, rule_editor_tabs,
         setting_row, settings_card, settings_heading, settings_section, stateful_dialog, toggle,
-        toggle_card,
+        toggle_card, TabLayout,
     },
 };
 use crate::{
@@ -180,7 +180,7 @@ impl Editor {
             || self.thresholds.has_invalid_inputs()
     }
 
-    pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, page: Page, compact: bool) {
+    pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, page: Page, layout: TabLayout) {
         let Some(index) = tab_index(page) else {
             return;
         };
@@ -196,7 +196,7 @@ impl Editor {
             ),
         ];
         let [setup_invalid, rules_invalid] = self.invalid_tabs(page);
-        editor_tabs_with_errors(ui, &mut self.tabs[index], &tabs, compact, |tab| match tab {
+        editor_tabs_with_errors(ui, &mut self.tabs[index], &tabs, layout, |tab| match tab {
             Tab::Setup => setup_invalid,
             Tab::Rules => rules_invalid,
         });
@@ -1884,7 +1884,7 @@ mod tests {
         impl cpui::App for Content {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 ui.column().w_fill().h_fill().p(16).gap(12).children(|ui| {
-                    self.editor.tabs(ui, self.page, true);
+                    self.editor.tabs(ui, self.page, TabLayout::Compact);
                     ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
                         self.editor
                             .view(ui, self.page, &mut self.settings, None, &self.status);

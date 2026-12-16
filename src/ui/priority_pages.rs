@@ -5,7 +5,9 @@ use super::table::{
     app_rule_table, quick_edit_popover, quick_edit_trigger, rule_checkbox_column, rule_enabled,
     rule_remove, rule_toolbar, table_fill_width, ExecutableIcons, TableRows, TableSortKey,
 };
-use super::widgets::{setting_row, settings_card, settings_section, toggle, toggle_card};
+use super::widgets::{
+    setting_row, settings_card, settings_section, toggle, toggle_card, TabLayout,
+};
 use crate::application::efficiency_mode;
 use crate::application::navigation::{feature_page_enabled, feature_toggle, Page};
 use crate::application::priority_control::{Kind, Tier, Value};
@@ -56,7 +58,7 @@ impl Editor {
         self.launch_path = Some(path);
     }
 
-    pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, page: Page, compact: bool) {
+    pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, page: Page, layout: TabLayout) {
         let tabs = [
             (Tab::Setup, t!("common.setup")),
             (Tab::Rules, t!("common.rules")),
@@ -67,7 +69,7 @@ impl Editor {
         } else {
             &tabs[..2]
         };
-        super::widgets::editor_tabs(ui, self.tabs.entry(page).or_default(), tabs, compact);
+        super::widgets::editor_tabs(ui, self.tabs.entry(page).or_default(), tabs, layout);
     }
 
     pub(super) fn view(&mut self, ui: &mut Ui<'_>, page: Page, settings: &mut SettingsEditor) {
@@ -501,7 +503,8 @@ mod tests {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 let page = self.2;
                 ui.column().w_fill().h_fill().children(|ui| {
-                    self.0.tabs(ui, page, ui.window_size().0 < 720.0);
+                    self.0
+                        .tabs(ui, page, TabLayout::new(ui.window_size().0 < 720.0, false));
                     self.0.view(ui, page, &mut self.1);
                 });
             }

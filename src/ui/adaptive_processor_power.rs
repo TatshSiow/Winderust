@@ -13,7 +13,7 @@ use super::{
     table::{preset_table, PresetAction},
     widgets::{
         confirmation_footer, preset_select, rule_editor_tabs, setting_row, settings_card,
-        settings_heading, settings_section, stateful_dialog, toggle_card,
+        settings_heading, settings_section, stateful_dialog, toggle_card, TabLayout,
     },
 };
 
@@ -140,13 +140,13 @@ impl Editor {
         self.editing = None;
     }
 
-    pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, compact: bool) {
+    pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, layout: TabLayout) {
         let [base, demand] = tuning_tabs();
         super::widgets::editor_tabs(
             ui,
             &mut self.tab,
             &[base, demand, (Tab::Presets, t!("common.presets"))],
-            compact,
+            layout,
         );
     }
 
