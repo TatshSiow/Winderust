@@ -132,6 +132,21 @@ pub(super) fn open_for_action(
     Ok((target, handle))
 }
 
+pub(crate) fn require_same_session(
+    target: Option<u32>,
+    current: Option<u32>,
+) -> Result<(), VerificationError> {
+    match (target, current) {
+        (Some(a), Some(b)) if a == b => Ok(()),
+        (Some(_), Some(_)) => Err(VerificationError::AccessDenied(
+            "Processes in another Windows session cannot be modified.".to_owned(),
+        )),
+        _ => Err(VerificationError::IdentityUnavailable(
+            "Could not verify that both processes are in the same Windows session.".to_owned(),
+        )),
+    }
+}
+
 fn open_identified_process(
     mut target: ProcessActionTarget,
     allow_cross_session_process_control: bool,
@@ -158,16 +173,7 @@ fn open_identified_process(
 
     let session_id = process_session_id(target.id);
     if !allow_cross_session_process_control {
-        let current_session_id = process_session_id(current_process_id).ok_or_else(|| {
-            VerificationError::Failed(
-                "Could not determine Winderust's current Windows session.".to_owned(),
-            )
-        })?;
-        if session_id != Some(current_session_id) {
-            return Err(VerificationError::AccessDenied(
-                "Processes in another Windows session cannot be modified.".to_owned(),
-            ));
-        }
+        require_same_session(session_id, process_session_id(current_process_id))?;
     }
 
     let name = target
@@ -279,6 +285,21 @@ fn open_process_error(process_id: u32, error: ProcessOpenError) -> VerificationE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_only_access_distinguishes_missing_session_evidence_from_a_denial() {
+        for (target, current) in [(None, None), (Some(1), None), (None, Some(1))] {
+            assert!(matches!(
+                require_same_session(target, current),
+                Err(VerificationError::IdentityUnavailable(_))
+            ));
+        }
+        assert!(matches!(
+            require_same_session(Some(2), Some(1)),
+            Err(VerificationError::AccessDenied(_))
+        ));
+        assert_eq!(require_same_session(Some(1), Some(1)), Ok(()));
+    }
 
     #[test]
     fn commands_keep_their_exact_rights_and_access_checks() {

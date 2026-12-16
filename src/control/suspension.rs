@@ -72,6 +72,16 @@ pub(crate) fn process_is_suspendable(target: &ProcessActionTarget) -> bool {
         && target.is_service_account == Some(false)
 }
 
+fn require_interactive_session(session_id: Option<u32>) -> Result<(), SuspensionError> {
+    match session_id {
+        None => Err(SuspensionError::IdentityUnavailable(
+            "Could not verify the target Windows session.".to_owned(),
+        )),
+        Some(0) => Err(SuspensionError::AccessDenied),
+        Some(_) => Ok(()),
+    }
+}
+
 pub(crate) fn verify_unmanaged_resume_target(
     target: &SuspensionTarget,
     allow_cross_session_process_control: bool,
@@ -82,9 +92,8 @@ pub(crate) fn verify_unmanaged_resume_target(
     let (identity, process) =
         open_process_for_observation(&target.process, allow_cross_session_process_control)
             .map_err(map_process_control_error)?;
-    if identity.session_id.is_none_or(|session_id| session_id == 0)
-        || process_runs_as_service_account_from_handle(&process) != Some(false)
-    {
+    require_interactive_session(identity.session_id)?;
+    if process_runs_as_service_account_from_handle(&process) != Some(false) {
         return Err(SuspensionError::AccessDenied);
     }
     if windows_process::poll_exit(&process)
@@ -955,9 +964,7 @@ impl SuspensionPlatform for WindowsSuspensionPlatform {
         let (identity, process_handle) =
             open_process_for_job_assignment(&target.process, allow_cross_session_process_control)
                 .map_err(map_process_control_error)?;
-        if identity.session_id.is_none_or(|session_id| session_id == 0) {
-            return Err(SuspensionError::AccessDenied);
-        }
+        require_interactive_session(identity.session_id)?;
         if process_runs_as_service_account_from_handle(&process_handle) != Some(false) {
             return Err(SuspensionError::AccessDenied);
         }
@@ -1008,9 +1015,8 @@ impl SuspensionPlatform for WindowsSuspensionPlatform {
         let (identity, process_handle) =
             open_process_for_job_assignment(&target.process, allow_cross_session_process_control)
                 .map_err(map_process_control_error)?;
-        if identity.session_id.is_none_or(|session_id| session_id == 0)
-            || process_runs_as_service_account_from_handle(&process_handle) != Some(false)
-        {
+        require_interactive_session(identity.session_id)?;
+        if process_runs_as_service_account_from_handle(&process_handle) != Some(false) {
             return Err(SuspensionError::AccessDenied);
         }
         let job_handle = handle
@@ -1151,6 +1157,19 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn suspension_defers_an_unknown_session_but_denies_session_zero() {
+        assert!(matches!(
+            require_interactive_session(None),
+            Err(SuspensionError::IdentityUnavailable(_))
+        ));
+        assert_eq!(
+            require_interactive_session(Some(0)),
+            Err(SuspensionError::AccessDenied)
+        );
+        assert_eq!(require_interactive_session(Some(1)), Ok(()));
+    }
 
     #[test]
     fn suspension_distinguishes_unverified_identity_from_unavailable_operations() {

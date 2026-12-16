@@ -11,7 +11,9 @@ use crate::{
     foreground::{process_session_id, ProcessActionTarget},
     platform::windows::{
         process as windows_process, process_command,
-        verified_process::{classify_identity_failure, ProcessAction, VerificationError},
+        verified_process::{
+            classify_identity_failure, require_same_session, ProcessAction, VerificationError,
+        },
         ProcessOperationError,
     },
     win_util::WinHandle,
@@ -559,12 +561,8 @@ pub(super) fn open_process_for_restart(
         allow_cross_session_process_control,
         ProcessAction::Restart,
     )?;
-    let current_session = process_session_id(std::process::id()).ok_or_else(|| {
-        ProcessControlError::Unavailable("Winderust's Windows session is unavailable.".to_owned())
-    })?;
-    if identity.session_id != Some(current_session)
-        || crate::foreground::process_runs_as_service_account_from_handle(&process) != Some(false)
-    {
+    require_same_session(identity.session_id, process_session_id(std::process::id()))?;
+    if crate::foreground::process_runs_as_service_account_from_handle(&process) != Some(false) {
         return Err(ProcessControlError::AccessDenied(
             "Restart requires a non-service app in Winderust's Windows session.".to_owned(),
         ));
