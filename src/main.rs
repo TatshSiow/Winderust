@@ -21,6 +21,8 @@ mod metric_values;
 mod platform;
 mod power;
 mod process_values;
+#[cfg(feature = "recovery-smoke")]
+mod recovery_smoke_driver;
 mod rules;
 mod runtime;
 mod ui;
@@ -42,15 +44,46 @@ use features::{
 
 rust_i18n::i18n!("locales", fallback = "en");
 
+fn report_recovery(event: crash_recovery::RecoveryDiagnostic<'_>) {
+    use crash_recovery::RecoveryDiagnostic::*;
+    match event {
+        StartupFailed(message) => {
+            backend::diagnostics::error("recovery.watchdog.start_failed", message)
+        }
+        Unresolved(message) => backend::diagnostics::error("recovery.mutation.unresolved", message),
+        Rejected(message) => backend::diagnostics::error("recovery.protocol.rejected", message),
+        Uncertain(message) => backend::diagnostics::error("recovery.transport.uncertain", message),
+        LateResult(message) => {
+            backend::diagnostics::event("recovery.transport.late_result", message)
+        }
+    }
+}
+
 fn main() {
     if backend::interrupt_timing::run_worker_if_requested() {
         return;
     }
     #[cfg(feature = "recovery-smoke")]
-    if crash_recovery::smoke::run_if_requested() {
+    if recovery_smoke_driver::run_if_requested() {
         return;
     }
-    if crash_recovery::run_watchdog_if_requested() {
+    if let Some(recovery) = crash_recovery::run_watchdog_if_requested(|| {
+        backend::diagnostics::initialize("winderust-recovery");
+        report_recovery
+    }) {
+        if let Err(error) = recovery {
+            backend::diagnostics::error(
+                "recovery.watchdog.failed",
+                format_args!("Crash recovery failed: {error}"),
+            );
+            backend::diagnostics::finish();
+            std::process::exit(2);
+        }
+        backend::diagnostics::event(
+            "recovery.watchdog.finished",
+            "Recovery helper finished restoration.",
+        );
+        backend::diagnostics::finish();
         return;
     }
     #[cfg(feature = "runtime-benchmark")]
@@ -152,7 +185,7 @@ fn main() {
         }
     };
     let recovery_client = std::sync::Arc::new(std::sync::Mutex::new(
-        crash_recovery::RecoveryClient::start(),
+        crash_recovery::RecoveryClient::start(report_recovery),
     ));
     let mut startup_warnings = Vec::new();
     for warning in recovered_warnings.into_iter().flatten() {

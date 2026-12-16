@@ -8,8 +8,8 @@ use std::{
     time::Duration,
 };
 
-use super::RecoveryCommand;
-use crate::{action_log::MUTATION_RECOVERY_BLOCKED, backend::diagnostics};
+use super::{RecoveryCommand, RecoveryDiagnostic, Report};
+use crate::action_log::MUTATION_RECOVERY_BLOCKED;
 
 #[derive(Debug)]
 pub(super) enum RecoveryTransportError {
@@ -76,6 +76,7 @@ pub(super) type RecoveryRequest = (
 #[derive(Debug)]
 pub(super) struct RecoveryTransport {
     requests: mpsc::Sender<RecoveryRequest>,
+    pub(super) report: Report,
     progress: Arc<TransportProgress>,
     pub(super) failed: Option<String>,
     // Only the installed runtime publishes failures. Isolated helpers own
@@ -93,6 +94,7 @@ impl RecoveryTransport {
         Self {
             requests,
             progress: Arc::default(),
+            report: |_| {},
             failed: None,
             blocked: None,
             timeout,
@@ -103,6 +105,7 @@ impl RecoveryTransport {
         mut stdin: impl Write + Send + 'static,
         mut stdout: impl BufRead + Send + 'static,
         timeout: Duration,
+        report: Report,
     ) -> Result<Self, String> {
         let (requests, incoming) = mpsc::channel::<RecoveryRequest>();
         let mut buffers = RecoveryBuffers::default();
@@ -125,7 +128,7 @@ impl RecoveryTransport {
                                 "Caller stopped waiting before delivery of a transport error."
                             }
                         };
-                        diagnostics::event("recovery.transport.late_result", message);
+                        report(RecoveryDiagnostic::LateResult(message));
                     }
                 }
                 // Keep the pipes open after an uncertain reply until the runtime ends.
@@ -135,6 +138,7 @@ impl RecoveryTransport {
         Ok(Self {
             requests,
             progress,
+            report,
             failed: None,
             blocked: None,
             timeout,
@@ -183,7 +187,7 @@ impl RecoveryTransport {
             Err(RecoveryTransportError::Uncertain(error)) => {
                 let error = format!("{error} Command outcome is unknown; further recovery commands are blocked and outstanding recovery ownership is retained.");
                 self.block(|| error.clone());
-                diagnostics::error("recovery.transport.uncertain", &error);
+                (self.report)(RecoveryDiagnostic::Uncertain(&error));
                 Err(error)
             }
         }

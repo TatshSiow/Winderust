@@ -1,4 +1,4 @@
-//! Opt-in subprocess fixtures. These modes never enter application startup or plan cleanup.
+//! Verified operations for the opt-in recovery fixtures. Host never receives a native handle or pipe.
 
 use std::{ffi::OsStr, io::Read, os::windows::io::AsRawHandle};
 
@@ -8,11 +8,6 @@ use windows_sys::Win32::System::Threading::{
 
 use super::*;
 use crate::{
-    application::{
-        settings::{RuntimeSettingsSnapshot, SettingsRevision},
-        shutdown::shutdown_runtime_and_recovery,
-    },
-    config::{ProcessPrioritySetting, Settings},
     control::{
         cpu_allocation::{
             CpuAllocationApplyOutcome, CpuAllocationClaim, CpuAllocationCoordinator,
@@ -27,46 +22,14 @@ use crate::{
     platform::windows::cpu_allocation::{
         cpu_set_inventory, validate_group_zero_affinity, CpuSetRecord,
     },
-    runtime::automation::RuntimeHandle,
 };
 
-const HELPER_ARGUMENT: &str = "--recovery-smoke-helper";
 const PARENT_ARGUMENT: &str = "--recovery-smoke-parent";
+const HELPER_ARGUMENT: &str = "--recovery-smoke-helper";
 const CPU_SETS_SCENARIO: &str = "cpu-sets-pending-applied";
 const CLEAN_RUNTIME_EXIT: &str = "clean-runtime-exit";
 const CPU_SETS_RUNTIME_EXIT: &str = "cpu-sets-runtime-exit";
 const AFFINITY_RUNTIME_EXIT: &str = "affinity-runtime-exit";
-
-pub(crate) fn run_if_requested() -> bool {
-    let mut arguments = std::env::args_os().skip(1);
-    let Some(mode) = arguments.next() else {
-        return false;
-    };
-    if !mode.as_encoded_bytes().starts_with(b"--recovery-smoke") {
-        return false;
-    }
-    let scenario = arguments.next();
-    let target = arguments.next();
-    let result = match (
-        mode.to_str(),
-        scenario.as_deref().and_then(OsStr::to_str),
-        target.as_deref().and_then(OsStr::to_str),
-        arguments.next(),
-    ) {
-        (Some(HELPER_ARGUMENT), Some(scenario), Some(target), None) => {
-            parse_target(target).and_then(|target| run_helper(scenario, target))
-        }
-        (Some(PARENT_ARGUMENT), Some(scenario), Some(target), None) => {
-            parse_target(target).and_then(|target| run_parent(scenario, target))
-        }
-        _ => Err("Invalid recovery-smoke mode or arguments.".to_owned()),
-    };
-    if let Err(error) = result {
-        eprintln!("Recovery smoke fixture failed: {error}");
-        std::process::exit(2);
-    }
-    true
-}
 
 fn parse_target(value: &str) -> Result<ProcessIdentity, String> {
     serde_json::from_str(value).map_err(|error| format!("Invalid smoke target: {error}"))
@@ -235,40 +198,52 @@ fn permitted_priority(value: u32) -> bool {
     .contains(&value)
 }
 
-fn run_helper(scenario: &str, target: ProcessIdentity) -> Result<(), String> {
-    let process = fixture_process(&target)?;
-    let placement = if is_placement_scenario(scenario) {
-        Some(
-            placement_case(scenario, &target, &process)?
-                .ok_or_else(|| "Smoke placement became unavailable before Begin.".to_owned())?,
+pub(crate) struct HelperRequest {
+    scenario: String,
+    target: ProcessIdentity,
+}
+
+impl HelperRequest {
+    pub(crate) fn run(self) -> Result<(), String> {
+        let scenario = self.scenario.as_str();
+        let target = self.target;
+        let process = fixture_process(&target)?;
+        let placement = if is_placement_scenario(scenario) {
+            Some(
+                placement_case(scenario, &target, &process)?
+                    .ok_or_else(|| "Smoke placement became unavailable before Begin.".to_owned())?,
+            )
+        } else {
+            None
+        };
+        let cpu_set_baseline = if scenario == CPU_SETS_SCENARIO {
+            let ProcessValue::CpuSets(ids) =
+                query_process_value(process.raw(), &ProcessValue::CpuSets(Vec::new()))?
+            else {
+                return Err("Smoke target CPU Sets could not be read.".to_owned());
+            };
+            let [id] = ids.as_slice() else {
+                return Err("Smoke target must have exactly one CPU Set baseline.".to_owned());
+            };
+            Some(*id)
+        } else {
+            None
+        };
+        run_watchdog_loop(
+            BufReader::new(std::io::stdin()),
+            std::io::stdout(),
+            |_| {}, // The smoke helper returns errors on its pipe without starting the log writer.
+            |command| authorize(&target, cpu_set_baseline, placement.as_ref(), command),
+            |had_replay_entries| {
+                if scenario == CLEAN_RUNTIME_EXIT && had_replay_entries {
+                    return Err(
+                        "The recovery helper had to replay the clean-exit journal.".to_owned()
+                    );
+                }
+                Ok(())
+            },
         )
-    } else {
-        None
-    };
-    let cpu_set_baseline = if scenario == CPU_SETS_SCENARIO {
-        let ProcessValue::CpuSets(ids) =
-            query_process_value(process.raw(), &ProcessValue::CpuSets(Vec::new()))?
-        else {
-            return Err("Smoke target CPU Sets could not be read.".to_owned());
-        };
-        let [id] = ids.as_slice() else {
-            return Err("Smoke target must have exactly one CPU Set baseline.".to_owned());
-        };
-        Some(*id)
-    } else {
-        None
-    };
-    run_watchdog_loop(
-        BufReader::new(std::io::stdin()),
-        std::io::stdout(),
-        |command| authorize(&target, cpu_set_baseline, placement.as_ref(), command),
-        |had_replay_entries| {
-            if scenario == CLEAN_RUNTIME_EXIT && had_replay_entries {
-                return Err("The recovery helper had to replay the clean-exit journal.".to_owned());
-            }
-            Ok(())
-        },
-    )
+    }
 }
 
 struct Helper {
@@ -350,7 +325,73 @@ fn report(value: serde_json::Value) -> Result<(), String> {
         .map_err(|error| format!("Could not report smoke fixture state: {error}"))
 }
 
-fn run_parent(scenario: &str, target: ProcessIdentity) -> Result<(), String> {
+/// Each variant binds the verified target to its own scenario, with no generic journal API.
+pub(crate) enum Request {
+    Unsupported,
+    Helper(HelperRequest),
+    Journal(Journal),
+    Placement(Box<Placement>),
+    CleanExit(CleanExit),
+}
+
+struct Fixture {
+    target: ProcessIdentity,
+    process: WinHandle,
+    rejected: usize,
+}
+
+pub(crate) struct Journal {
+    fixture: Fixture,
+    helper: Helper,
+    cpu_set_baseline: Option<u32>,
+    apply: bool,
+    commit: bool,
+}
+
+pub(crate) struct Placement {
+    fixture: Fixture,
+    helper: Helper,
+    placement: PlacementCase,
+}
+
+pub(crate) struct CleanExit {
+    fixture: Fixture,
+    recovery: Mutex<RecoveryClient>,
+}
+
+/// Only the actual command line can request a smoke fixture. Keep the target and
+/// scenario sealed together so no caller can supply or replace a process identity.
+pub(crate) fn requested_fixture() -> Result<Option<Request>, String> {
+    let mut arguments = std::env::args_os().skip(1);
+    let Some(mode) = arguments.next() else {
+        return Ok(None);
+    };
+    if !mode.as_encoded_bytes().starts_with(b"--recovery-smoke") {
+        return Ok(None);
+    }
+    let scenario = arguments.next();
+    let target = arguments.next();
+    let request = match (
+        mode.to_str(),
+        scenario.as_deref().and_then(OsStr::to_str),
+        target.as_deref().and_then(OsStr::to_str),
+        arguments.next(),
+    ) {
+        (Some(HELPER_ARGUMENT), Some(scenario), Some(target), None) => {
+            Request::Helper(HelperRequest {
+                scenario: scenario.to_owned(),
+                target: parse_target(target)?,
+            })
+        }
+        (Some(PARENT_ARGUMENT), Some(scenario), Some(target), None) => {
+            prepare_parent(scenario, parse_target(target)?)?
+        }
+        _ => return Err("Invalid recovery-smoke mode or arguments.".to_owned()),
+    };
+    Ok(Some(request))
+}
+
+fn prepare_parent(scenario: &str, target: ProcessIdentity) -> Result<Request, String> {
     if ![
         "committed",
         "pending-applied",
@@ -367,7 +408,8 @@ fn run_parent(scenario: &str, target: ProcessIdentity) -> Result<(), String> {
     let process = fixture_process(&target)?;
     let placement = if is_placement_scenario(scenario) {
         let Some(placement) = placement_case(scenario, &target, &process)? else {
-            return report(serde_json::json!({ "state": "unsupported" }));
+            report(serde_json::json!({ "state": "unsupported" }))?;
+            return Ok(Request::Unsupported);
         };
         Some(placement)
     } else {
@@ -434,72 +476,107 @@ fn run_parent(scenario: &str, target: ProcessIdentity) -> Result<(), String> {
         stdin,
         BufReader::new(stdout),
         Duration::from_secs(2),
+        |_| {}, // Host smoke mode has no diagnostics log.
     )?);
     let transport = helper
         .transport
         .as_mut()
         .ok_or_else(|| "Smoke helper transport is unavailable.".to_owned())?;
     let rejected = verify_scope_rejections(transport, &target, cpu_set_baseline)?;
+    let fixture = Fixture {
+        target,
+        process,
+        rejected,
+    };
     if scenario == CLEAN_RUNTIME_EXIT {
-        return run_clean_exit_parent(helper.into_runtime()?, &target, &process, rejected);
+        return Ok(Request::CleanExit(CleanExit {
+            fixture,
+            recovery: Mutex::new(install_recovery_fixture(helper.into_runtime()?)?),
+        }));
     }
     if let Some(placement) = placement {
-        return run_placement_parent(
-            helper.into_runtime()?,
-            &target,
-            &process,
-            rejected,
+        return Ok(Request::Placement(Box::new(Placement {
+            fixture,
+            helper,
             placement,
-        );
+        })));
     }
-    let expected_priority = if let Some(id) = cpu_set_baseline {
-        transition(
-            transport,
-            &process,
-            &target,
-            1,
-            (
-                ProcessValue::CpuSets(vec![id]),
-                ProcessValue::CpuSets(Vec::new()),
-            ),
-            true,
-            false,
-        )?;
-        NORMAL_PRIORITY_CLASS
-    } else {
-        transition(
-            transport,
-            &process,
-            &target,
-            1,
-            (
-                ProcessValue::PriorityClass(NORMAL_PRIORITY_CLASS),
-                ProcessValue::PriorityClass(BELOW_NORMAL_PRIORITY_CLASS),
-            ),
-            true,
-            true,
-        )?;
-        transition(
-            transport,
-            &process,
-            &target,
-            2,
-            (
-                ProcessValue::PriorityClass(BELOW_NORMAL_PRIORITY_CLASS),
-                ProcessValue::PriorityClass(IDLE_PRIORITY_CLASS),
-            ),
-            scenario != "pending-unapplied",
-            scenario == "committed",
-        )?;
-        if scenario == "pending-unapplied" {
-            BELOW_NORMAL_PRIORITY_CLASS
+    Ok(Request::Journal(Journal {
+        fixture,
+        helper,
+        cpu_set_baseline,
+        apply: scenario != "pending-unapplied",
+        commit: scenario == "committed",
+    }))
+}
+
+impl Journal {
+    pub(crate) fn run(self) -> Result<(), String> {
+        let Self {
+            fixture:
+                Fixture {
+                    target,
+                    process,
+                    rejected,
+                },
+            mut helper,
+            cpu_set_baseline,
+            apply,
+            commit,
+        } = self;
+        let transport = helper
+            .transport
+            .as_mut()
+            .ok_or_else(|| "Smoke helper transport is unavailable.".to_owned())?;
+        let expected_priority = if let Some(id) = cpu_set_baseline {
+            transition(
+                transport,
+                &process,
+                &target,
+                1,
+                (
+                    ProcessValue::CpuSets(vec![id]),
+                    ProcessValue::CpuSets(Vec::new()),
+                ),
+                true,
+                false,
+            )?;
+            NORMAL_PRIORITY_CLASS
         } else {
-            IDLE_PRIORITY_CLASS
-        }
-    };
-    wait_for_exit_request(&target, &process, expected_priority, rejected)?;
-    drop(helper.transport.take());
-    wait_for_watchdog(helper.child_mut()?, Duration::from_secs(5))
+            transition(
+                transport,
+                &process,
+                &target,
+                1,
+                (
+                    ProcessValue::PriorityClass(NORMAL_PRIORITY_CLASS),
+                    ProcessValue::PriorityClass(BELOW_NORMAL_PRIORITY_CLASS),
+                ),
+                true,
+                true,
+            )?;
+            transition(
+                transport,
+                &process,
+                &target,
+                2,
+                (
+                    ProcessValue::PriorityClass(BELOW_NORMAL_PRIORITY_CLASS),
+                    ProcessValue::PriorityClass(IDLE_PRIORITY_CLASS),
+                ),
+                apply,
+                commit,
+            )?;
+            if !apply {
+                BELOW_NORMAL_PRIORITY_CLASS
+            } else {
+                IDLE_PRIORITY_CLASS
+            }
+        };
+        wait_for_exit_request(&target, &process, expected_priority, rejected)?;
+        drop(helper.transport.take());
+        wait_for_watchdog(helper.child_mut()?, Duration::from_secs(5))
+    }
 }
 
 fn install_recovery_fixture(helper: RecoveryRuntime) -> Result<RecoveryClient, String> {
@@ -514,106 +591,92 @@ fn install_recovery_fixture(helper: RecoveryRuntime) -> Result<RecoveryClient, S
     Ok(RecoveryClient { active: true })
 }
 
-fn run_clean_exit_parent(
-    helper: RecoveryRuntime,
-    target: &ProcessIdentity,
-    process: &WinHandle,
-    rejected: usize,
-) -> Result<(), String> {
-    let recovery = Mutex::new(install_recovery_fixture(helper)?);
-    let mut settings = Settings::default();
-    settings.general.enabled = false;
-    settings.general.allow_cross_session_process_control = false;
-    let runtime = RuntimeHandle::start(&RuntimeSettingsSnapshot {
-        runtime_revision: SettingsRevision::initial(),
-        persisted_revision: SettingsRevision::initial(),
-        value: std::sync::Arc::new(settings),
-    });
-    let action = ProcessActionTarget {
-        id: target.id,
-        name: "ping.exe".to_owned(),
-        executable_path: target.executable_path.clone().into(),
-        creation_time: target.creation_time,
-        session_id: process_session_id(target.id),
-        is_service_account: process_runs_as_service_account_from_handle(process),
-    };
-    let result = (|| {
-        let receiver = runtime
-            .request_process_priority_action(vec![Ok(action.clone())], ProcessPrioritySetting::Idle)
-            .map_err(|error| error.to_string())?;
-        receiver
-            .recv_timeout(Duration::from_secs(2))
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?
-            .into_process_list_result()?;
-        wait_for_exit_request(target, process, IDLE_PRIORITY_CLASS, rejected)?;
-        if recovery_helper_has_exited() {
-            let result = runtime
-                .request_process_priority_action(
-                    vec![Ok(action)],
-                    ProcessPrioritySetting::BelowNormal,
-                )
-                .map_err(|error| error.to_string())?
-                .recv_timeout(Duration::from_secs(2))
-                .map_err(|error| error.to_string())?
-                .map_err(|error| error.to_string())?
-                .into_process_list_result();
-            if result.is_ok()
-                || query_process_value(process.raw(), &ProcessValue::PriorityClass(0))?
-                    != ProcessValue::PriorityClass(IDLE_PRIORITY_CLASS)
-            {
-                return Err(
-                    "A new priority adjustment was not blocked after helper exit.".to_owned(),
-                );
-            }
-            report(serde_json::json!({"state": "acquisition_blocked"}))?;
+impl CleanExit {
+    pub(crate) fn recovery(&self) -> &Mutex<RecoveryClient> {
+        &self.recovery
+    }
+
+    pub(crate) fn action(&self) -> ProcessActionTarget {
+        let Fixture {
+            target, process, ..
+        } = &self.fixture;
+        ProcessActionTarget {
+            id: target.id,
+            name: "ping.exe".to_owned(),
+            executable_path: target.executable_path.clone().into(),
+            creation_time: target.creation_time,
+            session_id: process_session_id(target.id),
+            is_service_account: process_runs_as_service_account_from_handle(process),
         }
-        Ok(())
-    })();
-    let shutdown = shutdown_runtime_and_recovery(&runtime, Some(&recovery));
-    result.and(shutdown)
+    }
+
+    pub(crate) fn wait_for_exit_request(&self) -> Result<(), String> {
+        let Fixture {
+            target,
+            process,
+            rejected,
+        } = &self.fixture;
+        wait_for_exit_request(target, process, IDLE_PRIORITY_CLASS, *rejected)
+    }
+
+    pub(crate) fn verify_blocked(&self, accepted: bool) -> Result<(), String> {
+        if accepted
+            || query_process_value(self.fixture.process.raw(), &ProcessValue::PriorityClass(0))?
+                != ProcessValue::PriorityClass(IDLE_PRIORITY_CLASS)
+        {
+            return Err("A new priority adjustment was not blocked after helper exit.".to_owned());
+        }
+        report(serde_json::json!({"state": "acquisition_blocked"}))
+    }
 }
 
-fn run_placement_parent(
-    helper: RecoveryRuntime,
-    target: &ProcessIdentity,
-    process: &WinHandle,
-    rejected: usize,
-    placement: PlacementCase,
-) -> Result<(), String> {
-    let mut recovery = install_recovery_fixture(helper)?;
-    let result = (|| {
-        let mut coordinator = CpuAllocationCoordinator::default();
-        let mut inventory = CpuSetInventory::default();
-        let topology = Ok(&placement.topology);
-        let outcome = coordinator
-            .apply_policy_claim(&mut inventory, topology, placement.claim.clone(), false)
-            .map_err(|error| error.to_string())?;
-        if outcome != CpuAllocationApplyOutcome::Applied
-            || query_process_value(process.raw(), &placement.expected)? != placement.expected
-        {
-            return Err("Smoke did not establish an owned CPU placement.".to_owned());
-        }
-        wait_for_exit_request(target, process, NORMAL_PRIORITY_CLASS, rejected)?;
-        coordinator.shutdown()?;
-        if query_process_value(process.raw(), &placement.original)? != placement.original {
-            return Err("Smoke did not restore the exact CPU placement baseline.".to_owned());
-        }
-        if recovery_helper_has_exited() {
-            let new_claim =
-                coordinator.apply_policy_claim(&mut inventory, topology, placement.claim, false);
-            if new_claim.is_ok()
-                || query_process_value(process.raw(), &placement.original)? != placement.original
+impl Placement {
+    pub(crate) fn run(self) -> Result<(), String> {
+        let Fixture {
+            target,
+            process,
+            rejected,
+        } = &self.fixture;
+        let placement = self.placement;
+        let mut recovery = install_recovery_fixture(self.helper.into_runtime()?)?;
+        let result = (|| {
+            let mut coordinator = CpuAllocationCoordinator::default();
+            let mut inventory = CpuSetInventory::default();
+            let topology = Ok(&placement.topology);
+            let outcome = coordinator
+                .apply_policy_claim(&mut inventory, topology, placement.claim.clone(), false)
+                .map_err(|error| error.to_string())?;
+            if outcome != CpuAllocationApplyOutcome::Applied
+                || query_process_value(process.raw(), &placement.expected)? != placement.expected
             {
-                return Err(
-                    "A new CPU placement claim was not blocked after helper exit.".to_owned(),
-                );
+                return Err("Smoke did not establish an owned CPU placement.".to_owned());
             }
-            report(serde_json::json!({ "state": "acquisition_blocked" }))?;
-        }
-        Ok(())
-    })();
-    result.and(recovery.finish())
+            wait_for_exit_request(target, process, NORMAL_PRIORITY_CLASS, *rejected)?;
+            coordinator.shutdown()?;
+            if query_process_value(process.raw(), &placement.original)? != placement.original {
+                return Err("Smoke did not restore the exact CPU placement baseline.".to_owned());
+            }
+            if recovery_helper_has_exited() {
+                let new_claim = coordinator.apply_policy_claim(
+                    &mut inventory,
+                    topology,
+                    placement.claim,
+                    false,
+                );
+                if new_claim.is_ok()
+                    || query_process_value(process.raw(), &placement.original)?
+                        != placement.original
+                {
+                    return Err(
+                        "A new CPU placement claim was not blocked after helper exit.".to_owned(),
+                    );
+                }
+                report(serde_json::json!({ "state": "acquisition_blocked" }))?;
+            }
+            Ok(())
+        })();
+        result.and(recovery.finish())
+    }
 }
 
 fn wait_for_exit_request(

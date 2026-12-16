@@ -153,8 +153,10 @@ The protocol trusts the writer that holds the inherited pipe and revalidates
 each native target before restoration. The production loop has no additional
 command allowlist. The fixture's allowlist limits its test scope.
 
-The optional `recovery-smoke` feature adds isolated subprocess fixtures in
-`src/backend/crash_recovery/smoke.rs`, exercised by `tests/recovery_smoke.rs`.
+The optional `recovery-smoke` feature adds isolated subprocess fixtures exercised by
+`tests/recovery_smoke.rs`. Host dispatches scenarios in `src/recovery_smoke_driver.rs`.
+Only Control in `src/backend/crash_recovery/smoke.rs` constructs fixture requests from
+the actual process arguments. It keeps the verified identity and all native handles.
 They use the same `run_watchdog_loop`, command acknowledgements, exact-process
 validation, native priority adapter, and retrying journal replay as the normal
 helper. A command gate limits Process Priority and CPU Sets entries to one

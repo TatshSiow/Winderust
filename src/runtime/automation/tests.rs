@@ -17,6 +17,18 @@ mod memory_trim_native;
 mod priority_control_native;
 mod visibility_baseline;
 
+#[test]
+fn priority_policy_skips_the_live_recovery_helper_without_relocking_its_journal() {
+    use crate::features::priority_control::skip_priority_target;
+    crate::backend::crash_recovery::with_test_watchdog(|id| {
+        let current = std::process::id();
+        assert!(skip_priority_target(id, current));
+        assert!(skip_priority_target(current, current));
+        assert!(skip_priority_target(0, current));
+        assert!(!skip_priority_target(current.wrapping_add(1), current));
+    });
+}
+
 fn runtime_settings(snapshot: Settings) -> RuntimeSettingsSnapshot {
     runtime_settings_with_runtime_and_persisted_revisions(
         snapshot,

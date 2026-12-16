@@ -311,7 +311,8 @@ fn run(path: &Path, case: &str) -> Result<(), String> {
         .is_file()
         .then(PressureTrace::start)
         .transpose()?;
-    let mut recovery = crash_recovery::RecoveryClient::start();
+    // Benchmarks run before Host logging starts and inspect startup_error directly.
+    let mut recovery = crash_recovery::RecoveryClient::start(|_| {});
     if let Some(error) = crash_recovery::startup_error() {
         return Err(error);
     }
