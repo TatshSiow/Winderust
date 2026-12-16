@@ -14,6 +14,7 @@ pub(super) mod idle_profile;
 mod instance_limits_native;
 mod keep_running_native;
 mod memory_trim_native;
+mod power_plan;
 mod priority_control_native;
 mod visibility_baseline;
 

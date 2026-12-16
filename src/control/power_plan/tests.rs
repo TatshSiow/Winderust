@@ -7,12 +7,6 @@ use std::{
 };
 
 use super::*;
-use crate::{
-    config::{
-        ByCpuLoadRule, ByCpuLoadSettings, ByCpuLoadStability, CpuLoadPercent, CpuUsageComparison,
-    },
-    features::power_plan_control::{ByCpuLoadDecision, ByCpuLoadScheduler},
-};
 
 fn switch_active_verified<P: PowerPlanPlatform>(
     platform: &mut P,
@@ -165,6 +159,48 @@ impl FakePlatform {
             fail_duplicate: false,
             initialization_failure: None,
         }
+    }
+}
+
+/// Runtime can exercise the real controller without access to a native writer or a recovery intent.
+pub(crate) struct PowerPlanFixture(PowerPlanController<FakePlatform>);
+
+impl PowerPlanFixture {
+    pub(crate) const REFRESH_INTERVAL: Duration = ACTIVE_PLAN_REFRESH_INTERVAL;
+    pub(crate) const RETRY_INTERVAL: Duration = SWITCH_RETRY_INTERVAL;
+
+    pub(crate) fn new(active: &str) -> Self {
+        Self(PowerPlanController::with_platform(FakePlatform::new(
+            active,
+        )))
+    }
+
+    pub(crate) fn controller(&mut self) -> &mut PowerPlanController<impl PowerPlanPlatform> {
+        &mut self.0
+    }
+
+    pub(crate) fn fail_begin(&mut self, fail: bool) {
+        self.0.platform.failure = fail.then_some(FailurePoint::Begin);
+    }
+
+    pub(crate) fn fail_commit(&mut self, fail: bool) {
+        self.0.platform.failure = fail.then_some(FailurePoint::Commit);
+    }
+
+    pub(crate) fn external_selection(&mut self, guid: &str) {
+        self.0.platform.active = guid.into();
+    }
+
+    pub(crate) fn active(&self) -> &str {
+        &self.0.platform.active
+    }
+
+    pub(crate) fn take_events(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.platform.events.borrow_mut())
+    }
+
+    pub(crate) fn journal_empty(&self) -> bool {
+        self.0.platform.journal.borrow().is_empty() && self.0.platform.pending.borrow().is_empty()
     }
 }
 
@@ -1367,38 +1403,6 @@ fn disabling_restoration_during_adaptive_ownership_abandons_the_old_episode() {
     assert_eq!(controller.platform.active, "original");
 }
 
-fn cpu_load_settings() -> ByCpuLoadSettings {
-    ByCpuLoadSettings {
-        enabled: true,
-        rules: vec![ByCpuLoadRule {
-            comparison: CpuUsageComparison::AtOrAbove,
-            threshold_percent: CpuLoadPercent::new(75).unwrap(),
-            duration_seconds: 0,
-            stability: Some(ByCpuLoadStability {
-                exit_threshold_percent: CpuLoadPercent::new(65).unwrap(),
-                exit_upper_threshold_percent: None,
-                minimum_hold_seconds: 30,
-            }),
-            power_plan_guid: Some("managed".into()),
-            ..ByCpuLoadRule::default()
-        }],
-    }
-}
-
-fn cpu_load_decision(candidate: &ByCpuLoadDecision) -> DecisionOutcome {
-    DecisionOutcome {
-        rule_index: Some(candidate.rule_index),
-        power_plan_guid: Some(candidate.power_plan_guid.clone()),
-        state: DecisionState::ByCpuLoad,
-        reason: "test CPU load decision".into(),
-        focus_process_id: None,
-        restore_previous_plan: false,
-        observation_hold: ObservationHold::None,
-        cpu_load_match: Some(candidate.selection),
-        competing_modes: Vec::new(),
-    }
-}
-
 fn adaptive_request() -> AdaptivePowerPlanRequest {
     AdaptivePowerPlanRequest {
         profile: AdaptivePowerProfile::Responsive,
@@ -2162,238 +2166,6 @@ fn failed_restore_baseline_query_is_visible_for_same_and_different_targets() {
             ["query", "query", "query"]
         );
     }
-}
-
-#[test]
-fn already_effective_cpu_plan_begins_hold_after_confirmation() {
-    let start = Instant::now();
-    let settings = cpu_load_settings();
-    let mut scheduler = ByCpuLoadScheduler::default();
-    let mut controller = PowerPlanController::with_platform(FakePlatform::new("MANAGED"));
-    let candidate = scheduler
-        .current_decision_at(&settings, Some(80.0), start)
-        .unwrap();
-    let confirmed_at = start + Duration::from_secs(20);
-
-    assert!(!controller
-        .reconcile_ordinary(cpu_load_decision(&candidate), confirmed_at)
-        .unwrap());
-    scheduler.confirm_applied_rule(
-        Some(candidate.rule_index),
-        controller.status().current_guid.as_deref(),
-        confirmed_at,
-    );
-
-    assert!(scheduler
-        .current_decision_at(&settings, Some(20.0), start + Duration::from_secs(49))
-        .is_some());
-    assert!(scheduler
-        .current_decision_at(&settings, Some(20.0), start + Duration::from_secs(50))
-        .is_none());
-    assert!(!controller
-        .platform
-        .events
-        .borrow()
-        .iter()
-        .any(|event| event.starts_with("apply:")));
-}
-
-#[test]
-fn late_external_plan_read_cancels_cpu_load_retention() {
-    for (usage, selection) in [
-        (20.0, ByCpuLoadMatch::MinimumHold),
-        (70.0, ByCpuLoadMatch::ReleaseThreshold),
-    ] {
-        for restore_previous_plan in [true, false] {
-            let start = Instant::now();
-            let settings = cpu_load_settings();
-            let mut scheduler = ByCpuLoadScheduler::default();
-            let mut controller = PowerPlanController::with_platform(FakePlatform::new("managed"));
-            let primary = scheduler
-                .current_decision_at(&settings, Some(80.0), start)
-                .unwrap();
-            let mut request = cpu_load_decision(&primary);
-            request.restore_previous_plan = restore_previous_plan;
-            assert!(!controller.reconcile_ordinary(request, start).unwrap());
-            scheduler.confirm_applied_rule(
-                Some(primary.rule_index),
-                controller.current_guid(),
-                start,
-            );
-
-            controller.platform.active = "external".into();
-            let (evaluated_at, applied_at) = if restore_previous_plan {
-                let now = start + Duration::from_secs(1);
-                (now, now)
-            } else {
-                let deadline = start + ACTIVE_PLAN_REFRESH_INTERVAL;
-                (deadline - Duration::from_millis(1), deadline)
-            };
-            controller.refresh_active_plan_if_due(evaluated_at).unwrap();
-            scheduler.observe_active_plan(controller.current_guid());
-            let retained = scheduler
-                .current_decision_at(&settings, Some(usage), evaluated_at)
-                .unwrap();
-            assert_eq!(retained.selection, selection);
-            let mut request = cpu_load_decision(&retained);
-            request.restore_previous_plan = restore_previous_plan;
-            controller.platform.events.borrow_mut().clear();
-
-            assert!(!controller.reconcile_ordinary(request, applied_at).unwrap());
-            assert_eq!(controller.current_guid(), Some("external"));
-            assert_eq!(controller.cpu_load_rule_index(), None);
-            assert_eq!(controller.status().cpu_load_match, None);
-            assert_eq!(controller.platform.events.borrow().as_slice(), ["query"]);
-        }
-    }
-}
-
-#[test]
-fn failed_and_delayed_cpu_plan_switches_do_not_begin_a_hold() {
-    let start = Instant::now();
-    let settings = cpu_load_settings();
-    let mut scheduler = ByCpuLoadScheduler::default();
-    let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
-    controller.platform.failure = Some(FailurePoint::Begin);
-    let candidate = scheduler
-        .current_decision_at(&settings, Some(80.0), start)
-        .unwrap();
-
-    assert!(controller
-        .reconcile_ordinary(cpu_load_decision(&candidate), start)
-        .is_err());
-    scheduler.confirm_applied_rule(None, None, start);
-    assert!(scheduler
-        .current_decision_at(&settings, Some(20.0), start + Duration::from_secs(1))
-        .is_none());
-
-    controller.platform.failure = None;
-    let retry_at = start + Duration::from_secs(2);
-    let candidate = scheduler
-        .current_decision_at(&settings, Some(80.0), retry_at)
-        .unwrap();
-    assert!(!controller
-        .reconcile_ordinary(cpu_load_decision(&candidate), retry_at)
-        .unwrap());
-    scheduler.confirm_applied_rule(
-        Some(candidate.rule_index),
-        controller.status().current_guid.as_deref(),
-        retry_at,
-    );
-    assert!(scheduler
-        .current_decision_at(&settings, Some(20.0), start + Duration::from_secs(3))
-        .is_none());
-
-    let applied_at = start + SWITCH_RETRY_INTERVAL;
-    let candidate = scheduler
-        .current_decision_at(&settings, Some(80.0), applied_at)
-        .unwrap();
-    assert!(controller
-        .reconcile_ordinary(cpu_load_decision(&candidate), applied_at)
-        .unwrap());
-    scheduler.confirm_applied_rule(
-        Some(candidate.rule_index),
-        controller.status().current_guid.as_deref(),
-        applied_at,
-    );
-    assert!(scheduler
-        .current_decision_at(&settings, Some(20.0), applied_at + Duration::from_secs(1))
-        .is_some());
-}
-
-#[test]
-fn higher_priority_same_plan_handoff_restarts_cpu_rule_hold() {
-    for state in [DecisionState::ByFocus, DecisionState::ByRunningApp] {
-        let start = Instant::now();
-        let settings = cpu_load_settings();
-        let mut scheduler = ByCpuLoadScheduler::default();
-        let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
-        let candidate = scheduler
-            .current_decision_at(&settings, Some(80.0), start)
-            .unwrap();
-        controller
-            .reconcile_ordinary(cpu_load_decision(&candidate), start)
-            .unwrap();
-        scheduler.confirm_applied_rule(Some(0), controller.status().current_guid.as_deref(), start);
-
-        let preempted_at = start + Duration::from_secs(1);
-        let mut higher_priority = decision(Some("managed"));
-        higher_priority.state = state;
-        assert!(!controller
-            .reconcile_ordinary(higher_priority, preempted_at)
-            .unwrap());
-        scheduler.confirm_applied_rule(
-            None,
-            controller.status().current_guid.as_deref(),
-            preempted_at,
-        );
-        assert!(scheduler
-            .current_decision_at(&settings, Some(20.0), start + Duration::from_secs(2))
-            .is_none());
-
-        let resumed_at = start + Duration::from_secs(20);
-        let candidate = scheduler
-            .current_decision_at(&settings, Some(80.0), resumed_at)
-            .unwrap();
-        assert!(!controller
-            .reconcile_ordinary(cpu_load_decision(&candidate), resumed_at)
-            .unwrap());
-        scheduler.confirm_applied_rule(
-            Some(candidate.rule_index),
-            controller.status().current_guid.as_deref(),
-            resumed_at,
-        );
-        assert!(scheduler
-            .current_decision_at(&settings, Some(20.0), start + Duration::from_secs(49))
-            .is_some());
-        assert!(scheduler
-            .current_decision_at(&settings, Some(20.0), start + Duration::from_secs(50))
-            .is_none());
-    }
-}
-
-#[test]
-fn observing_external_plan_releases_cpu_hold_before_proposing_a_plan() {
-    let start = Instant::now();
-    let settings = cpu_load_settings();
-    let mut scheduler = ByCpuLoadScheduler::default();
-    let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
-    let candidate = scheduler
-        .current_decision_at(&settings, Some(80.0), start)
-        .unwrap();
-    controller
-        .reconcile_ordinary(cpu_load_decision(&candidate), start)
-        .unwrap();
-    assert_eq!(
-        controller.status().cpu_load_match,
-        Some(ByCpuLoadMatch::Condition)
-    );
-    scheduler.confirm_applied_rule(Some(0), controller.status().current_guid.as_deref(), start);
-    let retained_at = start + Duration::from_secs(1);
-    let retained = scheduler
-        .current_decision_at(&settings, Some(70.0), retained_at)
-        .unwrap();
-    controller
-        .reconcile_ordinary(cpu_load_decision(&retained), retained_at)
-        .unwrap();
-    assert_eq!(
-        controller.status().cpu_load_match,
-        Some(ByCpuLoadMatch::ReleaseThreshold)
-    );
-    controller.platform.active = "external".into();
-    let observed_at = start + ACTIVE_PLAN_REFRESH_INTERVAL;
-
-    controller.refresh_active_plan_if_due(observed_at).unwrap();
-    assert_eq!(controller.status().cpu_load_match, None);
-    scheduler.observe_active_plan(controller.status().current_guid.as_deref());
-    assert!(scheduler
-        .current_decision_at(&settings, Some(20.0), observed_at)
-        .is_none());
-    assert!(!controller
-        .reconcile_ordinary(decision(None), observed_at)
-        .unwrap());
-    assert_eq!(controller.platform.active, "external");
-    assert!(controller.platform.journal.borrow().is_empty());
 }
 
 #[test]

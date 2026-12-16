@@ -1796,3 +1796,5 @@ fn adaptive_plan_setup_error(operation_error: String, cleanup: Result<(), String
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::PowerPlanFixture;
