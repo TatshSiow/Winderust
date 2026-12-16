@@ -11,6 +11,7 @@ use std::{
 use super::*;
 
 mod adaptive_power;
+mod joint_release;
 
 use crate::platform::windows::priority_efficiency::{
     POWER_CURRENT_VERSION as PROCESS_POWER_THROTTLING_CURRENT_VERSION,
@@ -42,6 +43,7 @@ struct FakePlatform {
     exit_on_apply: bool,
     exit_on_priority_apply: bool,
     deny_open: bool,
+    deny_open_for: Option<u32>,
     processes: BTreeMap<u32, FakeProcess>,
     events: Vec<FakeEvent>,
     open_sessions: Vec<bool>,
@@ -50,6 +52,7 @@ struct FakePlatform {
     priority_drift_on_begin_failure: Option<u32>,
     priority_drift_on_begin: Option<u32>,
     recovery_helper_exited: bool,
+    recovery_blocked: bool,
     fail_next_power_begin: bool,
     fail_next_priority_apply: bool,
     priority_after_apply: Option<u32>,
@@ -107,7 +110,7 @@ impl PriorityEfficiencyPlatform for FakePlatform {
         allow_cross_session_process_control: bool,
     ) -> Result<(ProcessIdentity, Self::Process), ProcessControlError> {
         self.open_sessions.push(allow_cross_session_process_control);
-        if self.deny_open {
+        if self.deny_open || self.deny_open_for == Some(target.id) {
             return Err(ProcessControlError::AccessDenied("open denied".into()));
         }
         let process = self
@@ -154,6 +157,11 @@ impl PriorityEfficiencyPlatform for FakePlatform {
         _expected: u32,
     ) -> Result<Self::RecoveryIntent, ProcessControlError> {
         self.priority_begins += 1;
+        if self.recovery_blocked {
+            return Err(ProcessControlError::Recovery(
+                crate::action_log::MUTATION_RECOVERY_BLOCKED.to_owned(),
+            ));
+        }
         if std::mem::take(&mut self.fail_next_priority_begin) || self.recovery_helper_exited {
             if let Some(priority) = self.priority_drift_on_begin_failure.take() {
                 self.processes.get_mut(process).unwrap().priority = priority;
@@ -183,6 +191,11 @@ impl PriorityEfficiencyPlatform for FakePlatform {
         _original: PowerThrottlingState,
         _expected: PowerThrottlingState,
     ) -> Result<Self::RecoveryIntent, ProcessControlError> {
+        if self.recovery_blocked {
+            return Err(ProcessControlError::Recovery(
+                crate::action_log::MUTATION_RECOVERY_BLOCKED.to_owned(),
+            ));
+        }
         if std::mem::take(&mut self.fail_next_power_begin) || self.recovery_helper_exited {
             return Err(ProcessControlError::Failed(
                 "injected power begin failure".to_owned(),
