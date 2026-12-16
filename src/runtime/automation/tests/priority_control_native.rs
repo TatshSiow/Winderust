@@ -31,6 +31,14 @@ impl Drop for OwnedChild {
 }
 
 fn priority_plan(settings: &Settings, runner: &RuntimeCore) -> RefreshPlan {
+    priority_plan_for_pass(settings, runner, false)
+}
+
+fn priority_plan_for_pass(
+    settings: &Settings,
+    runner: &RuntimeCore,
+    settings_changed: bool,
+) -> RefreshPlan {
     let wake = WakeSchedule::new(&Default::default(), &Default::default());
     RefreshPlan::new(
         PassInputs {
@@ -39,7 +47,7 @@ fn priority_plan(settings: &Settings, runner: &RuntimeCore) -> RefreshPlan {
             plugged_in: Some(true),
             watcher_active: true,
             hidden: false,
-            settings_changed: false,
+            settings_changed,
             newly_blocked: false,
             instance_balancing_reset: false,
             controller_poll_required: false,
@@ -649,6 +657,45 @@ fn both_withdrawal_orders_restore_the_original_priority_and_efficiency_mode() ->
         }
         assert_eq!(read()?, baseline);
     }
+    // A settings change schedules both domains even if both are now disabled.
+    // Final readback alone cannot distinguish a stale handoff from direct restoration.
+    let mut disabled = settings.clone();
+    disabled.process_priority.enabled = false;
+    disabled.efficiency_mode.enabled = false;
+    let shared = shared_automation_state(settings.clone());
+    let mut scheduler = RefreshScheduler::new(Instant::now());
+    for current in [&settings, &disabled] {
+        let now = Instant::now();
+        scheduler.invalidate(super::SchedulerEvent::SettingsChanged, now);
+        let plan = priority_plan_for_pass(current, &runner, true);
+        runner.action_log.clear();
+        PriorityDispatch {
+            settings: current,
+            shared: &shared,
+            plan: &plan,
+            now,
+            focus_only: false,
+        }
+        .before_adaptive(&mut runner, &mut scheduler, &mut pass());
+        if current.efficiency_mode.enabled {
+            let status = shared.lock_state().status.feature_status.clone();
+            assert_eq!(
+                status.process_priority.efficiency_mode_shadowed_processes,
+                1
+            );
+            assert_eq!(read()?.0, PriorityClassValue::Idle.raw());
+        }
+    }
+    assert_eq!(read()?, baseline);
+    let restorations = runner
+        .action_log
+        .entries()
+        .into_iter()
+        .filter(|entry| entry.result == super::ActionLogResult::Restored)
+        .map(|entry| entry.feature)
+        .collect::<Vec<_>>();
+    assert_eq!(restorations, [super::ActionLogFeature::EfficiencyMode]);
+
     // Both background policies can request Idle. Only Efficiency Mode owns power throttling.
     let idle = PriorityClassValue::Idle;
     settings.process_priority.background_priority = idle.setting();

@@ -105,6 +105,7 @@ impl EfficiencyModeManager {
             return self.disabled_snapshot(
                 controller,
                 action_log,
+                process_priority,
                 "efficiency_mode.release_reason_automation_disabled",
             );
         }
@@ -112,6 +113,7 @@ impl EfficiencyModeManager {
             return self.disabled_snapshot(
                 controller,
                 action_log,
+                process_priority,
                 "efficiency_mode.release_reason_feature_disabled",
             );
         }
@@ -121,6 +123,7 @@ impl EfficiencyModeManager {
             return self.paused_snapshot(
                 controller,
                 action_log,
+                process_priority,
                 "efficiency_mode.release_reason_unknown_foreground",
                 None,
             );
@@ -130,6 +133,7 @@ impl EfficiencyModeManager {
             return self.paused_snapshot(
                 controller,
                 action_log,
+                process_priority,
                 "efficiency_mode.release_reason_unavailable_windows",
                 None,
             );
@@ -140,6 +144,7 @@ impl EfficiencyModeManager {
             return self.paused_snapshot(
                 controller,
                 action_log,
+                process_priority,
                 "efficiency_mode.release_reason_unknown_session",
                 None,
             );
@@ -150,6 +155,7 @@ impl EfficiencyModeManager {
                 return self.paused_snapshot(
                     controller,
                     action_log,
+                    process_priority,
                     "efficiency_mode.release_reason_unavailable_processes",
                     Some(error),
                 );
@@ -164,6 +170,7 @@ impl EfficiencyModeManager {
             return self.paused_snapshot(
                 controller,
                 action_log,
+                process_priority,
                 "efficiency_mode.release_reason_unknown_foreground",
                 None,
             );
@@ -174,6 +181,7 @@ impl EfficiencyModeManager {
             return self.paused_snapshot(
                 controller,
                 action_log,
+                process_priority,
                 "efficiency_mode.release_reason_unavailable_windows",
                 None,
             );
@@ -238,8 +246,7 @@ impl EfficiencyModeManager {
             Some(handoff) => handoff.release_efficiency_mode(
                 controller,
                 &active_targets,
-                process_guard,
-                allow_cross_session_process_control,
+                Some((process_guard, allow_cross_session_process_control)),
             ),
             None => controller
                 .release_efficiency_policy_except(ControlOwner::EfficiencyMode, &active_targets),
@@ -355,12 +362,14 @@ impl EfficiencyModeManager {
         &mut self,
         controller: &mut PriorityEfficiencyController,
         action_log: &mut ActionLog,
+        process_priority: Option<ProcessPriorityHandoff<'_>>,
     ) -> EfficiencyModeSnapshot {
         EfficiencyModeSnapshot {
             waiting_for_power_source: true,
             ..self.paused_snapshot(
                 controller,
                 action_log,
+                process_priority,
                 "efficiency_mode.release_reason_unknown_power_source",
                 None,
             )
@@ -371,14 +380,15 @@ impl EfficiencyModeManager {
         &mut self,
         controller: &mut PriorityEfficiencyController,
         action_log: &mut ActionLog,
+        process_priority: Option<ProcessPriorityHandoff<'_>>,
         reason_key: &str,
     ) -> EfficiencyModeSnapshot {
         self.non_release_failures = EfficiencyModeFailures::default();
-        self.record_policy_release(
-            controller.release_all_efficiency_policy(ControlOwner::EfficiencyMode),
-            action_log,
-            reason_key,
-        );
+        let release = match process_priority {
+            Some(handoff) => handoff.release_efficiency_mode(controller, &BTreeSet::new(), None),
+            None => controller.release_all_efficiency_policy(ControlOwner::EfficiencyMode),
+        };
+        self.record_policy_release(release, action_log, reason_key);
         self.failure_suppression.clear();
         self.with_release_status(controller, EfficiencyModeSnapshot::default())
     }
@@ -387,6 +397,7 @@ impl EfficiencyModeManager {
         &mut self,
         controller: &mut PriorityEfficiencyController,
         action_log: &mut ActionLog,
+        process_priority: Option<ProcessPriorityHandoff<'_>>,
         reason_key: &str,
         observation_error: Option<String>,
     ) -> EfficiencyModeSnapshot {
@@ -397,11 +408,11 @@ impl EfficiencyModeManager {
             },
             ..Default::default()
         };
-        self.record_policy_release(
-            controller.release_all_efficiency_policy(ControlOwner::EfficiencyMode),
-            action_log,
-            reason_key,
-        );
+        let release = match process_priority {
+            Some(handoff) => handoff.release_efficiency_mode(controller, &BTreeSet::new(), None),
+            None => controller.release_all_efficiency_policy(ControlOwner::EfficiencyMode),
+        };
+        self.record_policy_release(release, action_log, reason_key);
         let status = EfficiencyModeSnapshot {
             enabled: true,
             observation_paused: true,

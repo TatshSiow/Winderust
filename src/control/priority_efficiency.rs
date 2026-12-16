@@ -1688,6 +1688,22 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
             owner,
             active_targets,
         );
+        if let Some(handoff) = handoff.as_deref_mut() {
+            // Both owners are withdrawing these exact keys. Do not expose a previous
+            // Process Priority claim while releasing Efficiency Mode. Reconciliation
+            // still owns the baseline, lower claims and any failed release.
+            if let Some(claims) = self.priority_claims.get_mut(&ControlOwner::ProcessPriority) {
+                for key in priority_keys.difference(handoff.active_targets) {
+                    if claims.remove(key).is_some() {
+                        // Keep the original sibling suppression ordering for this pass.
+                        handoff.has_stale_targets = Some(true);
+                    }
+                }
+                if claims.is_empty() {
+                    self.priority_claims.remove(&ControlOwner::ProcessPriority);
+                }
+            }
+        }
         remove_claim_keys(&mut self.priority_claims, owner, &priority_keys);
         remove_claim_keys(&mut self.power_claims, owner, &power_keys);
         let mut summary = PriorityEfficiencyReleaseSummary::default();

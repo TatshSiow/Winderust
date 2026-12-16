@@ -553,6 +553,80 @@ fn shadowed_priority(old: PriorityClassValue) -> PriorityEfficiencyController<Fa
     controller
 }
 
+fn withdraw_both(
+    controller: &mut PriorityEfficiencyController<FakePlatform>,
+    active_priority: &BTreeSet<ProcessTargetKey>,
+) -> PriorityEfficiencyReleaseSummary {
+    let mut results = ProcessPriorityResults::new();
+    let release = controller.release_efficiency_policy_except_with_process_priority(
+        &BTreeSet::new(),
+        active_priority,
+        |_, _| panic!("a withdrawn priority cannot supply a replacement"),
+        &mut results,
+        false,
+    );
+    assert!(results.is_empty());
+    let priority =
+        controller.release_priority_policy_except(ControlOwner::ProcessPriority, active_priority);
+    assert_eq!(priority.restored_processes, 0);
+    assert!(priority.failures.is_empty());
+    release
+}
+
+#[test]
+fn joint_withdrawal_restores_directly_even_after_an_open_failure_or_pid_reuse() {
+    for active in [BTreeSet::new(), BTreeSet::from([target(7, 2).key()])] {
+        for denied in [false, true] {
+            let mut controller = shadowed_priority(PriorityClassValue::BelowNormal);
+            controller.platform.deny_open = denied;
+            let release = withdraw_both(&mut controller, &active);
+            assert!(controller
+                .effective_priority_claim(&target(7, 1).key())
+                .is_none());
+            if denied {
+                assert!(controller.platform.events.is_empty());
+                assert_eq!(release.failures.len(), 2);
+                assert_eq!(controller.efficiency_mode_release_failures().count(), 2);
+                controller.platform.deny_open = false;
+                controller.retry_pending_releases(controller.release_retry_at.unwrap());
+            } else {
+                assert_eq!(release.restored_processes, 1);
+                assert!(release.failures.is_empty());
+            }
+            assert_eq!(
+                controller.platform.events,
+                [
+                    FakeEvent::Priority(7, NORMAL_PRIORITY_CLASS),
+                    FakeEvent::Power(7, baseline_power()),
+                ]
+            );
+            assert!(controller.managed_priorities.is_empty());
+            assert!(controller.managed_power.is_empty());
+            assert_eq!(controller.release_retry_delay(Instant::now()), None);
+        }
+    }
+}
+
+#[test]
+fn joint_withdrawal_respects_an_external_priority_change() {
+    let mut controller = shadowed_priority(PriorityClassValue::BelowNormal);
+    controller.platform.processes.get_mut(&7).unwrap().priority = HIGH_PRIORITY_CLASS;
+    assert!(withdraw_both(&mut controller, &BTreeSet::new())
+        .failures
+        .is_empty());
+    assert_eq!(
+        controller.platform.processes[&7].priority,
+        HIGH_PRIORITY_CLASS
+    );
+    assert_eq!(
+        controller.platform.events,
+        [
+            FakeEvent::RelinquishPriority(7, 1),
+            FakeEvent::Power(7, baseline_power()),
+        ]
+    );
+}
+
 #[test]
 fn failed_joint_commit_never_writes_the_old_priority_over_an_unconfirmed_change() {
     let mut controller = shadowed_priority(PriorityClassValue::BelowNormal);

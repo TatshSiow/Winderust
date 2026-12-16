@@ -83,6 +83,7 @@ pub(crate) enum ProcessPriorityPlan {
     Ready(ProcessPriorityTargets),
     Disabled(&'static str),
     Paused(&'static str, Option<String>),
+    WaitingForPowerSource,
 }
 
 pub(crate) struct ProcessPriorityTargets {
@@ -98,27 +99,36 @@ pub(crate) struct ProcessPriorityHandoff<'a> {
 }
 
 impl ProcessPriorityHandoff<'_> {
+    pub(crate) fn for_scheduled_update(self, active: bool) -> Option<Self> {
+        // A recovery block can leave a configured plan inactive. Do not authorize
+        // an early replacement in that case. Empty plans can still withdraw.
+        let can_replace = matches!(self.plan, ProcessPriorityPlan::Ready(plan) if !plan.active_targets.is_empty());
+        (active || !can_replace).then_some(self)
+    }
+
     pub(super) fn release_efficiency_mode(
         self,
         controller: &mut PriorityEfficiencyController,
         active_targets: &BTreeSet<ProcessTargetKey>,
-        process_guard: &ProcessGuardSettings,
-        allow_cross_session_process_control: bool,
+        replacement: Option<(&ProcessGuardSettings, bool)>,
     ) -> PriorityEfficiencyReleaseSummary {
         let Self {
             manager,
             plan,
             results,
         } = self;
-        let ProcessPriorityPlan::Ready(plan) = plan else {
-            return controller
-                .release_efficiency_policy_except(ControlOwner::EfficiencyMode, active_targets);
+        let plan = match plan {
+            ProcessPriorityPlan::Ready(plan) => Some(plan),
+            _ => None,
         };
+        let empty = BTreeSet::new();
         let mut candidates = None;
         controller.release_efficiency_policy_except_with_process_priority(
             active_targets,
-            &plan.active_targets,
+            plan.map_or(&empty, |plan| &plan.active_targets),
             |key, _| {
+                let (process_guard, _) = replacement?;
+                let plan = plan?;
                 let target = candidates
                     .get_or_insert_with(|| plan.handoff_candidates())
                     .get(&key.id)?;
@@ -132,7 +142,7 @@ impl ProcessPriorityHandoff<'_> {
                 Some(target.claim(process_guard))
             },
             results,
-            allow_cross_session_process_control,
+            replacement.is_some_and(|(_, allow_cross_session)| allow_cross_session),
         )
     }
 }
@@ -335,6 +345,9 @@ impl ProcessPriorityManager {
             }
             ProcessPriorityPlan::Paused(reason, error) => {
                 return self.paused_snapshot(controller, action_log, reason, error);
+            }
+            ProcessPriorityPlan::WaitingForPowerSource => {
+                return self.pause_for_power_source(controller, action_log);
             }
         };
         retain_active_paths(
