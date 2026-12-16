@@ -115,6 +115,7 @@ mod pdh_counter_array;
 pub(crate) mod power_plan;
 pub(crate) mod priority_efficiency;
 pub(crate) mod process;
+pub(crate) mod process_command;
 pub(crate) mod process_properties;
 pub(crate) mod process_restart;
 mod process_snapshot;

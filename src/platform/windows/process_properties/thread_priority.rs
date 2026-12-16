@@ -112,7 +112,7 @@ pub(in crate::platform::windows) fn snapshot_shows_other_owner(
     complete.is_ok() && other_owner
 }
 
-pub(crate) fn query_thread_for_process(
+pub(super) fn query_thread_for_process(
     thread_id: u32,
     process_id: u32,
 ) -> Result<i32, ThreadPriorityError> {

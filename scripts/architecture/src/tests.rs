@@ -128,6 +128,35 @@ fn w1_desktop_query_passes_but_direct_controller_and_native_writes_fail() {
 }
 
 #[test]
+fn desktop_and_application_cannot_open_native_process_or_thread_handles() {
+    let scan = graph(
+        r#"
+        mod application {
+            use windows_sys::Win32::System::Threading::OpenProcess as acquire;
+            fn bypass() { let _ = acquire; }
+        }
+        mod ui { fn bypass() { let _ = windows_sys::Win32::System::Threading::OpenThread; } }
+        mod platform { mod windows { mod process {
+            fn acquire() { let _ = windows_sys::Win32::System::Threading::OpenProcess; }
+        } } }
+    "#,
+    );
+    for (caller, api) in [
+        ("application#bypass", "OpenProcess"),
+        ("ui#bypass", "OpenThread"),
+    ] {
+        assert!(scan
+            .violations
+            .keys()
+            .any(|key| key.contains(caller) && key.ends_with(api)));
+    }
+    assert!(!scan
+        .violations
+        .keys()
+        .any(|key| key.contains("process#acquire")));
+}
+
+#[test]
 fn w1_follows_grouped_imports_reexports_and_relative_aliases() {
     let scan = graph(
         r#"

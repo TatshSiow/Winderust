@@ -49,9 +49,11 @@ pub(super) fn open_property_query(
     target: &ProcessActionTarget,
     allow_cross_session: bool,
 ) -> Result<WinHandle, VerificationError> {
-    open_identified_process(target.clone(), allow_cross_session, |id| {
-        windows_process::open(id, ProcessAccess::SafetyOnly)
-    })
+    open_identified_process(
+        target.clone(),
+        allow_cross_session,
+        ProcessAccess::SafetyOnly,
+    )
     .map(|(_, handle)| handle)
 }
 
@@ -78,22 +80,51 @@ pub(super) fn open_gpu_query(
     open_for_action(
         target.clone(),
         allow_cross_session,
-        ProcessActionAccess::SetInformation,
+        ProcessAction::SetInformation,
         guard.allows_listed_path(&target.executable_path),
-        |id| windows_process::open(id, ProcessAccess::SetInformation),
     )
     .map(|(_, handle)| handle)
 }
 
-// Callers supply their own opener. The verifier does not grant a higher access level.
-pub(crate) fn open_for_action(
+/// Each action pairs its native handle rights with the required access check.
+#[derive(Clone, Copy)]
+pub(crate) enum ProcessAction {
+    SetInformation,
+    ThreadControl,
+    Observation,
+    ThreadSnapshot,
+    WorkingSetTrim,
+    Termination,
+    Restart,
+    JobAssignment,
+}
+
+impl ProcessAction {
+    fn access(self) -> (ProcessAccess, ProcessActionAccess) {
+        use ProcessAccess as Native;
+        use ProcessActionAccess as Check;
+
+        match self {
+            Self::SetInformation => (Native::SetInformation, Check::SetInformation),
+            Self::ThreadControl => (Native::SafetyOnly, Check::SafetyOnly),
+            Self::Observation => (Native::Observation, Check::SafetyOnly),
+            Self::ThreadSnapshot => (Native::ThreadSnapshot, Check::SafetyOnly),
+            Self::WorkingSetTrim => (Native::WorkingSetTrim, Check::TrimWorkingSet),
+            Self::Termination => (Native::Termination, Check::Terminate),
+            Self::Restart => (Native::Restart, Check::Terminate),
+            Self::JobAssignment => (Native::JobAssignment, Check::AssignToJob),
+        }
+    }
+}
+
+pub(super) fn open_for_action(
     target: ProcessActionTarget,
     allow_cross_session: bool,
-    action_access: ProcessActionAccess,
+    action: ProcessAction,
     guard_disabled: bool,
-    open: impl FnOnce(u32) -> Result<WinHandle, ProcessOpenError>,
 ) -> Result<(ProcessActionTarget, WinHandle), VerificationError> {
-    let (target, handle) = open_identified_process(target, allow_cross_session, open)?;
+    let (access, action_access) = action.access();
+    let (target, handle) = open_identified_process(target, allow_cross_session, access)?;
     ensure_process_action_target_access_on_handle(&target, action_access, &handle, guard_disabled)
         .map_err(VerificationError::AccessDenied)?;
     Ok((target, handle))
@@ -102,7 +133,7 @@ pub(crate) fn open_for_action(
 fn open_identified_process(
     mut target: ProcessActionTarget,
     allow_cross_session_process_control: bool,
-    open: impl FnOnce(u32) -> Result<WinHandle, ProcessOpenError>,
+    access: ProcessAccess,
 ) -> Result<(ProcessActionTarget, WinHandle), VerificationError> {
     let current_process_id = std::process::id();
     if target.id == 0 || target.id == current_process_id || is_helper_process(target.id) {
@@ -114,7 +145,8 @@ fn open_identified_process(
         return Err(VerificationError::ProcessExited);
     }
 
-    let handle = open(target.id).map_err(|error| open_process_error(target.id, error))?;
+    let handle = windows_process::open(target.id, access)
+        .map_err(|error| open_process_error(target.id, error))?;
     let creation_time = validate_identity_observation(
         &target,
         handle.process_times().map(|(creation, _)| creation),
@@ -211,6 +243,42 @@ fn open_process_error(process_id: u32, error: ProcessOpenError) -> VerificationE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_keep_their_exact_rights_and_access_checks() {
+        use ProcessAccess as Native;
+        use ProcessAction as Action;
+        use ProcessActionAccess as Check;
+
+        for (action, rights, check) in [
+            (
+                Action::SetInformation,
+                Native::SetInformation,
+                Check::SetInformation,
+            ),
+            (Action::ThreadControl, Native::SafetyOnly, Check::SafetyOnly),
+            (Action::Observation, Native::Observation, Check::SafetyOnly),
+            (
+                Action::ThreadSnapshot,
+                Native::ThreadSnapshot,
+                Check::SafetyOnly,
+            ),
+            (
+                Action::WorkingSetTrim,
+                Native::WorkingSetTrim,
+                Check::TrimWorkingSet,
+            ),
+            (Action::Termination, Native::Termination, Check::Terminate),
+            (Action::Restart, Native::Restart, Check::Terminate),
+            (
+                Action::JobAssignment,
+                Native::JobAssignment,
+                Check::AssignToJob,
+            ),
+        ] {
+            assert_eq!(action.access(), (rights, check));
+        }
+    }
 
     #[test]
     fn unavailable_identity_is_not_an_exit_but_verified_mismatch_is() {

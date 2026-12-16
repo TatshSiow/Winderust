@@ -79,7 +79,7 @@ fn watchdog_handoff_reserves_the_mutex_through_the_operation() -> std::io::Resul
 
 #[test]
 fn recovery_helper_is_rejected_by_every_process_control_acquisition() {
-    use crate::control::process::{self, ProcessControlError, ProcessControlTarget};
+    use crate::control::process::{self, ProcessControlTarget};
     // Holding the journal lock also verifies protection never tries to re-lock it.
     let _runtime = RUNTIME.lock().unwrap();
     struct RestoreId(u32);
@@ -104,21 +104,7 @@ fn recovery_helper_is_rejected_by_every_process_control_acquisition() {
     assert!(skip(current, current));
     assert!(skip(0, current));
     assert!(!skip(current.wrapping_add(1), current));
-    for acquire in [
-        process::open_process_for_set_information,
-        process::open_process_for_thread_control,
-        process::open_process_for_thread_snapshot,
-        process::open_process_for_working_set_trim,
-        process::open_process_for_termination,
-        process::open_process_for_job_assignment,
-    ] {
-        for cross_session in [false, true] {
-            assert!(matches!(
-                acquire(&target, cross_session),
-                Err(ProcessControlError::AccessDenied(_))
-            ));
-        }
-    }
+    process::assert_helper_access_denied(&target);
 }
 
 struct FrozenJobCleanup {

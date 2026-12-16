@@ -3208,14 +3208,14 @@ fn native_guarded_hard_affinity_applies_and_restores_an_owned_process() {
     use crate::{
         config::{CpuAllocationRule, CpuAllocationSettings, ProcessGuardSettings},
         cpu_allocation::{CpuAllocationManager, CpuAllocationMode},
-        platform::windows::process::{self, ProcessAccess},
+        platform::windows::process,
         runtime::observations::CycleObservations,
     };
 
     crate::control::process_guard_fixture::with_guarded_process(
         "hard-affinity",
         |process, path, _| {
-            let readback = process::open(process.id, ProcessAccess::SafetyOnly).unwrap();
+            let readback = process::open_safety_only(process.id).unwrap();
             windows_cpu_allocation::validate_group_zero_affinity(&readback).unwrap();
             let read_mask = || windows_cpu_allocation::query_affinity(&readback).unwrap().0;
             let baseline = read_mask();

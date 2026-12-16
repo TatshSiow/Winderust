@@ -117,6 +117,11 @@ impl Graph {
             let forbidden = match to {
                 "native" => {
                     matches!(from, "model" | "policy" | "observe")
+                        || (matches!(from, "app" | "desktop")
+                            && matches!(
+                                path.rsplit("::").next(),
+                                Some("OpenProcess" | "OpenThread")
+                            ))
                         || (from != "control" && policy::managed_writer(&path))
                 }
                 "UI-library" => from != "desktop" && from != "host",

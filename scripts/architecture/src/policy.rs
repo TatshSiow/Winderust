@@ -65,6 +65,7 @@ const WRITE_ADAPTERS: &[&str] = &[
     "memory_trim",
     "power_plan",
     "priority_efficiency",
+    "process_command",
     "process_restart",
     "process_termination",
     "self_power",

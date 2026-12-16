@@ -2423,13 +2423,13 @@ fn verify_guarded_efficiency(observed: crate::foreground::ProcessInfo, image: &P
             EfficiencyModeRule, EfficiencyModeSettings, ProcessGuardSettings, ProcessRuleMode,
         },
         features::priority_control::efficiency_mode::EfficiencyModeManager,
-        platform::windows::process::{self, ProcessAccess},
+        platform::windows::process,
         runtime::observations::CycleObservations,
     };
 
     let name = observed.name.as_str();
     let path = image.to_str().unwrap();
-    let readback = process::open(observed.id, ProcessAccess::SafetyOnly).unwrap();
+    let readback = process::open_safety_only(observed.id).unwrap();
     let read_state = || {
         (
             windows_priority_efficiency::query_priority(&readback).unwrap(),
