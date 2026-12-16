@@ -60,7 +60,6 @@ use crate::{
     cpu_limiter::{CpuLimiterManager, CpuLimiterSnapshot},
     dashboard_metrics::IoUsageMonitor,
     dynamic_priority_boost::{DynamicPriorityBoostManager, DynamicPriorityBoostSnapshot},
-    efficiency_mode::{EfficiencyModeManager, EfficiencyModeSnapshot},
     features::power_plan_control::by_running_app::{ByRunningAppManager, ByRunningAppSnapshot},
     features::power_plan_control::ByCpuLoadScheduler,
     features::watchdog::{
@@ -87,7 +86,6 @@ use crate::{
     platform::windows::local_clock::ByTimeClock,
     power::{AdaptivePowerDemand, AdaptivePowerProfile},
     power_source,
-    process_priority::{ProcessPriorityManager, ProcessPrioritySnapshot},
     rules::{
         power_plan_inputs::{
             activity_power_plan_required, by_cpu_load_rules_required, by_cpu_load_sample_required,
@@ -116,6 +114,11 @@ mod instance_balancing;
 mod instance_limits;
 mod keep_running;
 mod memory_trim;
+pub(crate) mod priority_compound;
+use priority_compound::{
+    efficiency_mode::{EfficiencyModeManager, EfficiencyModeSnapshot},
+    process_priority::{ProcessPriorityManager, ProcessPrioritySnapshot},
+};
 mod priority_dispatch;
 mod priority_plan;
 mod refresh_plan;
