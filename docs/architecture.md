@@ -256,6 +256,13 @@ and limits of source analysis.
   it can deliver rows before the counters finish opening. One request remains
   outstanding until the GPU Memory response arrives, even when empty.
   `src/ui/process_list/live.rs` owns row presentation and interaction.
+- The [priority request](../src/application/process_list_values/priorities.rs) binds
+  the saved column selection and access settings to a generation. The
+  [observation plan](../src/runtime/observations/process_list.rs) filters rows by
+  session and creation time and requests typed values through `PriorityReader`.
+  A refresh owns its [Windows property reader](../src/platform/windows/process_properties.rs)
+  and lazy thread inventory. Only values reach the UI. Immediate Action calls
+  `read_current` separately, and a controller checks each target again before a write.
 - `src/features/priority_control.rs` shares automatic target eligibility across all
   seven Priority Control features. Thread Priority uses the observed session and
   checks access per thread. Process Priority keeps its guarded path check.
@@ -280,14 +287,17 @@ and limits of source analysis.
   restrictions using the existing process inventory. No process handles are cached.
   `src/features/priority_control/gpu_priority/skip_log.rs` collects GPU Priority
   skip details and reports informational skips separately from warnings.
-  GPU Priority's D3DKMT calls, NTSTATUS classification and read-only graphics
-  restriction probe are isolated in `src/platform/windows/gpu_priority.rs`.
+  `src/platform/windows/process_properties/gpu_priority.rs` owns the D3DKMT getter
+  and status classification. `src/platform/windows/gpu_priority.rs` owns the setter
+  and the graphics restriction probe.
   The controller owns live state and recovery.
 - `src/control/power_plan.rs`: sole automatic power-plan mutation owner, including ordinary and temporary Adaptive
   plan baselines, verification, recovery sequencing, compensation, and release.
-- `src/control/process.rs` validates process identity and enforces shared safety checks.
-  [Priority controllers](windows-priority.md) own claims, baselines, rollback, and release. Each file below pairs a
-  controller in `src/control/` with a raw adapter of the same name in `src/platform/windows/`.
+- `src/control/process.rs` selects command rights and uses
+  `src/platform/windows/verified_process.rs` to check identity and access on the acquired handle.
+  [Priority controllers](windows-priority.md) own claims, baselines, rollback and release.
+  Each file below pairs a controller in `src/control/` with a writer in
+  `src/platform/windows/` and a reader in `src/platform/windows/process_properties/`.
 
 | File | Ownership boundary |
 | --- | --- |
@@ -306,7 +316,8 @@ and limits of source analysis.
   `src/runtime/automation/instance_balancing.rs` checks retained membership and eligibility every second, including
   in the tray. `src/features/cpu_control/instance_balancing/` qualifies cohorts and plans whole cores. Global path
   rules default off in `src/ui/cpu_pages/instance_balancing.rs`.
-- `src/platform/windows/cpu_allocation.rs` reads and writes affinity and CPU Sets. Its `topology.rs` validates
+- `src/platform/windows/process_properties/affinity.rs` reads affinity.
+  `src/platform/windows/cpu_allocation.rs` writes affinity and manages CPU Sets. Its `topology.rs` validates
   packed native records. `src/cpu_topology.rs` exposes read-only group, core, efficiency, NUMA and cache facts,
   validated saved signatures and checked group-0 projections.
 

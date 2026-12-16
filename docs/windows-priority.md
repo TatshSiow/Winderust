@@ -11,7 +11,8 @@ and `IDLE_PRIORITY_CLASS` in one transaction. Process List reports enabled only 
 ### Efficiency Mode implementation
 
 `src/control/priority_efficiency.rs` arbitrates automatic and manual claims.
-`src/platform/windows/priority_efficiency.rs` converts constants, queries, writes and classifies failures.
+`src/platform/windows/process_properties/priority_efficiency.rs` reads and converts priority and power state.
+`src/platform/windows/priority_efficiency.rs` applies changes.
 See [feature owners](features.md#priority-control) and
 [Adaptive Engine sampling](adaptive-engine-implementation.md#runtime-behavior).
 
@@ -59,7 +60,7 @@ efficient CPU cores. EcoQoS should be used for work that is not part of the fore
 
 | API | Used for | Reference |
 | --- | --- | --- |
-| `GetPriorityClass` | `src/platform/windows/priority_efficiency.rs` reads the existing priority class before the controller changes it. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getpriorityclass |
+| `GetPriorityClass` | `src/platform/windows/process_properties/priority_efficiency.rs` reads the existing priority class before the controller changes it. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getpriorityclass |
 | `SetPriorityClass` | The same adapter applies the controller's effective Process Priority owner, including Idle priority as the priority half of Efficiency Mode, then restores the captured baseline. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setpriorityclass |
 | Scheduling Priorities | Documents process priority classes such as idle and normal. | https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities |
 
@@ -70,11 +71,11 @@ The Process Path picker uses query handles for observed images and [`GetSystemWi
 | API | Used for | Reference |
 | --- | --- | --- |
 | `CreateToolhelp32Snapshot` / `PROCESSENTRY32W` | `src/runtime/observations.rs` keeps raw process rows from `src/foreground/process_list.rs` for the current catalog. Scoped path matching uses executable filenames and prior PIDs to select rows before opening query handles. A full consumer can finish reading the same rows without recapturing the snapshot or repeating earlier metadata attempts. A raw filename or PID only selects a candidate. Exact identity, path, and protection checks use the existing query paths. | [Toolhelp snapshot](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-createtoolhelp32snapshot) / [Process row](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/ns-tlhelp32-processentry32w) |
-| `OpenProcess` | `src/platform/windows/process.rs` maps each typed control operation to its minimal access profile and owns raw acquisition for process-control commands. `src/control/process.rs` then validates PID, creation time, absolute executable path, session policy, process name, critical/protected state, and operation-specific capability on that same retained handle. Other read-only discovery and recovery paths keep their independently justified openers. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocess |
+| `OpenProcess` | `src/platform/windows/process.rs` maps each typed control operation to its minimal access profile and owns raw acquisition for process-control commands. `src/platform/windows/verified_process.rs` then verifies the target for the controller, including PID, creation time, absolute executable path, session policy, process name, critical/protected state, and operation-specific capability on that same retained handle. Other read-only discovery and recovery paths keep their independently justified openers. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocess |
 | `GetProcessTimes` | Captures creation time when the shared process catalog reads a row's metadata using its existing query handle. Adaptive Engine samples candidate CPU counters in `src/foreground/process_list.rs` and requires creation time to match the catalog row's generation. Without an exact-path exclusion, a candidate that still needs its executable path can use the same `PROCESS_QUERY_LIMITED_INFORMATION` handle for both `GetProcessTimes` and `QueryFullProcessImageNameW`. Typed controls revalidate creation time and exact path immediately before mutation. `src/runtime/observations.rs` sums verified foreground descendant CPU counters. When Adaptive Processor Power is the sole consumer, `src/foreground/process_list.rs` supplies an ancestry snapshot using query access only. By Running App checks the captured creation time before accepting a candidate path. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes |
 | `QueryFullProcessImageNameW` | `src/platform/windows/process.rs` shares a checked image-path read across the Process List, Keep Running, Instance Limits, and crash recovery. It starts with 512 UTF-16 units on the stack, grows on `ERROR_INSUFFICIENT_BUFFER` up to 32,768 units including the terminator, and checks the returned count before converting it to a Windows `OsString`. The Process List and Keep Running preserve those code units in paths. Instance Limits rejects invalid Unicode. When `src/runtime/observations.rs` fills a fresh row with its path, the path and creation time share the metadata query handle. Path enrichment for a previously observed row checks its captured generation before accepting the result. By Running App verifies and reads the image even when the catalog contains a path. Rules in one By Running App evaluation share that read. Process mutation paths also revalidate the expected executable path on the same opened handle immediately before the change. Process Guard selects listed executable names across locations. | https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew |
 | `CompareStringOrdinal` | Identifies potential Unicode casing aliases in `src/platform/windows/executable_identity.rs::executable_path_match` using the Windows ordinal case table. CPU Allocation (`src/features/cpu_control/cpu_allocation.rs`), By Running App (`src/features/power_plan_control/by_running_app.rs`), Sleep Prevention (`src/features/watchdog/sleep_prevention.rs`), Resource Thresholds (`src/features/watchdog/resource_thresholds.rs`), and the shared match preview (`src/ui/rule_picker.rs`) use ordinal name matching to select candidates for full executable-path verification. Unicode casing aliases require matching canonical path readbacks before Winderust accepts a path match. | https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-comparestringordinal |
-| `GetExitCodeProcess` | After an identity-query failure, `src/control/process.rs` asks `src/platform/windows/process.rs::exit_confirmed` for positive termination evidence on the same handle. Confirmed exits enter existing restoration cleanup; `STILL_ACTIVE` (including explicit exit code 259) and failed queries preserve the original identity error. Existing query rights suffice; no debug privilege or additional access is requested. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getexitcodeprocess |
+| `GetExitCodeProcess` | After an identity-query failure, `src/platform/windows/verified_process.rs` asks `src/platform/windows/process.rs::exit_confirmed` for positive termination evidence on the same handle. Confirmed exits enter existing restoration cleanup; `STILL_ACTIVE` (including explicit exit code 259) and failed queries preserve the original identity error. Existing query rights suffice; no debug privilege or additional access is requested. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getexitcodeprocess |
 | Process handles and identifiers | Documents that a process ID is valid only until process termination and can be reused, while an open handle continues to identify that process object. Winderust pairs executable-path checks with creation-time checks wherever sampled state crosses into a later mutation. | https://learn.microsoft.com/en-us/windows/win32/procthread/process-handles-and-identifiers |
 | Process Security and Access Rights | Documents the query-only `PROCESS_QUERY_LIMITED_INFORMATION` right and the `PROCESS_SET_INFORMATION` right required by `SetProcessInformation`. | https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights |
 
@@ -142,7 +143,7 @@ selected path retained its baseline. Process Priority readback uses
 
 Winderust writes only fresh image keys or keys whose entire contents match its recorded filters. Each image update uses a registry transaction and committed readback. A conflict leaves that image intact and allows independent updates. Removing the last filter removes the owned image key. Windows resumes its own initial priority selection on the next launch. [Transacted registry creation](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regcreatekeytransactedw) · [Transacted registry deletion](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regdeletekeytransactedw)
 
-Immediate Action uses `src/control/process.rs::open_process_for_property_query` to verify creation time, executable identity and session on a handle opened with `PROCESS_QUERY_LIMITED_INFORMATION`. Priority and Efficiency Mode use the existing priority and power-throttling readers. The affinity reader verifies the supported processor group before displaying its mask. [GetPriorityClass](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getpriorityclass) · [GetProcessAffinityMask](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getprocessaffinitymask)
+Immediate Action starts a fresh read through `src/application/process_list_values.rs::read_current`. For query-only properties, `src/platform/windows/verified_process.rs::open_property_query` verifies creation time, executable identity and session on a handle opened with `PROCESS_QUERY_LIMITED_INFORMATION`. Priority and Efficiency Mode use the existing priority and power-throttling readers. The affinity reader verifies the supported processor group before displaying its mask. [GetPriorityClass](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getpriorityclass) · [GetProcessAffinityMask](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getprocessaffinitymask)
 
 Dynamic Priority Boost, I/O Priority and Memory Priority use the same identified query handle. Thread Priority
 opens query-only thread handles and verifies the owning process. GPU Priority uses the saved guard and the existing
@@ -156,7 +157,7 @@ succeeded with `PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION`. [G
 The [feature modules](features.md#priority-control) own tiering, rules, preservation, suppression, pending GPU
 contexts, status and Action Log attribution. See the
 [controller and adapter pairs](architecture.md#runtime-and-priority-controllers). Each property has one live
-writer. `src/control/process.rs` validates identity and operation-specific rights.
+writer. `src/control/process.rs` requests a fresh identity and access check through `src/platform/windows/verified_process.rs` before a change.
 
 ### Process, thread, and boost controllers
 
@@ -198,9 +199,9 @@ relinquish ownership.
 | Dynamic Priority Boost: `GetProcessPriorityBoost` / `SetProcessPriorityBoost` | Share the exact-process boost state across owners. | [Get](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesspriorityboost) / [Set](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setprocesspriorityboost) |
 | Memory Priority: `GetProcessInformation` / `SetProcessInformation` | Arbitrate simultaneous claims and preserve unknown raw classes. | [Get](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocessinformation) / [Set](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setprocessinformation) |
 | `MEMORY_PRIORITY_INFORMATION` | Raw process memory priority. | https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/ns-processthreadsapi-memory_priority_information |
-| I/O Priority: `NtQueryInformationProcess` / `NtSetInformationProcess` | Keep numeric class 33 in `src/platform/windows/io_priority.rs`. Preserve unknown values. Dedicated rules and manual choices outrank verified Adaptive restraint. | https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntqueryinformationprocess |
+| I/O Priority: `NtQueryInformationProcess` / `NtSetInformationProcess` | `src/platform/windows/process_properties/io_priority.rs` defines class 33 and reads it. `src/platform/windows/io_priority.rs` uses the same constant for writes. Preserve unknown values. Dedicated rules and manual choices outrank verified Adaptive restraint. | https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntqueryinformationprocess |
 | I/O Priority privilege | `src/platform/windows/io_priority.rs::with_privilege_retry` retries a privilege-denied operation once after enabling only SeIncreaseBasePriorityPrivilege on the current primary token; it checks both the API result and ERROR_NOT_ALL_ASSIGNED. Successful setup is cached; failures remain retryable. Live writes and crash replay share this helper; operations Windows permits without the privilege remain allowed. Missing privilege/access errors suppress new application retries, never discard pending restoration. Numeric class 33 and its privilege requirement remain an undocumented NT contract described by phnt. | [AdjustTokenPrivileges](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-adjusttokenprivileges) / [phnt ProcessIoPriority](https://github.com/winsiderss/systeminformer/blob/master/phnt/include/ntpsapi.h) |
-| GPU Priority: `D3DKMTGetProcessSchedulingPriorityClass` / `D3DKMTSetProcessSchedulingPriorityClass` | Only `src/platform/windows/gpu_priority.rs` interprets observed `STATUS_INVALID_PARAMETER` as a temporary context. | [Get](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtgetprocessschedulingpriorityclass) / [Set](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtsetprocessschedulingpriorityclass) |
+| GPU Priority: `D3DKMTGetProcessSchedulingPriorityClass` / `D3DKMTSetProcessSchedulingPriorityClass` | `src/platform/windows/process_properties/gpu_priority.rs` classifies `STATUS_INVALID_PARAMETER` as a temporary context for the getter and the setter in `src/platform/windows/gpu_priority.rs`. | [Get](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtgetprocessschedulingpriorityclass) / [Set](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtsetprocessschedulingpriorityclass) |
 | `D3DKMT_SCHEDULINGPRIORITYCLASS` | GPU scheduling classes. | https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ne-d3dkmthk-_d3dkmt_schedulingpriorityclass |
 
 Compatibility note: Microsoft documents `NtQueryInformationProcess` as an internal interface that can change and
@@ -230,14 +231,14 @@ Limited query access failed in local Windows testing. If the stronger access is 
 is unusable, the controller switches to the shared inventory for the rest of the pass.
 
 Larger updates, manual actions and grouped readbacks use
-`src/platform/windows/thread_priority.rs::thread_inventory` to capture a complete PID-indexed map once.
+`src/platform/windows/process_properties/thread_priority.rs::thread_inventory` to capture a complete PID-indexed map once.
 Both discovery paths keep the ordinary process and thread access checks. The adapter opens and validates each
 selected thread and queries its live relative priority. Snapshot priorities never drive a write or restoration.
 
 `src/platform/windows/process_snapshot.rs` calls
 [NtQuerySystemInformation](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation#systemprocessinformation)
 with `SystemProcessInformation`. The query reuses an aligned buffer on the calling thread,
-with at most three attempts and a 16 MiB limit. `src/platform/windows/thread_priority/inventory.rs`
+with at most three attempts and a 16 MiB limit. `src/platform/windows/process_properties/thread_priority/inventory.rs`
 reads the [process and thread records](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation#system_process_information)
 using the Windows binding offsets. It bounds the thread array by the process record,
 checks that each thread names its owner and verifies that the calling thread is present.
@@ -250,7 +251,7 @@ inventory. Denied-handle ownership checks and CPU Limiter retain their independe
 
 ### Thread operation errors and liveness
 
-`src/platform/windows/thread_priority.rs::denied_thread_is_stale` serves only
+`src/platform/windows/process_properties/thread_priority.rs::denied_thread_is_stale` serves only
 managed Thread Priority restoration in `src/control/thread_priority.rs` and
 `src/backend/crash_recovery.rs`. After a denied reopen, a separate
 [`OpenThread`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openthread)
@@ -265,7 +266,7 @@ An absent row, failed snapshot or matching owner without generation evidence
 cannot clear a denial. No probe handle is used to modify a thread.
 
 
-`src/platform/windows/thread_priority.rs` captures the original native error before checking a retained handle with
+`src/platform/windows/process_properties/thread_priority.rs` captures the original native error before checking a retained handle with
 a zero-timeout wait. Only WAIT_OBJECT_0 establishes termination; timeout or failed liveness checks preserve the
 original operation failure. Error 87 from timing, owner, priority, set or wait operations is not classified as
 exit. The existing OpenThread-only interpretation of error 87 for a vanished TID with the fixed valid access mask

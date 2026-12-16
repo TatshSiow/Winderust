@@ -40,7 +40,7 @@ in `src/control/thread_priority.rs` can request
 [thread-only process snapshots](https://learn.microsoft.com/en-us/windows/win32/api/processsnapshot/ne-processsnapshot-pss_capture_flags)
 through `src/platform/windows/thread_suspension.rs`. The shared inventory uses
 [SystemProcessInformation](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation#system_process_information)
-in `src/platform/windows/thread_priority/inventory.rs`. The bounded query buffer
+in `src/platform/windows/process_properties/thread_priority/inventory.rs`. The bounded query buffer
 in `src/platform/windows/process_snapshot.rs` is shared code. Each information
 class has independent storage and availability.
 
@@ -57,8 +57,9 @@ class has independent storage and availability.
 The [feature map](features.md) links each page to its implementation and API evidence. The
 [source map](architecture.md#source-map) identifies shared controllers. Additional boundaries include
 
-- [Process acquisition](windows-priority.md#process-access-apis) through `src/control/process.rs` and
-  `src/platform/windows/process.rs`.
+- [Process acquisition](windows-priority.md#process-access-apis) through `src/platform/windows/process.rs`.
+  `src/platform/windows/verified_process.rs` checks identity and access for both the
+  [property readers](../src/platform/windows/process_properties.rs) and `src/control/process.rs`.
 - [Stop Process and Stop Process Tree](runtime-contracts.md#cross-session-access-and-process-commands) through
   `src/foreground/process_list.rs`, `src/control/process_termination.rs` and
   `src/platform/windows/process_termination.rs`.
