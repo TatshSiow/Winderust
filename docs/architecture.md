@@ -372,8 +372,26 @@ and limits of source analysis.
 
 ### Observations and Windows integration
 
-- `src/foreground/`: foreground tracking and read-only process enumeration.
-- `src/activity/`: idle detection and input hooks.
+- [Process values](../src/process_values.rs) hold a catalog row, foreground identity and timed
+  resource samples. These are shared Model values. Existing imports from `foreground` and `cpu`
+  refer to the same definitions. A PID or a sampled capability never grants permission to act.
+- [Windows read providers](../src/platform/windows/observation_sources.rs) bind the functions for
+  each new pass. Construction takes no sample. `src/foreground/process_list.rs` owns catalog,
+  ancestry and verified path reads. `src/foreground/active_window.rs` inspects windows.
+  `src/cpu.rs` reads system counters and processor counts.
+- [CycleObservations](../src/runtime/observations.rs) caches requested facts and failures for
+  one pass. [Catalog facts](../src/runtime/observations/catalog_facts.rs) cache built-in names
+  and interactive status only for exact, enriched rows. Policy decides what those facts permit.
+- [Window ownership](../src/runtime/observations/window_owners.rs) protects owner PIDs and
+  verified sibling paths. [Priority visibility](../src/runtime/observations/priority_windows.rs)
+  carries only complete history into a focus change. App Suspension and Adaptive Engine can
+  take separate snapshots without reading or replacing that history.
+- [CPU history](../src/runtime/observations/cpu_history.rs) requires consecutive observations
+  of the same process generations. Missing samples clear continuity. Each consumer keeps its
+  own history. Normalization requests the processor count only for a matching pair.
+- [Input tracking](../src/activity/input_tracker.rs) owns the event values and timestamps.
+  Runtime owns [hook lifetime](../src/activity/input_hook.rs). [Runtime tests](../src/runtime/observation_tests.rs)
+  exercise managers, native reads and the live profiler without importing them into Observe.
 - `src/backend/tray.rs`: native tray behavior.
 - `src/ui/advanced_controls.rs` and `src/backend/win_registry.rs`: priority-separation page/value helpers and
   registry access, coordinated by the typed application service.

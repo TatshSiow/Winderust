@@ -32,8 +32,12 @@ For [Process List display, foreground ancestry and the automation catalog](windo
 and [Instance Limits counts](windows-watchdog.md#instance-limits),
 `src/platform/windows/basic_snapshot.rs` uses
 [SystemBasicProcessInformation](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation#systembasicprocessinformation).
-The automation worker in `src/runtime/observations.rs` shares the catalog from
-`src/foreground/process_list.rs`. Keep the Toolhelp fallback for unavailable or unusable snapshots.
+The automation worker creates a [fresh observation pass](../src/runtime/observations.rs).
+Its [Windows providers](../src/platform/windows/observation_sources.rs) bind catalog and verified
+identity reads from `src/foreground/process_list.rs`, window inspection from `src/foreground/active_window.rs`
+and processor counts from `src/cpu.rs`. Keep the Toolhelp fallback for unusable snapshots.
+[Window ownership](../src/runtime/observations/window_owners.rs) and [CPU history](../src/runtime/observations/cpu_history.rs)
+consume those readings without issuing commands.
 
 [Thread Priority discovery](windows-priority.md#shared-thread-priority-inventory)
 in `src/control/thread_priority.rs` can request

@@ -99,10 +99,30 @@ required widening five Model items, two guard helpers for tests and eleven obser
 Three D1/D2 tests passed in both layouts. Both libraries rejected Control imports and the Windows
 setter. The extra API buys little for one consumer while Model is still embedded.
 
-Keep the plan independently testable. The whole Observe component still has 103 distinct violations
-to Winread, 28 to Policy, 13 to Runtime, three to Control and three native uses. Resolve those paths
-before considering a wider split. Preserve separate Dashboard, automation pass, preview and
-confirmation lifetimes.
+At the Milestone 4 checkpoint the inventory assigned Observe 103 violations to Winread, 28 to
+Policy, 13 to Runtime, three to Control and three apparent native uses. The last three came from
+local variables named `windows`. Milestone 5 retires these entries. See the [current read boundaries](architecture.md#observations-and-windows-integration).
+Dashboard, automation, preview and confirmation retain independent lifetimes.
+
+A zero count alone does not make Observe independently buildable. The Windows module still
+implements `Default` for the pass and provider table in this product crate. Before splitting,
+replace that convenience with explicit provider construction at the composition sites. Check
+trait ownership for executable comparisons and measure the cost of exposing the read contracts.
+
+## Next Desktop checkpoint
+
+Process List presentation remains the first extraction candidate. A disposable view using the
+existing menu choices and both locale files matched 1,676 priority rows and 24 Efficiency Mode
+rows. The view accepted labels and typed selection state and returned apply or restore requests
+without callbacks. Seven forbidden imports failed in each of the standalone and workspace builds.
+Only the fixture used a separate package.
+
+Repeat with the real rendered menu when App can supply frame-scoped choices and accept typed
+requests. Validate a choice against that exact frame, refresh selection and permissions and
+confirm the target independently. Reject stale replies. Verify both languages, keyboard and
+pointer input, accessibility, layout, timing, and dependency restrictions in both build scopes.
+Keep raw window handles and CPUI shell integration outside the isolated view. The current
+trial covers the menu data and interactions expressed as values. Rendering remains open.
 
 ## Placement and enforcement
 
