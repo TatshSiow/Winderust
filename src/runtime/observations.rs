@@ -79,6 +79,24 @@ impl<T> Observation<T> {
     }
 }
 
+/// Copy only these read functions before the classifier borrows the pass.
+#[derive(Clone, Copy)]
+pub(crate) struct PriorityTargetReads {
+    pub(crate) session: fn(u32) -> Option<u32>,
+    pub(crate) helper: fn(u32) -> bool,
+    pub(crate) path: fn(&ProcessInfo) -> Option<Cow<'_, Path>>,
+}
+
+impl ObservationSources {
+    pub(crate) fn priority_target_reads(&self) -> PriorityTargetReads {
+        PriorityTargetReads {
+            session: self.process_session_id,
+            helper: self.is_helper_process,
+            path: self.verified_path,
+        }
+    }
+}
+
 /// The pass requests only the facts its consumers need. Providers own OS access.
 #[derive(Clone, Copy)]
 pub(crate) struct ObservationSources {
@@ -100,6 +118,7 @@ pub(crate) struct ObservationSources {
     pub(crate) active_audio_process_ids: fn() -> Result<BTreeSet<u32>, String>,
     pub(crate) current_process_id: fn() -> u32,
     pub(crate) process_session_id: fn(u32) -> Option<u32>,
+    pub(crate) is_helper_process: fn(u32) -> bool,
     pub(crate) current_session_id: fn() -> Option<u32>,
 }
 
@@ -179,6 +198,10 @@ impl CycleObservations {
         self.active_audio_process_ids
             .get_or_init(|| (self.sources.active_audio_process_ids)().ok())
             .as_ref()
+    }
+
+    pub(crate) fn priority_target_reads(&self) -> PriorityTargetReads {
+        self.sources.priority_target_reads()
     }
 
     pub(crate) fn current_process_id(&self) -> u32 {

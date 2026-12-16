@@ -239,8 +239,11 @@ and limits of source analysis.
   inputs, calls the decision engine once and reconciles the result through the
   shared controller. It confirms By CPU Load holds on unchanged plans and
   prepares Action Log details only for switches and failures.
-  `runner/priority_control.rs` groups the
-  seven automatic Priority Control managers and their update entry points.
+  `runner/priority_control.rs` groups the seven automatic Priority Control
+  managers. `priority_compound/` coordinates Process Priority and Efficiency
+  Mode. It turns selections into claims, passes completed handoffs to Process
+  Priority once and records outcomes. The controller owns both properties,
+  their baselines and recovery. At launch settings stay outside these claims.
   `runner/priority_control/release.rs` coordinates pending releases and reports
   their results. Controllers stay on `RuntimeCore` so automatic updates,
   manual actions, Adaptive Engine, and shutdown share the same owners.
@@ -285,6 +288,13 @@ and limits of source analysis.
   seven Priority Control features. Thread Priority uses the observed session and
   checks access per thread. Process Priority keeps its guarded path check.
   Each controller revalidates identity and permissions before making changes.
+  The Process Priority and Efficiency Mode selectors return disabled, paused
+  or ready with targets. Their observation pass supplies helper, session and
+  verified path reads on demand. Policy selects eligible targets, preservation,
+  handoff candidates and the scope of access denials. Audio evidence is only
+  requested after suppression checks. Compare both policies and the shared
+  controller against the pre-migration build with
+  [the paired replay](../scripts/architecture/compare_priority_efficiency.ps1).
   `src/features/priority_control/classification.rs` assigns foreground, visible
   window, and background tiers and applies child protection. An unavailable
   service list blocks defaults while leaving explicit path rules available.
