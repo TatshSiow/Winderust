@@ -6,12 +6,14 @@ use super::{
         adaptive_enablement_varies_by_source, adaptive_engine_process_required,
         adaptive_engine_process_waits_for_source, cpu_allocation_source_difference,
         cpu_limiter_policy_varies_by_source, cpu_limiter_required, cpu_sets_soft_required,
-        feature_refresh_required, ordinary_power_plan_policy_varies_by_source,
-        ordinary_power_plan_waits_for_source, processor_affinity_hard_required,
+        feature_refresh_required, processor_affinity_hard_required,
         timer_resolution_enablement_varies_by_source, timer_resolution_policy_varies_by_source,
         CpuAllocationSourceDifference,
     },
     Settings,
+};
+use crate::rules::power_plan_inputs::{
+    ordinary_power_plan_policy_varies_by_source, ordinary_power_plan_waits_for_source,
 };
 
 pub(super) struct SourcePolicy {

@@ -14,6 +14,7 @@ pub(super) mod idle_profile;
 mod instance_limits_native;
 mod keep_running_native;
 mod memory_trim_native;
+mod power_plan;
 mod priority_control_native;
 mod visibility_baseline;
 
@@ -575,9 +576,9 @@ fn power_plan_status_is_published_as_an_independent_runtime_segment() {
         owner: Some(crate::control::power_plan::PowerPlanOwner::OrdinaryAutomation),
         current_guid: Some("current".to_owned()),
         target_guid: Some("target".to_owned()),
-        decision_state: Some(crate::rules::DecisionState::ByCpuLoad),
+        decision_state: Some(crate::power::decision::DecisionState::ByCpuLoad),
         reason: Some("test".to_owned()),
-        cpu_load_match: Some(crate::features::power_plan_control::ByCpuLoadMatch::Condition),
+        cpu_load_match: Some(crate::power::decision::ByCpuLoadMatch::Condition),
         competing_modes: Vec::new(),
     };
 
@@ -626,7 +627,7 @@ fn power_plan_status_is_published_as_an_independent_runtime_segment() {
 
 #[test]
 fn power_plan_action_logs_are_attributed_to_the_winning_rule_family() {
-    use crate::rules::DecisionState;
+    use crate::power::decision::DecisionState;
     assert_eq!(
         power_plan_action_log_feature(DecisionState::ByFocus),
         Some(ActionLogFeature::ByFocus)
@@ -1452,10 +1453,10 @@ fn process_appearance_scan_sleeps_when_process_features_are_off() {
 fn foreground_lookup_runs_only_for_configured_by_focus() {
     let mut settings = Settings::default();
 
-    assert!(!foreground_lookup_required(&settings));
+    assert!(!by_focus_required(&settings));
 
     settings.by_focus.enabled = true;
-    assert!(!foreground_lookup_required(&settings));
+    assert!(!by_focus_required(&settings));
 
     settings.by_focus.rules.push(ByFocusRule {
         enabled: true,
@@ -1465,28 +1466,28 @@ fn foreground_lookup_runs_only_for_configured_by_focus() {
         },
         power_plan_guid: None,
     });
-    assert!(!foreground_lookup_required(&settings));
+    assert!(!by_focus_required(&settings));
 
     settings.by_focus.rules[0].power_plan_guid = Some("active-guid".to_owned());
-    assert!(!foreground_lookup_required(&settings));
+    assert!(!by_focus_required(&settings));
 
     settings.by_focus.rules[0].selector = ExecutableSelector::ExactPath {
         executable_path: "editor.exe".to_owned(),
     };
-    assert!(!foreground_lookup_required(&settings));
+    assert!(!by_focus_required(&settings));
 
     settings.by_focus.rules[0].selector = ExecutableSelector::ExactPath {
         executable_path: r"C:\Apps\editor.exe".to_owned(),
     };
-    assert!(foreground_lookup_required(&settings));
+    assert!(by_focus_required(&settings));
 
     settings.by_focus.rules[0].selector = ExecutableSelector::ExactName {
         executable_name: "editor.exe".to_owned(),
     };
-    assert!(foreground_lookup_required(&settings));
+    assert!(by_focus_required(&settings));
 
     settings.by_focus.rules[0].enabled = false;
-    assert!(!foreground_lookup_required(&settings));
+    assert!(!by_focus_required(&settings));
 }
 
 #[test]
@@ -1550,7 +1551,7 @@ fn enabled_empty_rule_features_do_not_poll() {
     assert!(!cpu_limiter_required(&settings));
     assert!(!by_running_app_required(&settings));
     assert!(!timer_resolution_required(&settings));
-    assert!(!foreground_lookup_required(&settings));
+    assert!(!by_focus_required(&settings));
     assert!(!process_appearance_scan_required(&settings));
     assert!(!event_driven_process_work_required(&settings));
     assert!(!automation_worker_required(&settings));
@@ -1614,7 +1615,7 @@ fn enabled_nonempty_rule_features_require_runtime_work() {
     assert!(cpu_limiter_required(&settings));
     assert!(by_running_app_required(&settings));
     assert!(timer_resolution_required(&settings));
-    assert!(foreground_lookup_required(&settings));
+    assert!(by_focus_required(&settings));
     assert!(process_appearance_scan_required(&settings));
     assert!(event_driven_process_work_required(&settings));
     assert!(automation_worker_required(&settings));
@@ -3775,7 +3776,7 @@ fn shared_control_inputs_are_characterized() {
 #[ignore = "requires the Windows active-plan reader"]
 fn native_ordinary_power_plan_checks_run_with_or_without_tray_visibility() -> Result<(), String> {
     use crate::config::InputDetectionSettings;
-    use crate::rules::DecisionState;
+    use crate::power::decision::DecisionState;
 
     const ISOLATED: &str = "WINDERUST_TEST_ISOLATED_POWER_PLAN_VISIBILITY";
     const VERIFIED: &str = "Verified power plan checks in both tray visibility states.";

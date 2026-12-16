@@ -18,8 +18,9 @@ use crate::{
     features::power_plan_control::by_running_app::{
         preview_matches, rule_name, ByRunningAppPreview, ByRunningAppPreviewMatch,
     },
+    power::decision::DecisionState,
     power::PowerPlan,
-    rules::{decision_engine::matching_by_focus_rules, DecisionState},
+    rules::decision_engine::matching_by_focus_rules,
     runtime::automation::RuntimeStatusSnapshot,
     ui::{
         job::{refresh_due, Job},

@@ -11,6 +11,7 @@ use crate::{
     process_values::{ForegroundProcess, ProcessCpuSample, ProcessInfo},
 };
 
+pub(crate) mod activity;
 mod catalog_facts;
 mod cpu_history;
 pub(crate) mod cpu_samples;

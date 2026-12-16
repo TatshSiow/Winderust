@@ -1,24 +1,16 @@
-use crate::runtime::observations::ExecutableObservations;
 use crate::{
-    activity::ActivityState,
     config::{ByFocusRule, ByFocusSettings, ProcessGuardSettings, Settings},
-    features::power_plan_control::{ByCpuLoadDecision, ByCpuLoadMatch, ByTimeDecision},
+    features::power_plan_control::{ByCpuLoadDecision, ByTimeDecision},
+    power::decision::{
+        ByCpuLoadMatch, DecisionOutcome, DecisionState, ObservationHold, QualifiedPowerPlan,
+    },
+    rules::power_plan_inputs::{
+        activity_power_plan_required, by_cpu_load_rules_required, by_focus_required,
+        by_time_rules_required, ordinary_power_plan_stop,
+    },
+    runtime::observations::{activity::ActivityState, ExecutableObservations},
 };
 use std::path::{Path, PathBuf};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DecisionState {
-    Disabled,
-    PausedWhilePluggedIn,
-    WaitingForObservation,
-    ByFocus,
-    ByRunningApp,
-    ByTime,
-    ByCpuLoad,
-    ByActivityIdle,
-    ByActivityActive,
-    NoPowerPlanSelected,
-}
 
 #[derive(Debug, Clone)]
 pub struct DecisionInput {
@@ -41,74 +33,47 @@ pub struct ByRunningAppDecision {
     pub power_plan_guid: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct DecisionOutcome {
-    pub rule_index: Option<usize>,
-    pub power_plan_guid: Option<String>,
-    pub state: DecisionState,
-    pub reason: String,
-    pub focus: FocusDecision,
-    pub restore_previous_plan: bool,
-    pub running_app_known: bool,
-    pub cpu_load_known: bool,
-    pub activity_known: bool,
-    pub cpu_load_match: Option<ByCpuLoadMatch>,
-    pub competing_modes: Vec<QualifiedPowerPlan>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QualifiedPowerPlan {
-    pub state: DecisionState,
-    pub rule_index: Option<usize>,
-    pub target_guid: String,
-    pub cpu_load_match: Option<ByCpuLoadMatch>,
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct FocusDecision {
-    pub enabled: bool,
-    pub known: bool,
-    pub process_id: Option<u32>,
-}
-
 pub fn decide(settings: &Settings, input: DecisionInput) -> DecisionOutcome {
-    let focus = FocusDecision {
-        enabled: settings.by_focus.enabled
-            && settings
-                .by_focus
-                .rules
-                .iter()
-                .any(|rule| rule.configured_plan().is_some()),
-        known: input.foreground_executable_path.is_some(),
-        process_id: input.foreground_process_id,
-    };
-    let running_app_known = input.by_running_app_known
-        || !settings.by_running_app.enabled
-        || !settings
-            .by_running_app
-            .rules
-            .iter()
-            .any(|rule| rule.configured_plan().is_some());
-    let cpu_load_known = input.cpu_load_known
-        || !settings.by_cpu_load.enabled
-        || !settings.by_cpu_load.rules.iter().any(|rule| {
-            rule.enabled
-                && (rule.power_plan_guid.is_some()
-                    || (rule.else_enabled && rule.else_power_plan_guid.is_some()))
+    // Resolve the first eligible path once, using the same identity checks as preview.
+    // The ordering and hold logic below only needs the qualified result.
+    let stop = ordinary_power_plan_stop(settings, input.plugged_in);
+    let focus = input
+        .foreground_executable_path
+        .as_deref()
+        .filter(|_| stop.is_none() && settings.by_focus.enabled)
+        .and_then(|path| {
+            let (index, rule, plan) =
+                matching_by_focus_rules(&settings.by_focus, &settings.advanced.process_guard, path)
+                    .next()?;
+            Some(DecisionOutcome {
+                rule_index: Some(index),
+                power_plan_guid: Some(plan.to_owned()),
+                ..DecisionOutcome::without_power_plan(
+                    DecisionState::ByFocus,
+                    format!("{} matched By Focus rule '{}'.", path.display(), rule.name),
+                )
+            })
         });
-    let activity_known = input.activity_state != ActivityState::Unknown
-        || !settings.by_activity.enabled
-        || (settings.by_activity.power_plans.power_save_guid.is_none()
-            && (!settings.by_activity.switch_to_performance_on_resume
-                || !settings.by_activity.input_detection.any_enabled()
-                || settings.by_activity.power_plans.performance_guid.is_none()));
-    let mut outcome = decide_plan(settings, input);
-    outcome.focus = focus;
-    outcome.running_app_known = running_app_known;
-    outcome.cpu_load_known = cpu_load_known;
-    outcome.activity_known = activity_known;
+    let focus_process_id = input.foreground_process_id;
+    let mut outcome = decide_plan(settings, input, stop, focus);
+    outcome.focus_process_id = focus_process_id;
     outcome.restore_previous_plan = settings.general.restore_previous_power_plan;
     outcome
+}
+
+/// A missing clock only blocks fallthrough. Higher sources and explicit stops still take effect.
+pub(crate) fn waits_for_by_time(
+    settings: &Settings,
+    clock_available: bool,
+    decision: &DecisionOutcome,
+) -> bool {
+    !clock_available
+        && by_time_rules_required(settings)
+        && decision.power_plan_guid.is_none()
+        && !matches!(
+            decision.state,
+            DecisionState::Disabled | DecisionState::PausedWhilePluggedIn
+        )
 }
 
 pub(crate) fn matching_by_focus_rules<'a>(
@@ -134,50 +99,44 @@ pub(crate) fn matching_by_focus_rules<'a>(
         })
 }
 
-pub(crate) fn ordinary_power_plan_stop(
+fn decide_plan(
     settings: &Settings,
-    plugged_in: Option<bool>,
-) -> Option<(DecisionState, &'static str)> {
-    if !settings.general.enabled {
-        Some((DecisionState::Disabled, "Automation is disabled."))
-    } else if settings.general.pause_power_plan_switching_while_plugged_in
-        && plugged_in == Some(true)
-    {
-        Some((
-            DecisionState::PausedWhilePluggedIn,
-            "Power-plan switching is paused while plugged in.",
-        ))
+    input: DecisionInput,
+    stop: Option<(DecisionState, &'static str)>,
+    mut winner: Option<DecisionOutcome>,
+) -> DecisionOutcome {
+    let mut hold = if input.foreground_executable_path.is_none() && by_focus_required(settings) {
+        ObservationHold::FocusUnlessChanged
     } else {
-        None
-    }
-}
-
-fn decide_plan(settings: &Settings, input: DecisionInput) -> DecisionOutcome {
-    if let Some((state, reason)) = ordinary_power_plan_stop(settings, input.plugged_in) {
-        return DecisionOutcome::without_power_plan(state, reason);
-    }
-
-    let mut winner = None;
-    let focus_match = input
-        .foreground_executable_path
-        .as_deref()
-        .filter(|_| settings.by_focus.enabled)
-        .and_then(|path| {
-            matching_by_focus_rules(&settings.by_focus, &settings.advanced.process_guard, path)
-                .next()
-                .map(|rule| (path, rule))
-        });
-    if let Some((path, (rule_index, rule, power_plan_guid))) = focus_match {
-        consider_plan(
-            &mut winner,
-            DecisionState::ByFocus,
-            Some(rule_index),
-            power_plan_guid.to_owned(),
-            None,
-            || format!("{} matched By Focus rule '{}'.", path.display(), rule.name),
-        );
+        ObservationHold::None
+    };
+    // Hold for a configured By Running App rule even if its selector cannot be sampled.
+    let missing_app = !input.by_running_app_known
+        && settings.by_running_app.enabled
+        && settings
+            .by_running_app
+            .rules
+            .iter()
+            .any(|rule| rule.configured_plan().is_some());
+    let missing_cpu = !input.cpu_load_known && by_cpu_load_rules_required(settings);
+    let missing_activity =
+        input.activity_state == ActivityState::Unknown && activity_power_plan_required(settings);
+    if let Some((state, reason)) = stop {
+        // A stop bypasses the hold during release. Pending retries still need the evidence.
+        let mut stopped = DecisionOutcome::without_power_plan(state, reason);
+        stopped.observation_hold = if missing_app || missing_cpu || missing_activity {
+            ObservationHold::AnyOwner
+        } else {
+            hold
+        };
+        return stopped;
     }
 
+    // A missing input can block an existing owner only up to and including the winner.
+    // Continue collecting qualified alternatives without changing its hold.
+    if winner.is_none() && missing_app {
+        hold = ObservationHold::AnyOwner;
+    }
     if let Some(by_running_app) = input.by_running_app {
         consider_plan(
             &mut winner,
@@ -194,6 +153,9 @@ fn decide_plan(settings: &Settings, input: DecisionInput) -> DecisionOutcome {
         );
     }
 
+    if winner.is_none() && missing_cpu {
+        hold = ObservationHold::AnyOwner;
+    }
     if let Some(by_cpu_load_decision) = input.by_cpu_load {
         consider_plan(
             &mut winner,
@@ -210,9 +172,12 @@ fn decide_plan(settings: &Settings, input: DecisionInput) -> DecisionOutcome {
         );
     }
 
+    if winner.is_none() && missing_activity {
+        hold = ObservationHold::AnyOwner;
+    }
     let deferred_activity_outcome = if settings.by_activity.enabled {
         let outcome = match input.activity_state {
-            ActivityState::Idle => DecisionOutcome::with_power_plan(
+            ActivityState::Idle => with_power_plan(
                 settings.by_activity.power_plans.power_save_guid.clone(),
                 DecisionState::ByActivityIdle,
                 "User input has been idle past the configured timeout.",
@@ -221,7 +186,7 @@ fn decide_plan(settings: &Settings, input: DecisionInput) -> DecisionOutcome {
                 if settings.by_activity.switch_to_performance_on_resume
                     && settings.by_activity.input_detection.any_enabled() =>
             {
-                DecisionOutcome::with_power_plan(
+                with_power_plan(
                     settings.by_activity.power_plans.performance_guid.clone(),
                     DecisionState::ByActivityActive,
                     "Recent user input detected; using the Active plan.",
@@ -265,12 +230,14 @@ fn decide_plan(settings: &Settings, input: DecisionInput) -> DecisionOutcome {
         );
     }
 
-    winner.or(deferred_activity_outcome).unwrap_or_else(|| {
+    let mut outcome = winner.or(deferred_activity_outcome).unwrap_or_else(|| {
         DecisionOutcome::without_power_plan(
             DecisionState::NoPowerPlanSelected,
             "No enabled power-plan rule currently applies.",
         )
-    })
+    });
+    outcome.observation_hold = hold;
+    outcome
 }
 
 fn consider_plan(
@@ -289,53 +256,26 @@ fn consider_plan(
             cpu_load_match,
         });
     } else {
-        let mut outcome = DecisionOutcome::with_power_plan(Some(target_guid), state, reason());
+        let mut outcome = with_power_plan(Some(target_guid), state, reason());
         outcome.rule_index = rule_index;
         outcome.cpu_load_match = cpu_load_match;
         *winner = Some(outcome);
     }
 }
 
-impl DecisionOutcome {
-    fn with_power_plan(
-        power_plan_guid: Option<String>,
-        mut state: DecisionState,
-        reason: impl Into<String>,
-    ) -> Self {
-        let mut reason = reason.into();
-        if power_plan_guid.is_none() {
-            state = DecisionState::NoPowerPlanSelected;
-            reason.push_str(" Select the required power plan first.");
-        }
-        Self {
-            rule_index: None,
-            power_plan_guid,
-            state,
-            reason,
-            focus: FocusDecision::default(),
-            restore_previous_plan: false,
-            running_app_known: true,
-            cpu_load_known: true,
-            activity_known: true,
-            cpu_load_match: None,
-            competing_modes: Vec::new(),
-        }
+fn with_power_plan(
+    power_plan_guid: Option<String>,
+    mut state: DecisionState,
+    reason: impl Into<String>,
+) -> DecisionOutcome {
+    let mut reason = reason.into();
+    if power_plan_guid.is_none() {
+        state = DecisionState::NoPowerPlanSelected;
+        reason.push_str(" Select the required power plan first.");
     }
-
-    pub(crate) fn without_power_plan(state: DecisionState, reason: impl Into<String>) -> Self {
-        Self {
-            rule_index: None,
-            power_plan_guid: None,
-            state,
-            reason: reason.into(),
-            focus: FocusDecision::default(),
-            restore_previous_plan: false,
-            running_app_known: true,
-            cpu_load_known: true,
-            activity_known: true,
-            cpu_load_match: None,
-            competing_modes: Vec::new(),
-        }
+    DecisionOutcome {
+        power_plan_guid,
+        ..DecisionOutcome::without_power_plan(state, reason)
     }
 }
 
@@ -485,15 +425,15 @@ mod tests {
         let mut input = inactive_input();
         input.activity_state = ActivityState::Unknown;
         input.cpu_load_known = false;
-        let outcome = decide(&settings, input.clone());
-        assert!(!outcome.activity_known);
-        assert!(!outcome.cpu_load_known);
-
-        settings.by_activity.switch_to_performance_on_resume = false;
-        settings.by_cpu_load.rules[0].else_enabled = false;
-        let outcome = decide(&settings, input);
-        assert!(outcome.activity_known);
-        assert!(outcome.cpu_load_known);
+        for (active, otherwise, expected) in [
+            (true, false, ObservationHold::AnyOwner),
+            (false, true, ObservationHold::AnyOwner),
+            (false, false, ObservationHold::None),
+        ] {
+            settings.by_activity.switch_to_performance_on_resume = active;
+            settings.by_cpu_load.rules[0].else_enabled = otherwise;
+            assert_eq!(decide(&settings, input.clone()).observation_hold, expected);
+        }
     }
 
     #[test]
@@ -527,39 +467,27 @@ mod tests {
             let outcome = decide(
                 &settings,
                 DecisionInput {
-                    activity_state: ActivityState::Active,
                     foreground_executable_path: path.map(PathBuf::from),
                     foreground_process_id: Some(10),
-                    by_running_app_known: true,
-                    cpu_load_known: true,
-                    plugged_in: None,
-                    by_running_app: None,
-                    by_time: None,
-                    by_cpu_load: None,
+                    ..inactive_input()
                 },
             );
             assert_eq!(outcome.state, expected_state);
-            assert!(outcome.focus.enabled);
-            assert_eq!(outcome.focus.known, known);
-            assert_eq!(outcome.focus.process_id, Some(10));
+            let expected = if known {
+                ObservationHold::None
+            } else {
+                ObservationHold::FocusUnlessChanged
+            };
+            assert_eq!(outcome.observation_hold, expected);
+            assert_eq!(outcome.focus_process_id, Some(10));
             assert!(outcome.restore_previous_plan);
         }
-        settings.by_focus.rules[0].power_plan_guid = None;
-        let outcome = decide(
-            &settings,
-            DecisionInput {
-                activity_state: ActivityState::Active,
-                foreground_executable_path: None,
-                foreground_process_id: Some(10),
-                by_running_app_known: true,
-                cpu_load_known: true,
-                plugged_in: None,
-                by_running_app: None,
-                by_time: None,
-                by_cpu_load: None,
-            },
-        );
-        assert!(!outcome.focus.enabled);
+        for (enabled, plan) in [(false, Some("focused-plan".into())), (true, None)] {
+            settings.by_focus.enabled = enabled;
+            settings.by_focus.rules[0].power_plan_guid = plan;
+            let outcome = decide(&settings, inactive_input());
+            assert_eq!(outcome.observation_hold, ObservationHold::None);
+        }
     }
 
     #[test]
@@ -1106,8 +1034,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn qualified_lower_priority_modes_follow_winner_order() {
+    fn all_sources() -> (Settings, DecisionInput) {
+        use crate::config::{ByCpuLoadRule, ByRunningAppRule, ByTimeRule, WeekdaySetting};
+
         let mut settings = test_settings();
         settings.by_focus.rules = vec![ByFocusRule {
             enabled: true,
@@ -1116,6 +1045,29 @@ mod tests {
                 executable_path: r"C:\Apps\game.exe".to_owned(),
             },
             power_plan_guid: Some("foreground-guid".to_owned()),
+        }];
+
+        settings.by_running_app.enabled = true;
+        settings.by_running_app.rules = vec![ByRunningAppRule {
+            enabled: true,
+            name: "Game running".into(),
+            selector: ExecutableSelector::ExactName {
+                executable_name: "game.exe".into(),
+            },
+            power_plan_guid: Some("running-guid".into()),
+        }];
+        settings.by_cpu_load.enabled = true;
+        settings.by_cpu_load.rules = vec![ByCpuLoadRule {
+            else_enabled: true,
+            else_power_plan_guid: Some("cpu-else-guid".into()),
+            ..Default::default()
+        }];
+        settings.by_time.enabled = true;
+        settings.by_time.rules = vec![ByTimeRule {
+            enabled: true,
+            days: vec![WeekdaySetting::Mon],
+            power_plan_guid: Some("schedule-guid".into()),
+            ..Default::default()
         }];
 
         let input = DecisionInput {
@@ -1143,6 +1095,118 @@ mod tests {
             ..inactive_input()
         };
 
+        (settings, input)
+    }
+
+    #[test]
+    fn missing_inputs_hold_only_through_the_selected_source() {
+        use DecisionState::{
+            ByActivityIdle, ByCpuLoad, ByFocus, ByRunningApp, ByTime, NoPowerPlanSelected,
+        };
+        let (mut settings, qualified) = all_sources();
+        // Active is an observed non-match. Unknown activity still matters for Idle.
+        settings.by_activity.power_plans.performance_guid = None;
+        let order = [
+            ByFocus,
+            ByRunningApp,
+            ByCpuLoad,
+            ByActivityIdle,
+            ByTime,
+            NoPowerPlanSelected,
+        ];
+        for (rank, selected) in order.iter().copied().enumerate() {
+            for (missing_rank, missing) in order.iter().copied().enumerate() {
+                if selected == missing
+                    && !matches!(selected, ByRunningApp | ByCpuLoad | NoPowerPlanSelected)
+                {
+                    continue;
+                }
+                let mut input = qualified.clone();
+                if selected != ByFocus {
+                    input.foreground_executable_path =
+                        (missing != ByFocus).then(|| PathBuf::from("unmatched.exe"));
+                }
+                input.by_running_app_known = missing != ByRunningApp;
+                input.cpu_load_known = missing != ByCpuLoad;
+                if selected != ByRunningApp {
+                    input.by_running_app = None;
+                }
+                if selected != ByCpuLoad {
+                    input.by_cpu_load = None;
+                }
+                if selected != ByTime {
+                    input.by_time = None;
+                }
+                if selected != ByActivityIdle {
+                    input.activity_state = if missing == ByActivityIdle {
+                        ActivityState::Unknown
+                    } else {
+                        ActivityState::Active
+                    };
+                }
+                let outcome = decide(&settings, input);
+                let expected = match missing {
+                    ByFocus => ObservationHold::FocusUnlessChanged,
+                    ByRunningApp | ByCpuLoad | ByActivityIdle if missing_rank <= rank => {
+                        ObservationHold::AnyOwner
+                    }
+                    _ => ObservationHold::None,
+                };
+                assert_eq!(outcome.state, selected);
+                assert_eq!(
+                    outcome.observation_hold, expected,
+                    "{selected:?}, missing {missing:?}"
+                );
+                assert_eq!(
+                    waits_for_by_time(&settings, missing != ByTime, &outcome),
+                    selected == NoPowerPlanSelected && missing == ByTime
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn relative_running_app_path_cannot_request_a_scan_but_unknown_still_defers_release() {
+        let (mut settings, _) = all_sources();
+        settings.by_running_app.rules[0].selector = ExecutableSelector::ExactPath {
+            executable_path: "relative.exe".into(),
+        };
+        assert!(!crate::rules::power_plan_inputs::by_running_app_required(
+            &settings
+        ));
+        let mut input = inactive_input();
+        input.by_running_app_known = false;
+        assert_eq!(
+            decide(&settings, input).observation_hold,
+            ObservationHold::AnyOwner
+        );
+    }
+
+    #[test]
+    fn stops_preserve_retry_evidence_but_never_wait_for_the_clock() {
+        let (mut settings, _) = all_sources();
+        settings.general.pause_power_plan_switching_while_plugged_in = true;
+        let mut input = inactive_input();
+        input.plugged_in = Some(true);
+        input.foreground_process_id = Some(17);
+        for enabled in [true, false] {
+            settings.general.enabled = enabled;
+            for (known, hold) in [
+                (true, ObservationHold::FocusUnlessChanged),
+                (false, ObservationHold::AnyOwner),
+            ] {
+                input.cpu_load_known = known;
+                let outcome = decide(&settings, input.clone());
+                assert_eq!(outcome.focus_process_id, Some(17));
+                assert_eq!(outcome.observation_hold, hold);
+                assert!(!waits_for_by_time(&settings, false, &outcome));
+            }
+        }
+    }
+
+    #[test]
+    fn qualified_lower_priority_modes_follow_winner_order() {
+        let (mut settings, input) = all_sources();
         let outcome = decide(&settings, input.clone());
 
         assert_eq!(outcome.state, DecisionState::ByFocus);
@@ -1201,6 +1265,7 @@ mod tests {
         assert_eq!(unqualified.reason, "Input activity could not be detected.");
         assert!(unqualified.power_plan_guid.is_none());
         assert!(unqualified.competing_modes.is_empty());
+        assert_eq!(unqualified.observation_hold, ObservationHold::AnyOwner);
     }
 
     #[test]

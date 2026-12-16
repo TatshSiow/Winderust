@@ -16,10 +16,9 @@ use rust_i18n::t;
 use crate::{
     action_log::{ActionLog, ActionLogEntry, ActionLogSummaries},
     activity::{
-        activity_snapshot,
         input_hook::InputHook,
         input_tracker::{InputActivityTracker, InputHookConfig, InputHookEvents},
-        ActivityState, ControllerActivityDetector, CONTROLLER_ACTIVITY_POLL_INTERVAL,
+        ControllerActivityDetector, CONTROLLER_ACTIVITY_POLL_INTERVAL,
     },
     adaptive_engine_process::{
         AdaptiveEngineProcessManager, AdaptiveEngineProcessSnapshot, AdaptiveEngineProcessUpdate,
@@ -28,10 +27,10 @@ use crate::{
     application::settings::{AutoExclusionPatch, RuntimeSettingsSnapshot, SettingsRevision},
     bottleneck_classifier::{BottleneckClassifier, BottleneckSnapshot},
     config::{
-        AccentColorSource, AppThemeMode, CpuAllocationSettings, PowerPlanSettings,
-        PowerSourceProfile, ProcessDynamicPriorityBoostSetting, ProcessGpuPriority,
-        ProcessIoPriority, ProcessMemoryPriority, ProcessPrioritySetting,
-        ProcessThreadPrioritySetting, Settings, CHECK_INTERVAL_MAX_MS, CHECK_INTERVAL_MIN_MS,
+        AccentColorSource, AppThemeMode, CpuAllocationSettings, PowerSourceProfile,
+        ProcessDynamicPriorityBoostSetting, ProcessGpuPriority, ProcessIoPriority,
+        ProcessMemoryPriority, ProcessPrioritySetting, ProcessThreadPrioritySetting, Settings,
+        CHECK_INTERVAL_MAX_MS, CHECK_INTERVAL_MIN_MS,
     },
     control::{
         cpu_allocation::CpuAllocationCoordinator,
@@ -88,9 +87,20 @@ use crate::{
     power::{AdaptivePowerDemand, AdaptivePowerProfile},
     power_source,
     process_priority::{ProcessPriorityManager, ProcessPrioritySnapshot},
-    rules::set_execution_failure_suppression_threshold,
+    rules::{
+        power_plan_inputs::{
+            activity_power_plan_required, by_cpu_load_rules_required, by_cpu_load_sample_required,
+            by_focus_required, by_running_app_required, by_time_rules_required,
+            controller_activity_poll_required, has_idle_plan, ordinary_power_plan_waits_for_source,
+            power_plan_checks_required,
+        },
+        set_execution_failure_suppression_threshold,
+    },
     runtime::{
-        observations::CycleObservations,
+        observations::{
+            activity::{activity_snapshot, ActivityState},
+            CycleObservations,
+        },
         scheduler::{RefreshDomain, RefreshSchedule, RefreshScheduler, SchedulerEvent},
     },
     self_power::SelfPowerRetryWatcher,

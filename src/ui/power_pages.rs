@@ -22,8 +22,8 @@ use crate::{
         CHECK_INTERVAL_MAX_MS, CHECK_INTERVAL_MIN_MS,
     },
     control::power_plan::{ManualPowerPlanError, PowerPlanStatus},
+    power::decision::DecisionState,
     power::{self, PowerPlan},
-    rules::DecisionState,
     runtime::automation::{RuntimeCommandError, RuntimeHandle, RuntimeStatusSnapshot},
 };
 

@@ -6,9 +6,11 @@ use crate::{
         DeferredRecoveryIntent, RecoveryIntent,
     },
     config::PowerSourceProfile,
-    features::power_plan_control::ByCpuLoadMatch,
     power::{
         adaptive_power_profile_transition,
+        decision::{
+            ByCpuLoadMatch, DecisionOutcome, DecisionState, ObservationHold, QualifiedPowerPlan,
+        },
         powercfg::{
             active_plan, apply_class1_core_parking_values, apply_processor_power_values,
             apply_processor_power_values_staged, delete_plan, duplicate_adaptive_plan,
@@ -18,7 +20,7 @@ use crate::{
         AdaptivePowerBoostValues, AdaptivePowerProfile, ProcessorPowerSourceValues,
         ProcessorPowerValues,
     },
-    rules::{DecisionOutcome, DecisionState, ExecutionFailureTracker, QualifiedPowerPlan},
+    rules::ExecutionFailureTracker,
 };
 
 const ACTIVE_PLAN_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
@@ -467,7 +469,7 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
                         || self
                             .temporary_plan
                             .as_ref()
-                            .is_some_and(|plan| plan.owner.observation_unavailable(decision))
+                            .is_some_and(|plan| plan.owner.held_for_observation(decision))
                         || decision
                             .power_plan_guid
                             .as_deref()
@@ -1064,7 +1066,7 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
             && self
                 .temporary_plan
                 .as_ref()
-                .is_some_and(|plan| plan.owner.observation_unavailable(decision))
+                .is_some_and(|plan| plan.owner.held_for_observation(decision))
         {
             self.last_decision = Some(DecisionOutcome::without_power_plan(
                 DecisionState::WaitingForObservation,
@@ -1528,7 +1530,7 @@ enum TemporaryOwner {
 impl TemporaryOwner {
     fn from_decision(decision: &DecisionOutcome) -> Result<Self, String> {
         match decision.state {
-            DecisionState::ByFocus => Ok(Self::Focus(decision.focus.process_id)),
+            DecisionState::ByFocus => Ok(Self::Focus(decision.focus_process_id)),
             DecisionState::ByRunningApp => Ok(Self::RunningApp),
             DecisionState::ByCpuLoad => Ok(Self::CpuLoad),
             DecisionState::ByActivityIdle => Ok(Self::ActivityIdle),
@@ -1559,35 +1561,14 @@ impl TemporaryOwner {
         }
     }
 
-    fn observation_unavailable(self, decision: &DecisionOutcome) -> bool {
-        let priority = |state| match state {
-            DecisionState::ByFocus => 0,
-            DecisionState::ByRunningApp => 1,
-            DecisionState::ByCpuLoad => 2,
-            DecisionState::ByActivityIdle | DecisionState::ByActivityActive => 3,
-            DecisionState::ByTime => 4,
-            _ => 5,
-        };
-        let selected_priority = priority(decision.state);
-        if (!decision.running_app_known && selected_priority >= 1)
-            || (!decision.cpu_load_known && selected_priority >= 2)
-            || (!decision.activity_known && selected_priority >= 3)
-        {
-            return true;
-        }
-        match self {
-            Self::Focus(process_id) => {
-                decision.focus.enabled
-                    && !decision.focus.known
-                    && process_id
-                        .zip(decision.focus.process_id)
-                        .is_none_or(|(previous, current)| previous == current)
-            }
-            Self::RunningApp
-            | Self::CpuLoad
-            | Self::ActivityIdle
-            | Self::ActivityActive
-            | Self::Time => false,
+    // Refresh can resolve a pending switch and change the owner after policy ran.
+    fn held_for_observation(self, decision: &DecisionOutcome) -> bool {
+        match (decision.observation_hold, self) {
+            (ObservationHold::AnyOwner, _) => true,
+            (ObservationHold::FocusUnlessChanged, Self::Focus(previous)) => previous
+                .zip(decision.focus_process_id)
+                .is_none_or(|(before, after)| before == after),
+            (ObservationHold::None | ObservationHold::FocusUnlessChanged, _) => false,
         }
     }
 }
@@ -1815,3 +1796,5 @@ fn adaptive_plan_setup_error(operation_error: String, cleanup: Result<(), String
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::PowerPlanFixture;

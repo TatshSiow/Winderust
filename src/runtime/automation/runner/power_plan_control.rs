@@ -5,10 +5,12 @@ use crate::runtime::observations::ExecutableObservations;
 use crate::{
     control::power_plan::PowerPlanOwner,
     features::power_plan_control::current_by_time_decision,
+    power::decision::DecisionState,
     rules::{
         decide,
-        decision_engine::{matching_by_focus_rules, ordinary_power_plan_stop},
-        ByRunningAppDecision, DecisionInput, DecisionState,
+        decision_engine::{matching_by_focus_rules, waits_for_by_time},
+        power_plan_inputs::ordinary_power_plan_stop,
+        ByRunningAppDecision, DecisionInput,
     },
 };
 
@@ -66,15 +68,7 @@ impl RuntimeCore {
             .filter(|decision| !decision.is_else())
             .map(|decision| decision.rule_index);
         let decision = decide(settings, observed.input);
-        if wall_time.is_none()
-            && by_time_rules_required(settings)
-            && decision.power_plan_guid.is_none()
-            && !matches!(
-                decision.state,
-                DecisionState::Disabled | DecisionState::PausedWhilePluggedIn
-            )
-        {
-            // Higher-priority matches still apply. Retain plan ownership until By Time can be observed.
+        if waits_for_by_time(settings, wall_time.is_some(), &decision) {
             return Ok(());
         }
         self.power_plan_rule_context =
@@ -99,7 +93,7 @@ impl RuntimeCore {
         &self,
         settings: &Settings,
     ) -> bool {
-        foreground_lookup_required(settings) || self.power_plan_controller.has_focus_plan()
+        by_focus_required(settings) || self.power_plan_controller.has_focus_plan()
     }
 
     fn observe_power_plan_rules(
@@ -557,7 +551,7 @@ mod tests {
             power_plan_guid: Some("load".into()),
             ..Default::default()
         }];
-        assert!(foreground_lookup_required(&settings));
+        assert!(by_focus_required(&settings));
         assert!(by_cpu_load_sample_required(&settings, Some(false)));
         let mut runner = RuntimeCore::default();
         runner.shutdown_started = true;

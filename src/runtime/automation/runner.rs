@@ -2,7 +2,7 @@ use super::*;
 use crate::features::watchdog::sleep_prevention::SleepPreventionEnvironment;
 use crate::memory_trim_values::MemoryTrimStatus;
 #[cfg(test)]
-use crate::rules::DecisionState;
+use crate::power::decision::DecisionState;
 use crate::runtime::observations::{CycleObservations, ForegroundCpuHistory};
 use crate::{
     action_log::{ActionLogFeature, ActionLogResult},
@@ -506,7 +506,7 @@ impl RuntimeCore {
         &self,
         settings: &Settings,
         now: Instant,
-    ) -> crate::activity::ActivitySnapshot {
+    ) -> crate::runtime::observations::activity::ActivitySnapshot {
         let idle_timeout = Duration::from_secs(settings.by_activity.idle_timeout_seconds);
         let controller_idle_for = self.controller_activity_detector.idle_for(now).or_else(|| {
             self.controller_observed_since
@@ -3029,7 +3029,10 @@ mod settings_tests {
                 now,
             );
             let snapshot = runner.activity_snapshot(&settings, now);
-            assert_eq!(snapshot.state, crate::activity::ActivityState::Idle);
+            assert_eq!(
+                snapshot.state,
+                crate::runtime::observations::activity::ActivityState::Idle
+            );
             assert_eq!(snapshot.idle_for, Some(Duration::from_secs(60)));
             assert_eq!(
                 activity_idle_check_delay(&settings, snapshot.idle_for),
@@ -3046,7 +3049,10 @@ mod settings_tests {
                     now - Duration::from_secs(5),
                 );
                 let snapshot = runner.activity_snapshot(&settings, now);
-                assert_eq!(snapshot.state, crate::activity::ActivityState::Active);
+                assert_eq!(
+                    snapshot.state,
+                    crate::runtime::observations::activity::ActivityState::Active
+                );
                 assert_eq!(snapshot.idle_for, Some(Duration::from_secs(5)));
                 assert_eq!(
                     activity_idle_check_delay(&settings, snapshot.idle_for),
@@ -3063,7 +3069,10 @@ mod settings_tests {
             );
             runner.controller_observed_since = Some(now);
             let snapshot = runner.activity_snapshot(&settings, now);
-            assert_eq!(snapshot.state, crate::activity::ActivityState::Active);
+            assert_eq!(
+                snapshot.state,
+                crate::runtime::observations::activity::ActivityState::Active
+            );
             assert_eq!(
                 activity_idle_check_delay(&settings, snapshot.idle_for),
                 Some(Duration::from_secs(30))
@@ -3072,7 +3081,10 @@ mod settings_tests {
 
         let runner = RuntimeCore::default();
         let snapshot = runner.activity_snapshot(&settings, now);
-        assert_eq!(snapshot.state, crate::activity::ActivityState::Unknown);
+        assert_eq!(
+            snapshot.state,
+            crate::runtime::observations::activity::ActivityState::Unknown
+        );
         assert_eq!(
             activity_idle_check_delay(&settings, snapshot.idle_for),
             Some(configured_check_interval(&settings))

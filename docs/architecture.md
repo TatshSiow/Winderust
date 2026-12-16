@@ -102,7 +102,8 @@ The model defines [settings revisions](../src/config/revision.rs) and the
 advances revisions. The [failure tracker](../src/rules/execution_failure.rs) owns the live threshold and
 per-process counters.
 
-The model exposes [power-plan values](../src/power/plan.rs) through `power`. Keep Windows operations in
+The model owns [power-plan values](../src/power/plan.rs) and [ordinary decision values](../src/power/decision.rs).
+Keep Windows operations in
 [`power::powercfg`](../src/power/powercfg.rs) under Control. [Action Log](../src/action_log.rs) entries
 and levels are values. Runtime owns the bounded history and its [stateful tests](../src/runtime/action_log_tests.rs).
 
@@ -231,8 +232,8 @@ and limits of source analysis.
   delay all bound the wait. A feature waiting for an event contributes neither
   a deadline nor an interval cap until an event schedules it again. The worker checks exit eligibility only when no
   scheduled work keeps it alive.
-- `src/runtime/automation/runner.rs` owns `RuntimeCore` and power-plan policy
-  state. `runner/power_plan_control.rs` gathers rule
+- `src/runtime/automation/runner.rs` owns `RuntimeCore` and the last power-plan rule
+  context. `runner/power_plan_control.rs` gathers rule
   inputs, calls the decision engine once and reconciles the result through the
   shared controller. It confirms By CPU Load holds on unchanged plans and
   prepares Action Log details only for switches and failures.
@@ -376,7 +377,13 @@ and limits of source analysis.
   manifest. `src/ui/settings_pages/updates.rs` owns the shared result, worker and
   manual cooldown. The separate [manifest generator](../.github/update-manifest/src/main.rs)
   runs only in the [publication workflow](../.github/workflows/updates.yml).
-- `src/rules/decision_engine.rs` orders power-plan rules.
+- [Power Plan Control input requirements](../src/rules/power_plan_inputs.rs) determine
+  which ordinary rules need observations. Runtime schedules the reads. The
+  [decision engine](../src/rules/decision_engine.rs) uses the same executable comparison
+  as By Focus preview, then orders qualified choices and determines when missing input
+  blocks a handoff. A missing clock can defer a pass before reconciliation.
+  [Control](../src/control/power_plan.rs) applies a hold to the temporary owner confirmed
+  by readback. Resolving a pending switch can change that owner.
 - Keep CPU Sets (Soft) and Processor Affinity (Hard) distinct throughout settings, status and logging. CPU Limiter
   uses shared suspension for CPU time and allocation for load-triggered affinity.
 - `src/features/cpu_control/adaptive_engine_process.rs` coordinates restraint and placement.
@@ -423,6 +430,8 @@ and limits of source analysis.
   requests live clocks. These remain Desktop integration work. The source inventory can
   record a constructor without resolving every method on an inferred local.
 - [Input tracking](../src/activity/input_tracker.rs) owns the event values and timestamps.
+  [Activity observation](../src/runtime/observations/activity.rs) classifies supplied idle
+  duration against the timeout and preserves unavailable input.
   Runtime owns [hook lifetime](../src/activity/input_hook.rs). [Runtime tests](../src/runtime/observation_tests.rs)
   exercise managers, native reads and the live profiler without importing them into Observe.
 - `src/backend/tray.rs`: native tray behavior.

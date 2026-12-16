@@ -157,7 +157,7 @@ fn selected_rule_index_survives_else_branch_and_arbitration() {
         let outcome = crate::rules::decide(
             &settings,
             crate::rules::DecisionInput {
-                activity_state: crate::activity::ActivityState::Unknown,
+                activity_state: crate::runtime::observations::activity::ActivityState::Unknown,
                 foreground_executable_path: None,
                 foreground_process_id: None,
                 plugged_in: Some(false),
