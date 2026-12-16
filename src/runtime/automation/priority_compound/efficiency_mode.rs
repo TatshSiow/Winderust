@@ -13,12 +13,11 @@ use crate::{
         },
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
-    features::record_process_mutation_failure,
     rules::{ExecutionFailureTracker, ExecutionSuppression},
     runtime::observations::CycleObservations,
 };
 
-use super::process_priority::ProcessPriorityHandoff;
+use super::{process_priority::ProcessPriorityHandoff, record_target_failure};
 use crate::features::priority_control::{
     efficiency_mode::{ignore_timer_resolution_allowed, select, EfficiencyModeTarget},
     failures::{
@@ -211,7 +210,7 @@ impl EfficiencyModeManager {
                     );
                 }
                 Err(error) => {
-                    record_process_mutation_failure(
+                    record_target_failure(
                         &mut self.failure_suppression,
                         &target.executable_path,
                         &error,
@@ -345,7 +344,7 @@ impl EfficiencyModeManager {
         reason_key: &str,
     ) {
         for failure in &summary.failures {
-            record_process_mutation_failure(
+            record_target_failure(
                 &mut self.failure_suppression,
                 &failure.executable_path,
                 &failure.error,

@@ -241,6 +241,9 @@ pub(crate) enum ProcessControlError {
     AccessDenied(String),
     #[error("Process exited.")]
     ProcessExited,
+    /// A live target could not be verified. This says nothing about its capabilities.
+    #[error("{0}")]
+    IdentityUnavailable(String),
     #[error("{0}")]
     Unavailable(String),
     /// A journal failure must never count against the target application's rules.

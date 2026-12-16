@@ -1144,9 +1144,9 @@ fn map_process_control_error(error: ProcessControlError) -> SuspensionError {
         ProcessControlError::AccessDenied(_) => SuspensionError::AccessDenied,
         ProcessControlError::ProcessExited => SuspensionError::ProcessExited,
         ProcessControlError::Recovery(message) => SuspensionError::Recovery(message),
-        ProcessControlError::Unavailable(_) | ProcessControlError::Failed(_) => {
-            SuspensionError::Failed(error.to_string())
-        }
+        ProcessControlError::IdentityUnavailable(_)
+        | ProcessControlError::Unavailable(_)
+        | ProcessControlError::Failed(_) => SuspensionError::Failed(error.to_string()),
     }
 }
 

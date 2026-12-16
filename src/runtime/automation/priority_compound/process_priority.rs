@@ -13,11 +13,11 @@ use crate::{
         },
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
-    features::record_process_mutation_failure,
     rules::ExecutionFailureTracker,
     runtime::observations::CycleObservations,
 };
 
+use super::record_target_failure;
 use crate::features::priority_control::{
     failures::{check_process_suppression, retain_active_paths, PriorityFailures},
     process_priority::{count_release_failure, handoff_candidates, select, ProcessPriorityTarget},
@@ -309,7 +309,7 @@ impl ProcessPriorityManager {
                     );
                 }
                 Err(error) => {
-                    record_process_mutation_failure(
+                    record_target_failure(
                         &mut self.failure_suppression,
                         &target.executable_path,
                         &error,
@@ -466,7 +466,7 @@ impl ProcessPriorityManager {
                 matches!(failure.error, ProcessControlError::AccessDenied(_)),
                 Path::new(&failure.executable_path),
             ) {
-                record_process_mutation_failure(
+                record_target_failure(
                     &mut self.failure_suppression,
                     &failure.executable_path,
                     &failure.error,

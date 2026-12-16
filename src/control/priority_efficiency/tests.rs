@@ -45,6 +45,7 @@ struct FakePlatform {
     processes: BTreeMap<u32, FakeProcess>,
     events: Vec<FakeEvent>,
     open_sessions: Vec<bool>,
+    unavailable_identity: VecDeque<bool>,
     priority_begins: usize,
     fail_next_priority_begin: bool,
     priority_drift_on_begin_failure: Option<u32>,
@@ -116,6 +117,12 @@ impl PriorityEfficiencyPlatform for FakePlatform {
             .ok_or(ProcessControlError::ProcessExited)?;
         if process.identity.key() != target.key() {
             return Err(ProcessControlError::ProcessExited);
+        }
+        if self.unavailable_identity.pop_front() == Some(true) {
+            let error = crate::platform::windows::verified_process::VerificationError::Unavailable(
+                "injected identity comparison failure".into(),
+            );
+            return Err(priority_open_error(error.into()));
         }
         Ok((process.identity.clone(), target.id))
     }
@@ -378,6 +385,29 @@ fn platform_with(id: u32, creation_time: u64, priority: u32) -> FakePlatform {
         },
     );
     platform
+}
+
+/// Only the controller fixture can inspect native writes or inject acquisition failures.
+pub(crate) struct EfficiencyVerificationFixture(PriorityEfficiencyController<FakePlatform>);
+
+impl EfficiencyVerificationFixture {
+    pub(crate) fn new(id: u32, uncertain_opens: usize, power_unavailable: bool) -> Self {
+        let mut platform = platform_with(id, 1, NORMAL_PRIORITY_CLASS);
+        platform.unavailable_identity = vec![true; uncertain_opens].into();
+        platform.power_unavailable = power_unavailable;
+        Self(PriorityEfficiencyController::with_platform(platform))
+    }
+
+    pub(crate) fn controller(
+        &mut self,
+    ) -> &mut PriorityEfficiencyController<impl PriorityEfficiencyPlatform> {
+        &mut self.0
+    }
+
+    pub(crate) fn assert_activity(&self, opens: usize, writes: usize) {
+        assert_eq!(self.0.platform.open_sessions.len(), opens);
+        assert_eq!(self.0.platform.events.len(), writes);
+    }
 }
 
 fn priority_claim(
@@ -2635,6 +2665,54 @@ fn exited_priority_target_retires_after_confirmed_helper_exit_even_if_forget_fai
     assert!(!controller.has_pending_priority_release());
     assert!(!controller.has_managed_state());
     assert_eq!(controller.release_retry_delay(due), None);
+}
+
+#[test]
+fn uncertain_identity_on_release_or_journal_recheck_preserves_both_baselines() {
+    for journal_failed in [false, true] {
+        let mut controller =
+            PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
+        controller
+            .apply_efficiency_claim(efficiency_claim(7, 1), true)
+            .unwrap();
+        controller.platform.events.clear();
+        controller.platform.unavailable_identity = if journal_failed {
+            // Each initial open succeeds. Only the exit recheck after a failed begin is uncertain.
+            controller.platform.fail_next_priority_begin = true;
+            controller.platform.fail_next_power_begin = true;
+            VecDeque::from([false, true, false, true])
+        } else {
+            VecDeque::from([true, true])
+        };
+        let failed = controller.release_all_efficiency_policy(ControlOwner::EfficiencyMode);
+        assert_eq!(failed.restored_processes, 0);
+        assert_eq!(failed.failures.len(), 2);
+        assert!(controller.platform.unavailable_identity.is_empty());
+        assert!(controller.platform.events.is_empty());
+        for failure in &failed.failures {
+            if journal_failed {
+                assert!(failure.error.to_string().contains("begin failure"));
+            } else {
+                assert!(matches!(
+                    failure.error,
+                    ProcessControlError::IdentityUnavailable(_)
+                ));
+            }
+        }
+        let due = controller.release_retry_at.unwrap();
+        let restored = controller
+            .retry_pending_releases(due)
+            .efficiency_mode
+            .unwrap();
+        assert!(restored.failures.is_empty());
+        assert_eq!(restored.restored_processes, 1);
+        assert!(!controller.has_managed_state());
+        assert_eq!(
+            controller.platform.processes[&7].priority,
+            NORMAL_PRIORITY_CLASS
+        );
+        assert_eq!(controller.platform.processes[&7].power, baseline_power());
+    }
 }
 
 #[test]
