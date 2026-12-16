@@ -54,10 +54,11 @@
 - When both features are due together, the worker selects Process Priority targets before releasing Efficiency
   Mode. If both withdraw the same process instance, including when disabled or paused, the controller removes
   the shadowed claim before restoring the baseline or yielding to a remaining owner. Power throttling restores
-  separately. For a verified handoff between active features, the controller can apply the new priority directly
-  and report its result once to Process Priority. Single-feature updates, uncertain ownership and pending
-  releases retain their usual checks. A stale Process Priority release can suppress another target on the same path, so it
-  also disables early handoff. Later targets on a shared executable path keep their normal suppression checks.
+  separately. When Efficiency Mode releases a verified claim, including when switched off, the controller
+  can apply the current Process Priority target directly and report its result once. This requires an active
+  Process Priority schedule. Paused observations, uncertain ownership and pending releases prevent early
+  handoff. A stale Process Priority release can suppress another target on the same path, so it also disables
+  early handoff. Later targets on a shared executable path keep their normal suppression checks.
 - Efficiency Mode uses the same explicit Foreground Detection and Visible Window Detection layers as Priority
   Control. Foreground Detection defaults on, Visible Window Detection defaults off, and each layer owns an
   Enabled/Disabled Efficiency Mode default. Automatic targeting always uses the shared process exclusions. Custom

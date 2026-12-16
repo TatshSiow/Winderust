@@ -716,6 +716,33 @@ fn both_withdrawal_orders_restore_the_original_priority_and_efficiency_mode() ->
         .collect::<Vec<_>>();
     assert_eq!(restorations, [super::ActionLogFeature::EfficiencyMode]);
 
+    // A full Efficiency Mode disable now leaves Process Priority requesting Idle.
+    // Replaying the shadowed Below Normal claim would require a second write back to Idle.
+    dispatch_priority_settings(&mut runner, &mut scheduler, &settings, &shared, &mut pass());
+    let seed = shared.lock_state().status.feature_status.clone();
+    assert_eq!(seed.process_priority.efficiency_mode_shadowed_processes, 1);
+    let throttled = read()?;
+    assert_eq!(throttled.0, PriorityClassValue::Idle.raw());
+    assert!(throttled.1.execution_speed_enabled());
+    let mut handoff = settings.clone();
+    handoff.efficiency_mode.enabled = false;
+    handoff.process_priority.background_priority = PriorityClassValue::Idle.setting();
+    dispatch_priority_settings(&mut runner, &mut scheduler, &handoff, &shared, &mut pass());
+    let status = shared.lock_state().status.feature_status.clone();
+    assert!(!status.efficiency_mode.enabled);
+    assert_eq!(status.efficiency_mode.failed_processes, 0);
+    assert_eq!(status.process_priority.adjusted_processes, 1);
+    assert_eq!(status.process_priority.failed_processes, 0);
+    assert_eq!(read()?, (PriorityClassValue::Idle.raw(), baseline.1));
+    let summaries = runner.action_log.summaries();
+    assert_eq!(
+        summaries[&super::ActionLogFeature::EfficiencyMode].successful_actions,
+        1
+    );
+    assert!(!summaries.contains_key(&super::ActionLogFeature::ProcessPriority));
+    dispatch_priority_settings(&mut runner, &mut scheduler, &disabled, &shared, &mut pass());
+    assert_eq!(read()?, baseline);
+
     // Both background policies can request Idle. Only Efficiency Mode owns power throttling.
     let idle = PriorityClassValue::Idle;
     settings.process_priority.background_priority = idle.setting();

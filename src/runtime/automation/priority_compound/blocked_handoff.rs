@@ -18,12 +18,7 @@ struct Managers {
 }
 
 impl Managers {
-    fn pass(
-        &mut self,
-        fixture: &mut BlockedHandoffFixture,
-        withdraw: bool,
-        blocked: bool,
-    ) -> (EfficiencyModeSnapshot, ProcessPrioritySnapshot) {
+    fn settings() -> Settings {
         let mut settings = Settings::default();
         settings.general.enabled = true;
         settings.general.allow_cross_session_process_control = true;
@@ -31,31 +26,61 @@ impl Managers {
         settings.process_priority.foreground_detection_enabled = false;
         settings.process_priority.visible_window_detection_enabled = false;
         settings.process_priority.preserve_background_priority = false;
-        settings.process_priority.background_priority = if withdraw {
-            ProcessPrioritySetting::AboveNormal
-        } else {
-            ProcessPrioritySetting::BelowNormal
-        };
+        settings.process_priority.background_priority = ProcessPrioritySetting::BelowNormal;
         settings.efficiency_mode.enabled = true;
         settings.efficiency_mode.foreground_detection_enabled = false;
         settings.efficiency_mode.visible_window_detection_enabled = false;
-        settings.efficiency_mode.background_efficiency_mode = !withdraw;
+        settings.efficiency_mode.background_efficiency_mode = true;
+        settings
+    }
 
-        let schedule = PriorityPlan::new(&settings, &settings, Some(true), true, true, blocked);
-        assert!(
-            schedule.efficiency_mode.refresh_required && schedule.process_priority.refresh_required
-        );
-        assert_eq!(schedule.process_priority.active, !blocked);
-        let rows = [(7, 1), (8, 2)].map(|(id, generation)| ProcessInfo {
+    fn process(id: u32, generation: u64) -> ProcessInfo {
+        ProcessInfo {
             creation_time: Some(generation),
             session_id: Some(1),
             is_service_account: Some(false),
             is_critical: Some(false),
-            can_set_information: id == 8 || !withdraw,
+            can_set_information: true,
             image_path: Some(r"C:\Apps\app7.exe".into()),
             ..ProcessInfo::from_entry(id, 0, "app7.exe".into())
-        });
-        let mut observations = CycleObservations::with_processes(rows.into())
+        }
+    }
+
+    fn pass(
+        &mut self,
+        fixture: &mut BlockedHandoffFixture,
+        withdraw: bool,
+        blocked: bool,
+    ) -> (EfficiencyModeSnapshot, ProcessPrioritySnapshot) {
+        let mut settings = Self::settings();
+        let mut rows = vec![Self::process(7, 1), Self::process(8, 2)];
+        if withdraw {
+            settings.process_priority.background_priority = ProcessPrioritySetting::AboveNormal;
+            settings.efficiency_mode.background_efficiency_mode = false;
+            rows[0].can_set_information = false;
+        }
+        let (efficiency, priority, replacements) = self.run_pass(fixture, &settings, rows, blocked);
+        // An inactive schedule and a pending release must each prevent early replacement.
+        assert_eq!(replacements, 0);
+        (efficiency, priority)
+    }
+
+    fn run_pass(
+        &mut self,
+        fixture: &mut BlockedHandoffFixture,
+        settings: &Settings,
+        rows: Vec<ProcessInfo>,
+        blocked: bool,
+    ) -> (EfficiencyModeSnapshot, ProcessPrioritySnapshot, usize) {
+        let schedule = PriorityPlan::new(settings, settings, Some(true), true, true, blocked);
+        assert!(
+            schedule.efficiency_mode.refresh_required && schedule.process_priority.refresh_required
+        );
+        assert_eq!(
+            schedule.process_priority.active,
+            settings.process_priority.enabled && !blocked
+        );
+        let mut observations = CycleObservations::with_processes(rows)
             .with_session_source(|| Some(1))
             .with_audio_source(|| Ok(Default::default()));
         let guard = &settings.advanced.process_guard;
@@ -86,12 +111,11 @@ impl Managers {
                 results: &mut results,
             }),
         );
-        // An inactive schedule and a pending release must each prevent early replacement.
-        assert!(results.is_empty());
+        let replacements = results.len();
         let priority = self
             .priority
             .apply_plan(controller, plan, guard, true, &mut log, results);
-        (efficiency, priority)
+        (efficiency, priority, replacements)
     }
 }
 
@@ -143,4 +167,38 @@ fn scheduled_withdrawal_during_recovery_keeps_the_siblings_claim_and_retry_order
         assert_eq!(status.throttled_processes, 0);
         fixture.assert_resumed();
     }
+}
+
+#[test]
+fn disabling_efficiency_mode_hands_off_directly_to_the_changed_priority() {
+    let mut fixture = BlockedHandoffFixture::new();
+    let mut managers = Managers::default();
+    let mut pass = |fixture: &mut BlockedHandoffFixture, settings: &Settings| {
+        managers.run_pass(fixture, settings, vec![Managers::process(7, 1)], false)
+    };
+    let mut settings = Managers::settings();
+    let (efficiency, priority, replacements) = pass(&mut fixture, &settings);
+    assert_eq!(efficiency.throttled_processes, 1);
+    assert_eq!(priority.efficiency_mode_shadowed_processes, 1);
+    assert_eq!(replacements, 0);
+    fixture.assert_shadowed();
+
+    settings.efficiency_mode.enabled = false;
+    settings.process_priority.background_priority = ProcessPrioritySetting::AboveNormal;
+    let (efficiency, priority, replacements) = pass(&mut fixture, &settings);
+    assert!(!efficiency.enabled);
+    assert_eq!(efficiency.throttled_processes, 0);
+    assert_eq!(efficiency.failed_processes, 0);
+    assert_eq!(priority.adjusted_processes, 1);
+    assert_eq!(priority.efficiency_mode_shadowed_processes, 0);
+    assert_eq!(priority.failed_processes, 0);
+    fixture.assert_handed_off();
+    assert_eq!(replacements, 1);
+
+    settings.process_priority.enabled = false;
+    let (efficiency, priority, replacements) = pass(&mut fixture, &settings);
+    assert!(!efficiency.enabled && !priority.enabled);
+    assert_eq!(priority.failed_processes, 0);
+    assert_eq!(replacements, 0);
+    fixture.assert_restored();
 }
