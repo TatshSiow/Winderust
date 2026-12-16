@@ -573,9 +573,11 @@ fn write_tuning_values(
 }
 
 impl EffectivePowerModeMonitor {
-    pub fn new() -> Result<Self, String> {
+    pub fn new(report_unregister_error: fn(u32)) -> Result<Self, String> {
         Ok(Self {
-            registration: windows_power::EffectivePowerModeRegistration::new()?,
+            registration: windows_power::EffectivePowerModeRegistration::new(
+                report_unregister_error,
+            )?,
         })
     }
 
@@ -663,7 +665,8 @@ mod tests {
     fn native_read_class1_core_parking_values() -> Result<(), String> {
         let active = windows_power::active_scheme_guid()?;
         let settings = read_class1_core_parking_values(&active)?;
-        let topology = crate::features::cpu_control::cpu_allocation::processor_topology()?;
+        let topology = crate::platform::windows::cpu_allocation::topology::query()
+            .map_err(|error| format!("CPU topology discovery failed: {error:?}"))?;
         let classes: std::collections::BTreeSet<_> = topology
             .processors()
             .iter()

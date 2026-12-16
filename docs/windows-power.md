@@ -6,12 +6,18 @@
 
 ### Implementation paths
 
-- `src/rules/decision_engine.rs` orders [page-owned selections](runtime-power.md#plan-ownership-and-status).
+- [Selection policy](../src/rules/decision_engine.rs) orders [page-owned selections](runtime-power.md#plan-ownership-and-status).
+  [Cached choice policy](../src/rules/power_plan_choice.rs) determines whether a failed read invalidates
+  the previous rule context. An unresolved observation alone cannot contradict that choice.
 - `src/runtime/automation/runner/power_plan_control.rs` validates installed plans and coordinates switching through
   `src/control/power_plan.rs`.
 - `src/power/powercfg.rs` defines typed operations and managed-plan recognition.
   `src/platform/windows/power_plan.rs` owns GUIDs, enumeration, mutations, processor settings and effective-mode
   callbacks. Never invoke the CLI.
+- [Host](../src/main.rs) supplies the diagnostic callbacks. Each automation worker takes the
+  active-plan read reporter at startup and on restart, including in benchmark and recovery smoke runs.
+  If effective-mode unregistration fails, the adapter retains the live context before reporting the error.
+  Neither reporter receives a mutation handle or a recovery client.
 
 ### Plan discovery and selection
 

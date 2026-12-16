@@ -54,6 +54,7 @@ pub(crate) struct PowerSchemeRecord {
 
 #[derive(Debug)]
 pub(crate) struct EffectivePowerModeRegistration {
+    report_unregister_error: fn(u32),
     mode: Arc<AtomicI32>,
     registration: *mut c_void,
 }
@@ -319,7 +320,7 @@ pub(crate) fn is_valid_guid(value: &str) -> bool {
 }
 
 impl EffectivePowerModeRegistration {
-    pub(crate) fn new() -> Result<Self, String> {
+    pub(crate) fn new(report_unregister_error: fn(u32)) -> Result<Self, String> {
         let mode = Arc::new(AtomicI32::new(EFFECTIVE_POWER_MODE_UNKNOWN));
         let mut registration = null_mut();
         // SAFETY: mode remains alive in self for the full registration lifetime, registration is
@@ -334,7 +335,11 @@ impl EffectivePowerModeRegistration {
         };
 
         if result == 0 {
-            Ok(Self { mode, registration })
+            Ok(Self {
+                mode,
+                registration,
+                report_unregister_error,
+            })
         } else {
             Err(format!(
                 "PowerRegisterForEffectivePowerModeNotifications failed with HRESULT {result:#x}."
@@ -344,6 +349,14 @@ impl EffectivePowerModeRegistration {
 
     pub(crate) fn snapshot_raw(&self) -> i32 {
         self.mode.load(Ordering::Relaxed)
+    }
+
+    fn finish_unregister(&self, result: i32, retain: impl FnOnce(Arc<AtomicI32>)) {
+        if result != 0 {
+            // A callback may still run, even if the reporter unwinds. Keep its context first.
+            retain(Arc::clone(&self.mode));
+            (self.report_unregister_error)(result as u32);
+        }
     }
 }
 
@@ -358,15 +371,7 @@ impl Drop for EffectivePowerModeRegistration {
         let result = unsafe {
             PowerUnregisterFromEffectivePowerModeNotifications(self.registration.cast_const())
         };
-        if result != 0 {
-            crate::backend::diagnostics::native_error(
-                "power.effective_mode.unregister_failed",
-                "Windows could not unregister the effective power mode callback.",
-                result as u32,
-            );
-            // Windows may still invoke the callback, so keep its context alive until process exit.
-            std::mem::forget(Arc::clone(&self.mode));
-        }
+        self.finish_unregister(result, std::mem::forget);
     }
 }
 
@@ -655,6 +660,22 @@ const GUID_PROCESSOR_IDLE_DISABLE: GUID = GUID {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_unregister_keeps_the_live_context_even_if_the_reporter_unwinds() {
+        let registration = EffectivePowerModeRegistration {
+            mode: Arc::new(AtomicI32::new(EFFECTIVE_POWER_MODE_UNKNOWN)),
+            registration: null_mut(),
+            report_unregister_error: |code| std::panic::panic_any(code),
+        };
+        registration.finish_unregister(0, |_| panic!("successful unregister retained context"));
+        let mut retained = None;
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            registration.finish_unregister(-1, |mode| retained = Some(mode));
+        }));
+        assert_eq!(failure.unwrap_err().downcast_ref::<u32>(), Some(&u32::MAX));
+        assert!(Arc::ptr_eq(&registration.mode, &retained.unwrap()));
+    }
 
     #[test]
     fn deletion_accepts_only_success_or_verified_absence() {

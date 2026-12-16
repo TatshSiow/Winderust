@@ -40,6 +40,7 @@ pub struct DecisionOutcome {
     pub focus_process_id: Option<u32>,
     pub observation_hold: ObservationHold,
     pub restore_previous_plan: bool,
+    pub switch_failure_limit: u8,
     pub cpu_load_match: Option<ByCpuLoadMatch>,
     pub competing_modes: Vec<QualifiedPowerPlan>,
 }
@@ -62,6 +63,7 @@ impl DecisionOutcome {
             focus_process_id: None,
             observation_hold: ObservationHold::None,
             restore_previous_plan: false,
+            switch_failure_limit: crate::config::DEFAULT_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
             cpu_load_match: None,
             competing_modes: Vec::new(),
         }

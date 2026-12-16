@@ -8,7 +8,8 @@ use crate::{
     power::decision::DecisionState,
     rules::{
         decide,
-        decision_engine::{matching_by_focus_rules, waits_for_by_time},
+        decision_engine::waits_for_by_time,
+        power_plan_choice::{CachedPowerPlanChoice, ChoiceEvidence},
         power_plan_inputs::ordinary_power_plan_stop,
         ByRunningAppDecision, DecisionInput,
     },
@@ -167,62 +168,30 @@ impl RuntimeCore {
         observations: &CycleObservations,
         error: &ActivePlanCheckError,
     ) {
-        let settings = active_power_source_settings(configured_settings, plugged_in);
-        let by_time_unavailable = wall_time.is_none() && by_time_rules_required(settings);
-        let by_time_decision =
-            wall_time.and_then(|clock| current_by_time_decision(&settings.by_time, clock.local()));
         self.by_cpu_load_scheduler.reset();
         let status = self.power_plan_controller.status();
-        let activity_conflicts_with_choice = matches!(
-            (status.decision_state, activity_state),
-            (Some(DecisionState::ByActivityIdle), ActivityState::Active)
-                | (Some(DecisionState::ByActivityActive), ActivityState::Idle)
-        );
-        let schedule_conflicts_with_choice = status.decision_state == Some(DecisionState::ByTime)
-            && !by_time_unavailable
-            && !by_time_decision.as_ref().is_some_and(|decision| {
-                status.rule_index == Some(decision.rule_index)
-                    && status.target_guid.as_deref().is_some_and(|target| {
-                        target.eq_ignore_ascii_case(&decision.power_plan_guid)
-                    })
-            });
         if self
             .power_plan_rule_context
             .as_ref()
             .is_some_and(|context| {
-                let focus_conflicts_with_choice = status.decision_state
-                    == Some(DecisionState::ByFocus)
-                    && observations
-                        .cached_foreground_executable_path()
-                        .is_some_and(|path| {
-                            !settings.by_focus.enabled
-                                || !matching_by_focus_rules(
-                                    &settings.by_focus,
-                                    &settings.advanced.process_guard,
-                                    path,
-                                )
-                                .next()
-                                .is_some_and(|(index, _, plan)| {
-                                    status.rule_index == Some(index)
-                                        && status
-                                            .target_guid
-                                            .as_deref()
-                                            .is_some_and(|target| target.eq_ignore_ascii_case(plan))
-                                })
-                        });
-                activity_conflicts_with_choice
-                    || focus_conflicts_with_choice
-                    || schedule_conflicts_with_choice
-                    || (status.decision_state == Some(DecisionState::ByRunningApp)
-                        && status.rule_index.is_some_and(|index| {
-                            self.by_running_app_manager.rules_out_selection(index)
-                        }))
-                    || (!Arc::ptr_eq(&context.settings, configured_settings)
-                        && !ordinary_power_plan_choice_matches(
-                            &status,
-                            active_power_source_settings(&context.settings, plugged_in),
-                            settings,
-                        ))
+                let choice = CachedPowerPlanChoice {
+                    state: status.decision_state,
+                    rule_index: status.rule_index,
+                    target_guid: status.target_guid.as_deref(),
+                };
+                let evidence = ChoiceEvidence {
+                    settings: active_power_source_settings(configured_settings, plugged_in),
+                    previous_if_changed: (!Arc::ptr_eq(&context.settings, configured_settings))
+                        .then(|| active_power_source_settings(&context.settings, plugged_in)),
+                    activity: activity_state,
+                    local_time: wall_time.map(ByTimeClock::local),
+                };
+                choice.invalidated_by(
+                    &evidence,
+                    || observations.cached_foreground_executable_path(),
+                    |index| self.by_running_app_manager.rules_out_selection(index),
+                    &ExecutableObservations,
+                )
             })
         {
             self.power_plan_rule_context = None;
@@ -440,71 +409,6 @@ impl RuntimeCore {
 
     pub(in crate::runtime::automation) fn clear_ordinary_power_plan_decision(&mut self) {
         self.power_plan_controller.clear_ordinary_decision();
-    }
-}
-
-pub(super) fn ordinary_power_plan_choice_matches(
-    status: &PowerPlanStatus,
-    previous: &Settings,
-    current: &Settings,
-) -> bool {
-    let previous_activity = &previous.by_activity;
-    let activity = &current.by_activity;
-    let same_target = match status.decision_state {
-        Some(DecisionState::ByActivityIdle) => {
-            activity.power_plans.power_save_guid == previous_activity.power_plans.power_save_guid
-        }
-        Some(DecisionState::ByActivityActive) => {
-            activity.switch_to_performance_on_resume
-                && activity.power_plans.performance_guid
-                    == previous_activity.power_plans.performance_guid
-        }
-        _ => return indexed_power_plan_rule_matches(status, previous, current),
-    };
-    same_target
-        && activity.enabled
-        && activity.idle_timeout_seconds == previous_activity.idle_timeout_seconds
-        && activity.input_detection == previous_activity.input_detection
-}
-
-pub(super) fn indexed_power_plan_rule_matches(
-    status: &PowerPlanStatus,
-    previous: &Settings,
-    current: &Settings,
-) -> bool {
-    let Some(index) = status.rule_index else {
-        return false;
-    };
-    macro_rules! same_rule {
-        ($feature:ident) => {
-            current.$feature.enabled
-                && current
-                    .$feature
-                    .rules
-                    .get(index)
-                    .is_some_and(|rule| previous.$feature.rules.get(index) == Some(rule))
-        };
-    }
-    match status.decision_state {
-        Some(DecisionState::ByFocus) => {
-            same_rule!(by_focus)
-                && !current.advanced.process_guard.changed_for_selector(
-                    &previous.advanced.process_guard,
-                    &current.by_focus.rules[index].selector,
-                    &ExecutableObservations,
-                )
-        }
-        Some(DecisionState::ByRunningApp) => {
-            same_rule!(by_running_app)
-                && !current.advanced.process_guard.changed_for_selector(
-                    &previous.advanced.process_guard,
-                    &current.by_running_app.rules[index].selector,
-                    &ExecutableObservations,
-                )
-        }
-        Some(DecisionState::ByCpuLoad) => same_rule!(by_cpu_load),
-        Some(DecisionState::ByTime) => same_rule!(by_time),
-        _ => false,
     }
 }
 

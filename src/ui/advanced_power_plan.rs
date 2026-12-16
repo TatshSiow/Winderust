@@ -70,8 +70,8 @@ enum PresetTab {
     Scheduling,
 }
 
-#[derive(Default)]
 pub(super) struct Editor {
+    report_unregister_error: fn(u32),
     pub(super) profile: PowerSourceProfile,
     tab: Tab,
     preset_tab: PresetTab,
@@ -85,7 +85,31 @@ pub(super) struct Editor {
     closing_preset: Option<ClosingPreset>,
 }
 
+#[cfg(test)]
+impl Default for Editor {
+    fn default() -> Self {
+        Self::new(|_| {})
+    }
+}
+
 impl Editor {
+    pub(super) fn new(report_unregister_error: fn(u32)) -> Self {
+        Self {
+            report_unregister_error,
+            profile: PowerSourceProfile::default(),
+            tab: Tab::default(),
+            preset_tab: PresetTab::default(),
+            model: tuning::Editor::default(),
+            plans: Vec::new(),
+            pending_refresh: Job::default(),
+            next_refresh: None,
+            read_error: notifications::Observed::default(),
+            mode: None,
+            closing_review: None,
+            closing_preset: None,
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn with_pending_fixture() -> Self {
         use crate::{
@@ -243,7 +267,7 @@ impl Editor {
             self.record_refresh(ui, result);
         }
         let deadline = *self.next_refresh.get_or_insert_with(|| {
-            self.mode = EffectivePowerModeMonitor::new().ok();
+            self.mode = EffectivePowerModeMonitor::new(self.report_unregister_error).ok();
             Duration::ZERO
         });
         if !refresh_due(ui, deadline) || self.pending_refresh.pending() {

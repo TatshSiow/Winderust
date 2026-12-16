@@ -19,7 +19,7 @@ use crate::{
     control::power_plan::PowerPlanOwner,
     power,
     runtime::{
-        automation::{RuntimeHandle, RuntimeStatusSnapshot},
+        automation::{RuntimeHandle, RuntimeStartup, RuntimeStatusSnapshot},
         pressure_trace::PressureTrace,
     },
     win_util::NamedMutexGuard,
@@ -200,7 +200,7 @@ fn write(path: &Path, name: &str, content: &str) -> Result<(), String> {
     fs::rename(temporary, path.join(name)).map_err(|e| e.to_string())
 }
 
-pub(crate) fn run_if_requested() -> bool {
+pub(crate) fn run_if_requested(report_active_plan_read_error: fn(&str)) -> bool {
     if cpu_limiter::run_if_requested() {
         return true;
     }
@@ -222,7 +222,7 @@ pub(crate) fn run_if_requested() -> bool {
             if export_only {
                 export_settings(path, case).map(|_| ())
             } else {
-                run(path, case)
+                run(path, case, report_active_plan_read_error)
             }
         });
     let text = match result {
@@ -278,7 +278,7 @@ fn finish_interrupt_capture(
     Ok(())
 }
 
-fn run(path: &Path, case: &str) -> Result<(), String> {
+fn run(path: &Path, case: &str, report_active_plan_read_error: fn(&str)) -> Result<(), String> {
     if !path.is_dir() {
         return Err("Benchmark directory does not exist".to_owned());
     }
@@ -316,10 +316,13 @@ fn run(path: &Path, case: &str) -> Result<(), String> {
     if let Some(error) = crash_recovery::startup_error() {
         return Err(error);
     }
-    let runtime = RuntimeHandle::start(&RuntimeSettingsSnapshot {
-        runtime_revision: Default::default(),
-        persisted_revision: Default::default(),
-        value: Arc::clone(&settings),
+    let runtime = RuntimeHandle::start(RuntimeStartup {
+        report_active_plan_read_error,
+        settings: &RuntimeSettingsSnapshot {
+            runtime_revision: Default::default(),
+            persisted_revision: Default::default(),
+            value: Arc::clone(&settings),
+        },
     });
     let capture_request = path.join("capture-interrupt-timing");
     let capture_report = path.join("interrupt-timing.json");

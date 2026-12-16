@@ -62,7 +62,7 @@ use crate::{
     dynamic_priority_boost::{DynamicPriorityBoostManager, DynamicPriorityBoostSnapshot},
     efficiency_mode::{EfficiencyModeManager, EfficiencyModeSnapshot},
     features::power_plan_control::by_running_app::{ByRunningAppManager, ByRunningAppSnapshot},
-    features::power_plan_control::{next_by_time_change_delay, ByCpuLoadScheduler, ByTimeClock},
+    features::power_plan_control::ByCpuLoadScheduler,
     features::watchdog::{
         instance_limits::{InstanceLimitsEvent, InstanceLimitsManager},
         keep_running::{
@@ -84,6 +84,7 @@ use crate::{
     memory_priority::{MemoryPriorityManager, MemoryPrioritySnapshot},
     memory_trim_values::MemoryTrimSnapshot,
     metric_values::{CpuUsageSnapshot, IoUsageSnapshot},
+    platform::windows::local_clock::ByTimeClock,
     power::{AdaptivePowerDemand, AdaptivePowerProfile},
     power_source,
     process_priority::{ProcessPriorityManager, ProcessPrioritySnapshot},
@@ -110,6 +111,7 @@ use crate::{
     windows_events::{WindowsAutomationEvent, WindowsEventWatcher, WindowsEventWatcherMode},
 };
 
+mod by_time;
 mod instance_balancing;
 mod instance_limits;
 mod keep_running;
@@ -166,6 +168,21 @@ const VISIBLE_AUTOMATION_REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 const SCHEDULE_RULE_MAX_SLEEP: Duration = Duration::from_secs(60);
 const AUTO_EXCLUSION_PATCH_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 const PROCESS_CONTROL_COMMAND_QUEUE_CAPACITY: usize = 32;
+
+pub(crate) struct RuntimeStartup<'a> {
+    pub(crate) settings: &'a RuntimeSettingsSnapshot,
+    pub(crate) report_active_plan_read_error: fn(&str),
+}
+
+#[cfg(test)]
+impl<'a> From<&'a RuntimeSettingsSnapshot> for RuntimeStartup<'a> {
+    fn from(settings: &'a RuntimeSettingsSnapshot) -> Self {
+        Self {
+            settings,
+            report_active_plan_read_error: |_| {},
+        }
+    }
+}
 
 pub struct RuntimeHandle {
     shared: Arc<SharedAutomationState>,
@@ -450,6 +467,7 @@ pub struct RuntimeStatusSnapshot {
 }
 
 struct SharedAutomationState {
+    report_active_plan_read_error: fn(&str),
     state: Mutex<AutomationWorkerState>,
     changed: Condvar,
     status_generation: AtomicU64,
@@ -663,8 +681,13 @@ impl AutomationWakeEvents {
 }
 
 impl RuntimeHandle {
-    pub fn start(settings: &RuntimeSettingsSnapshot) -> Self {
+    pub(crate) fn start<'a>(startup: impl Into<RuntimeStartup<'a>>) -> Self {
+        let RuntimeStartup {
+            settings,
+            report_active_plan_read_error,
+        } = startup.into();
         let shared = Arc::new(SharedAutomationState {
+            report_active_plan_read_error,
             state: Mutex::new(AutomationWorkerState {
                 settings: Arc::clone(&settings.value),
                 runtime_revision: settings.runtime_revision,
@@ -2686,6 +2709,7 @@ mod keep_running_intake_tests {
 
     fn shared(settings: &Settings) -> SharedAutomationState {
         SharedAutomationState {
+            report_active_plan_read_error: |_| {},
             state: Mutex::new(AutomationWorkerState {
                 settings: Arc::new(settings.clone()),
                 runtime_revision: SettingsRevision::initial(),

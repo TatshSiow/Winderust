@@ -59,6 +59,18 @@ fn report_recovery(event: crash_recovery::RecoveryDiagnostic<'_>) {
     }
 }
 
+fn report_active_plan_read_error(error: &str) {
+    backend::diagnostics::error("power.managed_plan.recovery_failed", error);
+}
+
+fn report_effective_mode_unregister_error(code: u32) {
+    backend::diagnostics::native_error(
+        "power.effective_mode.unregister_failed",
+        "Windows could not unregister the effective power mode callback.",
+        code,
+    );
+}
+
 fn main() {
     if backend::interrupt_timing::run_worker_if_requested() {
         return;
@@ -87,7 +99,7 @@ fn main() {
         return;
     }
     #[cfg(feature = "runtime-benchmark")]
-    if runtime::benchmark::run_if_requested() {
+    if runtime::benchmark::run_if_requested(report_active_plan_read_error) {
         return;
     }
     if std::env::args_os().any(|argument| argument == "--cpui-preview") {
@@ -194,7 +206,12 @@ fn main() {
     }
     startup_warnings.extend(crash_recovery::startup_error());
     let runtime_settings = settings.runtime_settings_snapshot();
-    let runtime = std::sync::Arc::new(runtime::automation::RuntimeHandle::start(&runtime_settings));
+    let runtime = std::sync::Arc::new(runtime::automation::RuntimeHandle::start(
+        runtime::automation::RuntimeStartup {
+            settings: &runtime_settings,
+            report_active_plan_read_error,
+        },
+    ));
 
     let workspace_error = ui::run_workspace(
         settings,
@@ -202,6 +219,7 @@ fn main() {
         runtime.clone(),
         restore_event,
         recovery_client.clone(),
+        report_effective_mode_unregister_error,
     )
     .err();
     if let Some(error) = &workspace_error {

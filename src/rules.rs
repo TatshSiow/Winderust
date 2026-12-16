@@ -1,6 +1,7 @@
 mod by_running_app;
 pub mod decision_engine;
 pub mod execution_failure;
+pub(crate) mod power_plan_choice;
 pub(crate) mod power_plan_inputs;
 
 pub(crate) use by_running_app::RunningAppSelection;

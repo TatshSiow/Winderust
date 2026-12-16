@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 use crate::{
     backend::crash_recovery::{
@@ -20,7 +23,6 @@ use crate::{
         AdaptivePowerBoostValues, AdaptivePowerProfile, ProcessorPowerSourceValues,
         ProcessorPowerValues,
     },
-    rules::ExecutionFailureTracker,
 };
 
 const ACTIVE_PLAN_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
@@ -345,6 +347,7 @@ impl PowerPlanPlatform for WindowsPowerPlanPlatform {
 
 pub(crate) struct PowerPlanController<P: PowerPlanPlatform = WindowsPowerPlanPlatform> {
     platform: P,
+    report_read_error: fn(&str),
     active_plan_read_error: Option<String>,
     current_guid: Option<String>,
     last_verified_application: Option<String>,
@@ -361,7 +364,7 @@ pub(crate) struct PowerPlanController<P: PowerPlanPlatform = WindowsPowerPlanPla
     restoring_previous: bool,
     next_active_plan_refresh: Option<Instant>,
     last_switch_attempt: Option<(String, Instant)>,
-    switch_failures: ExecutionFailureTracker,
+    switch_failures: BTreeMap<String, u8>,
 }
 
 impl Default for PowerPlanController {
@@ -397,6 +400,11 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
     fn with_platform(platform: P) -> Self {
         Self {
             platform,
+            // Runtime installs the Host reporter before a worker can read a plan.
+            #[cfg(not(test))]
+            report_read_error: |_| unreachable!("Missing active power plan read error reporter"),
+            #[cfg(test)]
+            report_read_error: |_| {},
             active_plan_read_error: None,
             current_guid: None,
             last_verified_application: None,
@@ -412,8 +420,12 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
             restoring_previous: false,
             next_active_plan_refresh: None,
             last_switch_attempt: None,
-            switch_failures: ExecutionFailureTracker::default(),
+            switch_failures: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn set_read_error_reporter(&mut self, report: fn(&str)) {
+        self.report_read_error = report;
     }
 
     pub(crate) fn adaptive_active(&self) -> bool {
@@ -561,10 +573,9 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
             active_plan_read_error: self.active_plan_read_error.clone(),
             adaptive_processor_power_error: None,
             adaptive_processor_power_waiting_for_source: false,
-            apply_failed: decision_target.as_deref().is_some_and(|guid| {
-                self.switch_failures
-                    .has_key_failure(&switch_failure_key(guid))
-            }),
+            apply_failed: decision_target
+                .as_deref()
+                .is_some_and(|guid| self.switch_failures.contains_key(&switch_failure_key(guid))),
             restoring_previous: self.restoring_previous,
             rule_index: self
                 .last_decision
@@ -628,7 +639,7 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
             Err(ActivePlanCheckError::Read(error))
                 if self.active_plan_read_error.as_ref() != Some(error) =>
             {
-                crate::backend::diagnostics::error("power.managed_plan.recovery_failed", error);
+                (self.report_read_error)(error);
                 self.active_plan_read_error = Some(error.clone());
             }
             _ => {}
@@ -1040,6 +1051,7 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
         if !decision.restore_previous_plan {
             self.cancel_temporary_restoration();
         }
+        let switch_failure_limit = decision.switch_failure_limit;
         let retained_cpu_match = matches!(
             decision.cpu_load_match,
             Some(ByCpuLoadMatch::MinimumHold | ByCpuLoadMatch::ReleaseThreshold)
@@ -1110,7 +1122,7 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
             self.clear_ordinary_decision();
             return Ok(false);
         }
-        if self.is_switch_suppressed(&target_guid)
+        if self.is_switch_suppressed(&target_guid, switch_failure_limit)
             || self.last_switch_attempt.as_ref().is_some_and(|(guid, at)| {
                 same_guid(guid, &target_guid)
                     && now.saturating_duration_since(*at) < SWITCH_RETRY_INTERVAL
@@ -1489,19 +1501,23 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
         self.ordinary_expected_guid = None;
     }
 
-    fn is_switch_suppressed(&self, target_guid: &str) -> bool {
+    fn is_switch_suppressed(&self, target_guid: &str, limit: u8) -> bool {
         self.switch_failures
-            .is_key_suppressed(&switch_failure_key(target_guid))
+            .get(&switch_failure_key(target_guid))
+            .is_some_and(|attempts| *attempts >= limit)
     }
 
     fn record_switch_failure(&mut self, target_guid: &str) {
-        self.switch_failures
-            .record_key_failure(&switch_failure_key(target_guid));
+        let key = switch_failure_key(target_guid);
+        if !key.is_empty() {
+            let attempts = self.switch_failures.entry(key).or_default();
+            *attempts = attempts.saturating_add(1);
+        }
     }
 
     fn clear_switch_failure(&mut self, target_guid: &str) {
         self.switch_failures
-            .clear_key_failure(&switch_failure_key(target_guid));
+            .remove(&switch_failure_key(target_guid));
     }
 }
 

@@ -1,39 +1,12 @@
-use std::{io, time::Duration};
-
 use jiff::{
-    civil::{Date, DateTime, Time},
+    civil::{Date, DateTime},
     tz::Offset,
-    Span, Timestamp, ZonedDateTime,
+    Span, Timestamp,
 };
 
 use crate::config::{ByTimeRule, ByTimeSettings, WeekdaySetting};
-use crate::platform::windows::local_clock::LocalZone;
 
 const BY_TIME_LOOKAHEAD_DAYS: i64 = 8;
-const MIN_BY_TIME_DELAY: Duration = Duration::from_secs(1);
-
-pub(crate) struct ByTimeClock {
-    zone: LocalZone,
-    now: ZonedDateTime,
-}
-
-impl ByTimeClock {
-    pub(crate) fn capture() -> io::Result<Self> {
-        let zone = LocalZone::current()?;
-        let now = zone.at(Timestamp::now())?;
-        Ok(Self { zone, now })
-    }
-
-    pub(crate) fn local(&self) -> DateTime {
-        self.now.datetime()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fixture(zone: LocalZone, instant: Timestamp) -> Self {
-        let now = zone.at(instant).unwrap();
-        Self { zone, now }
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct ByTimeDecision {
@@ -64,16 +37,6 @@ pub(crate) fn current_decision_at(
         })
 }
 
-pub(crate) fn next_change_delay(
-    settings: &ByTimeSettings,
-    clock: &ByTimeClock,
-) -> Option<Duration> {
-    next_change_at(settings, clock)
-        .ok()?
-        .and_then(|next| Duration::try_from(next.duration_since(clock.now.timestamp())).ok())
-        .map(|delay| delay.max(MIN_BY_TIME_DELAY))
-}
-
 fn matching_plan(rule: &ByTimeRule, now: DateTime) -> Option<&str> {
     let plan = rule.configured_plan()?;
     let start = rule.start_time.as_time();
@@ -90,25 +53,16 @@ fn matching_plan(rule: &ByTimeRule, now: DateTime) -> Option<&str> {
     matches.then_some(plan)
 }
 
-fn next_change_at(settings: &ByTimeSettings, clock: &ByTimeClock) -> io::Result<Option<Timestamp>> {
+/// Resolve only configured boundaries. The caller supplies one sampled local date
+/// and a resolver returning the next valid occurrence after that same instant.
+pub(crate) fn next_change_at<E>(
+    settings: &ByTimeSettings,
+    today: Date,
+    mut resolve: impl FnMut(DateTime) -> Result<Option<Timestamp>, E>,
+) -> Result<Option<Timestamp>, E> {
     if !settings.enabled {
         return Ok(None);
     }
-    let today = clock.local().date();
-    let first_year = today.yesterday().unwrap_or(today).year();
-    let now = clock.now.timestamp();
-    // The bounded scan can touch two calendar years, including overnight boundaries.
-    let mut years = [None, None];
-    let mut resolve = |date: Date, time: Time| {
-        let year = date.year();
-        let slot = &mut years[usize::from(year != first_year)];
-        let rules = match slot {
-            Some(rules) => rules,
-            None => slot.insert(clock.zone.year(year)?),
-        };
-        rules.next_after(DateTime::from_parts(date, time), now)
-    };
-
     let mut next: Option<Timestamp> = None;
     for day_offset in -1..=BY_TIME_LOOKAHEAD_DAYS {
         let Ok(start_date) = today.checked_add(Span::new().days(day_offset)) else {
@@ -138,7 +92,7 @@ fn next_change_at(settings: &ByTimeSettings, clock: &ByTimeClock) -> io::Result<
             };
             for (date, time) in [(Some(start_date), start), (end_date, end)] {
                 let Some(date) = date else { continue };
-                if let Some(candidate) = resolve(date, time)? {
+                if let Some(candidate) = resolve(DateTime::from_parts(date, time))? {
                     next = Some(next.map_or(candidate, |next| next.min(candidate)));
                 }
             }
@@ -150,136 +104,74 @@ fn next_change_at(settings: &ByTimeSettings, clock: &ByTimeClock) -> io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::windows::local_clock::test_zone;
     use jiff::civil::date;
 
-    fn rule(day: WeekdaySetting, start: &str, end: &str) -> ByTimeRule {
+    fn friday_rule() -> ByTimeRule {
         ByTimeRule {
             enabled: true,
-            name: "Run".into(),
-            days: vec![day],
-            start_time: start.parse().unwrap(),
-            end_time: end.parse().unwrap(),
+            days: vec![WeekdaySetting::Fri],
+            start_time: "09:00".parse().unwrap(),
+            end_time: "10:00".parse().unwrap(),
             power_plan_guid: Some("selected".into()),
+            ..Default::default()
         }
-    }
-
-    fn settings(rule: ByTimeRule) -> ByTimeSettings {
-        ByTimeSettings {
-            enabled: true,
-            rules: vec![rule],
-        }
-    }
-
-    fn clock(zone_name: &str, instant: &str) -> ByTimeClock {
-        ByTimeClock::fixture(test_zone(zone_name), instant.parse().unwrap())
-    }
-
-    #[test]
-    fn schedule_observes_both_fold_occurrences_and_excludes_exact_boundaries() {
-        let settings = settings(rule(WeekdaySetting::Sun, "01:15", "01:30"));
-        for (now, expected_next, active) in [
-            ("2026-11-01T05:14:59Z", "2026-11-01T05:15:00Z", false),
-            ("2026-11-01T05:15:00Z", "2026-11-01T05:30:00Z", true),
-            ("2026-11-01T05:30:00Z", "2026-11-01T06:15:00Z", false),
-            ("2026-11-01T06:15:00Z", "2026-11-01T06:30:00Z", true),
-            ("2026-11-01T06:30:00Z", "2026-11-08T06:15:00Z", false),
-        ] {
-            let clock = clock("Eastern Standard Time", now);
-            let decision = current_decision_at(&settings, clock.local());
-            assert_eq!(decision.is_some(), active);
-            if let Some(decision) = decision {
-                assert_eq!(decision.rule_index, 0);
-                assert_eq!(decision.rule_name, "Run");
-                assert_eq!(decision.power_plan_guid, "selected");
-            }
-            assert_eq!(
-                next_change_at(&settings, &clock).unwrap(),
-                Some(expected_next.parse().unwrap())
-            );
-        }
-    }
-
-    #[test]
-    fn schedule_skips_a_dst_gap_and_retains_the_one_second_floor() {
-        let settings = settings(rule(WeekdaySetting::Sun, "02:10", "03:30"));
-        let end = "2026-03-08T07:30:00Z".parse().unwrap();
-        let before_gap = clock("Eastern Standard Time", "2026-03-08T06:50:00Z");
-        assert!(current_decision_at(&settings, before_gap.local()).is_none());
-        assert_eq!(next_change_at(&settings, &before_gap).unwrap(), Some(end));
-        let before_end = clock("Eastern Standard Time", "2026-03-08T07:29:59.900Z");
-        assert!(current_decision_at(&settings, before_end.local()).is_some());
-        assert_eq!(next_change_at(&settings, &before_end).unwrap(), Some(end));
-        assert_eq!(
-            next_change_delay(&settings, &before_end),
-            Some(Duration::from_secs(1))
-        );
-    }
-
-    #[test]
-    fn overnight_rule_finishes_on_the_next_calendar_year() {
-        let settings = settings(rule(WeekdaySetting::Thu, "22:00", "08:00"));
-        let clock = clock("Nepal Standard Time", "2026-12-31T20:15:00Z");
-        assert_eq!(clock.local(), date(2027, 1, 1).at(2, 0, 0, 0));
-        assert!(current_decision_at(&settings, clock.local()).is_some());
-        assert_eq!(
-            next_change_at(&settings, &clock).unwrap(),
-            Some("2027-01-01T02:15:00Z".parse().unwrap())
-        );
     }
 
     #[test]
     fn next_change_skips_unconfigured_and_disabled_rules() {
-        let mut active = rule(WeekdaySetting::Fri, "09:00", "10:00");
-        active.power_plan_guid = None;
-        let mut settings = settings(active);
-        let mut disabled = rule(WeekdaySetting::Fri, "09:01", "10:00");
-        disabled.enabled = false;
-        settings.rules.push(disabled);
-        let now = clock("UTC", "2026-05-29T09:15:00Z");
-        assert!(current_decision_at(&settings, now.local()).is_none());
-        assert_eq!(next_change_at(&settings, &now).unwrap(), None);
-        settings
-            .rules
-            .push(rule(WeekdaySetting::Mon, "08:00", "10:00"));
-        let start = next_change_at(&settings, &now).unwrap().unwrap();
-        assert_eq!(start, "2026-06-01T08:00:00Z".parse().unwrap());
-        let workday = clock("UTC", "2026-06-01T08:00:00Z");
+        let mut settings = ByTimeSettings {
+            enabled: true,
+            rules: vec![
+                ByTimeRule {
+                    power_plan_guid: None,
+                    ..friday_rule()
+                },
+                ByTimeRule {
+                    enabled: false,
+                    ..friday_rule()
+                },
+            ],
+        };
+        let today = date(2026, 5, 29);
+        assert!(current_decision_at(&settings, today.at(9, 15, 0, 0)).is_none());
+        let never =
+            |_| -> Result<Option<Timestamp>, ()> { panic!("inactive rules requested a boundary") };
+        assert_eq!(next_change_at(&settings, today, never), Ok(None));
+        settings.rules.push(ByTimeRule {
+            days: vec![WeekdaySetting::Mon],
+            start_time: "08:00".parse().unwrap(),
+            ..friday_rule()
+        });
+        let start = next_change_at(&settings, today, |civil| {
+            Offset::UTC.to_timestamp(civil).map(Some)
+        })
+        .unwrap();
+        assert_eq!(start, Some("2026-06-01T08:00:00Z".parse().unwrap()));
+        let workday = date(2026, 6, 1).at(8, 0, 0, 0);
         assert_eq!(
-            current_decision_at(&settings, workday.local())
-                .unwrap()
-                .rule_index,
+            current_decision_at(&settings, workday).unwrap().rule_index,
             2
         );
+        settings.enabled = false;
+        assert_eq!(next_change_at(&settings, today, never), Ok(None));
     }
 
     #[test]
-    fn clock_changes_recheck_rules_without_waiting_for_monotonic_deadline() {
-        use crate::runtime::scheduler::{RefreshDomain, RefreshScheduler, SchedulerEvent};
-        use std::time::Instant;
-
-        let settings = settings(rule(WeekdaySetting::Fri, "09:00", "10:00"));
-        let monotonic = Instant::now();
-        let mut scheduler = RefreshScheduler::new(monotonic);
-        for (hour, active) in [(8, false), (9, true), (10, false), (9, true), (8, false)] {
-            scheduler.schedule_after(
-                RefreshDomain::PowerPlanCheck,
-                monotonic,
-                Duration::from_secs(1800),
-            );
-            assert!(!scheduler.is_due(RefreshDomain::PowerPlanCheck, monotonic));
-            scheduler.invalidate(SchedulerEvent::ClockChanged, monotonic);
-            assert!(scheduler.is_due(RefreshDomain::PowerPlanCheck, monotonic));
-            let instant = format!("2026-05-29T{hour:02}:30:00Z");
-            let clock = clock("UTC", &instant);
-            assert_eq!(
-                current_decision_at(&settings, clock.local()).is_some(),
-                active
-            );
-            let delay = next_change_delay(&settings, &clock).unwrap();
-            assert!(!delay.is_zero());
-            scheduler.schedule_after(RefreshDomain::PowerPlanCheck, monotonic, delay);
-            assert!(!scheduler.is_due(RefreshDomain::PowerPlanCheck, monotonic));
-        }
+    fn resolution_failure_discards_a_partial_deadline() {
+        let settings = ByTimeSettings {
+            enabled: true,
+            rules: vec![friday_rule()],
+        };
+        let mut calls = 0;
+        let result = next_change_at(&settings, date(2026, 5, 29), |civil| {
+            calls += 1;
+            if calls == 1 {
+                Ok(Some(Offset::UTC.to_timestamp(civil).unwrap()))
+            } else {
+                Err("unreadable boundary")
+            }
+        });
+        assert_eq!(result, Err("unreadable boundary"));
+        assert_eq!(calls, 2);
     }
 }
