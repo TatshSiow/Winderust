@@ -43,13 +43,17 @@ pub fn working_tree(root: &Path) -> Files {
         }
     }
     let mut files = Files::new();
-    for dir in ["src", "tests"] {
-        add(root, &root.join(dir), &mut files);
+    for dir in ["src", "tests", "crates"] {
+        if root.join(dir).exists() {
+            add(root, &root.join(dir), &mut files);
+        }
     }
-    files.insert(
-        "build.rs".into(),
-        fs::read_to_string(root.join("build.rs")).unwrap(),
-    );
+    if root.join("build.rs").exists() {
+        files.insert(
+            "build.rs".into(),
+            fs::read_to_string(root.join("build.rs")).unwrap(),
+        );
+    }
     files
 }
 
@@ -69,6 +73,7 @@ pub fn reviewed_tree(commit: &str) -> Files {
             "src",
             "tests",
             "build.rs",
+            "crates",
         ])
         .output()
         .unwrap();
@@ -103,6 +108,7 @@ pub fn reviewed_tree(commit: &str) -> Files {
 
 #[derive(Default)]
 pub struct Index {
+    libraries: BTreeSet<&'static str>,
     pub modules: BTreeSet<String>,
     pub owners: BTreeMap<String, Vec<String>>,
     pub files: BTreeMap<String, (String, String)>,
@@ -228,11 +234,27 @@ impl Index {
     }
 
     pub fn parse(files: &Files) -> Self {
+        Self::parse_products(files, crate::packages::PRODUCTS)
+    }
+
+    pub(super) fn parse_products(files: &Files, products: &[crate::packages::Product]) -> Self {
         let mut index = Index::default();
-        for &(name, _, file) in ROOTS {
+        for &(name, kind, file) in products.iter().flat_map(|p| p.roots) {
+            if kind == "lib" && files.contains_key(file) {
+                index.libraries.insert(name);
+            }
+        }
+        for &(name, _, file) in products.iter().flat_map(|p| p.roots) {
+            // The current Cargo metadata check requires every registered target.
+            // A reviewed commit can predate the addition of a library.
+            if file.starts_with("crates/") && !files.contains_key(file) {
+                continue;
+            }
             Walker {
                 files,
                 index: &mut index,
+                entry: name,
+                directory: file.rsplit_once('/').map_or("", |(parent, _)| parent),
                 module: name.into(),
                 file: file.into(),
                 caller: "module".into(),
@@ -341,6 +363,8 @@ impl Index {
 struct Walker<'a> {
     files: &'a Files,
     index: &'a mut Index,
+    entry: &'static str,
+    directory: &'static str,
     module: String,
     file: String,
     caller: String,
@@ -547,6 +571,27 @@ impl Walker<'_> {
         self.visit_file(&file);
     }
 
+    // Library roots are registered under their logical module name. Resolve
+    // crate-relative paths inside the member before following local aliases.
+    fn qualify(&self, path: String) -> String {
+        if self.index.libraries.is_empty() {
+            return path;
+        }
+        if self.index.libraries.contains(self.entry) {
+            if let Some(local) = path.strip_prefix("crate::") {
+                return format!("crate::{}::{local}", self.entry);
+            }
+        }
+        if self
+            .index
+            .libraries
+            .contains(path.split("::").next().unwrap())
+        {
+            return format!("crate::{path}");
+        }
+        path
+    }
+
     fn reference(&self, path: String, span: Span) -> Reference {
         Reference {
             module: self.module.clone(),
@@ -554,7 +599,7 @@ impl Walker<'_> {
             file: self.file.clone(),
             line: span.start().line,
             config: self.config.clone(),
-            path,
+            path: self.qualify(path),
         }
     }
 
@@ -595,7 +640,7 @@ impl Walker<'_> {
         ) {
             path.clone()
         } else {
-            absolute(&self.module, &path)
+            absolute(&self.module, &self.qualify(path.clone()))
         };
         if alias == "*" {
             self.index
@@ -700,6 +745,8 @@ impl<'ast> Visit<'ast> for Walker<'_> {
         let mut child = Walker {
             files: self.files,
             index: self.index,
+            entry: self.entry,
+            directory: self.directory,
             module,
             file: self.file.clone(),
             config: self.config.clone(),
@@ -711,7 +758,17 @@ impl<'ast> Visit<'ast> for Walker<'_> {
                 child.visit_item(item)
             }
         } else {
-            child.file = format!("src/{}.rs", child.module.replace("::", "/"));
+            let relative = child
+                .module
+                .strip_prefix(self.entry)
+                .unwrap()
+                .trim_start_matches("::");
+            let module_path = Path::new(self.directory).join(relative.replace("::", "/"));
+            child.file = module_path
+                .with_extension("rs")
+                .to_str()
+                .unwrap()
+                .replace('\\', "/");
             if let Some(attr) = m.attrs.iter().find(|a| a.path().is_ident("path")) {
                 let syn::Meta::NameValue(value) = &attr.meta else {
                     panic!("invalid path on {}", m.ident)
@@ -736,7 +793,11 @@ impl<'ast> Visit<'ast> for Walker<'_> {
                 );
             }
             if !self.files.contains_key(&child.file) {
-                child.file = format!("src/{}/mod.rs", child.module.replace("::", "/"));
+                child.file = module_path
+                    .join("mod.rs")
+                    .to_str()
+                    .unwrap()
+                    .replace('\\', "/");
             }
             child.read();
         }

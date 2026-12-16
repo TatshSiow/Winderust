@@ -11,15 +11,15 @@ use std::{
 #[cfg(test)]
 mod tests;
 
-struct Product {
+pub(super) struct Product {
     manifest: &'static str,
     owner: &'static str,
-    roots: &'static [(&'static str, &'static str, &'static str)],
+    pub(super) roots: &'static [(&'static str, &'static str, &'static str)],
 }
 
 // The host still contains all components. An extracted member needs its own
 // manifest, logical owner and scanned entry points before it can be used.
-const PRODUCTS: &[Product] = &[Product {
+pub(super) const PRODUCTS: &[Product] = &[Product {
     manifest: "Cargo.toml",
     owner: "host",
     roots: source::ROOTS,
@@ -92,6 +92,18 @@ fn canonical(path: &Path) -> Result<PathBuf, String> {
 
 fn check_member(root: &Path, product: &Product, package: &Package) -> Result<(), String> {
     let name = product.manifest;
+    if name != "Cargo.toml" {
+        let directory = Path::new(name).parent().unwrap();
+        if !directory.starts_with("crates")
+            || !product.roots.iter().all(|&(module, _, path)| {
+                !module.is_empty()
+                    && Path::new(path).starts_with(directory)
+                    && policy::owner(module) == product.owner
+            })
+        {
+            return Err(format!("unscanned member or mismatched owner in {name}"));
+        }
+    }
     let mut expected: BTreeSet<_> = product
         .roots
         .iter()

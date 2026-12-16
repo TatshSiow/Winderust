@@ -2,6 +2,11 @@ param([string]$BaseCommit = $env:WINDERUST_ARCHITECTURE_BASE)
 
 $ErrorActionPreference = 'Stop'
 
+$productSources = @('src', 'tests', 'build.rs')
+if (Test-Path -LiteralPath 'crates' -PathType Container) {
+    $productSources += 'crates'
+}
+
 function Assert-NoUnexpectedWriter {
     param(
         [string]$Mechanism,
@@ -9,7 +14,7 @@ function Assert-NoUnexpectedWriter {
         [string]$AllowedLocationPattern
     )
 
-    $matches = @(& rg -n -S --glob '*.rs' $ApiPattern src tests build.rs)
+    $matches = @(& rg -n -S --no-ignore --hidden --glob '*.rs' $ApiPattern @productSources)
     $searchExitCode = $LASTEXITCODE
     if ($searchExitCode -gt 1) {
         throw "Source search failed for $Mechanism with exit code $searchExitCode."

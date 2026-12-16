@@ -7,9 +7,9 @@ const ROOT: Product = Product {
     roots: &[("", "lib", "src/lib.rs")],
 };
 const CHILD: Product = Product {
-    manifest: "child/Cargo.toml",
+    manifest: "crates/child/Cargo.toml",
     owner: "model",
-    roots: &[("", "lib", "child/src/lib.rs")],
+    roots: &[("config", "lib", "crates/child/src/lib.rs")],
 };
 const FORBIDDEN: &[Product] = &[
     Product {
@@ -18,6 +18,7 @@ const FORBIDDEN: &[Product] = &[
     },
     Product {
         owner: "app",
+        roots: &[("application", "lib", "crates/child/src/lib.rs")],
         ..CHILD
     },
 ];
@@ -38,13 +39,13 @@ fn workspace(deps: &str, child_deps: &str) -> tempfile::TempDir {
     let mut manifest: toml::Table = include_str!("../../../../Cargo.toml").parse().unwrap();
     manifest.retain(|key, _| key == "workspace");
     let workspace = manifest["workspace"].as_table_mut().unwrap();
-    workspace.insert("members".into(), vec!["child"].into());
+    workspace.insert("members".into(), vec!["crates/child"].into());
     workspace.insert("exclude".into(), vec!["outside"].into());
     workspace["package"]["version"] = "1.0.0".into();
     let header = toml::to_string(&manifest).unwrap();
     for (path, name, prefix, dependencies) in [
         ("", "parent", header.as_str(), deps),
-        ("child", "child", "", child_deps),
+        ("crates/child", "child", "", child_deps),
     ] {
         let package = root.join(path);
         fs::create_dir_all(package.join("src")).unwrap();
@@ -93,7 +94,7 @@ fn dependencies_follow_the_manifest_across_renames_kinds_and_targets() {
         "target.'cfg(target_os = \"none\")'.dependencies",
     ] {
         let dir = workspace(
-            &format!("[{table}]\nalias = {{ package='child', path='./child' }}"),
+            &format!("[{table}]\nalias = {{ package='child', path='./crates/child' }}"),
             "",
         );
         let root = dir.path();
@@ -110,7 +111,7 @@ fn dependencies_follow_the_manifest_across_renames_kinds_and_targets() {
 #[test]
 fn optional_edges_are_checked_before_and_after_activation() {
     let dir = workspace(
-        "[dependencies]\nalias = { package='child', path='child', optional=true }",
+        "[dependencies]\nalias = { package='child', path='crates/child', optional=true }",
         "",
     );
     let root = dir.path();
@@ -153,8 +154,8 @@ fn excluded_local_packages_fail_before_and_after_activation() {
 #[test]
 fn an_allowed_reverse_dev_edge_still_forms_a_package_cycle() {
     let dir = workspace(
-        "[dependencies]\nchild = { path='child' }",
-        "[dev-dependencies]\nparent = { path='..' }",
+        "[dependencies]\nchild = { path='crates/child' }",
+        "[dev-dependencies]\nparent = { path='../..' }",
     );
     let root = dir.path();
     let peers = [
@@ -169,7 +170,7 @@ fn an_allowed_reverse_dev_edge_still_forms_a_package_cycle() {
 
 #[test]
 fn incomplete_resolution_cannot_hide_package_edges() {
-    let dir = workspace("[dependencies]\nchild = { path='child' }", "");
+    let dir = workspace("[dependencies]\nchild = { path='crates/child' }", "");
     let mut data = metadata(dir.path(), &["--offline"]).unwrap();
     data.resolve.nodes.pop();
     let error = inspect(dir.path(), &[ROOT, CHILD], &data).unwrap_err();
@@ -181,8 +182,13 @@ fn unlisted_members_and_source_roots_are_rejected() {
     let dir = workspace("", "");
     let root = dir.path();
     reject(root, &[ROOT], "workspace members");
-    fs::create_dir(root.join("child/src/bin")).unwrap();
-    fs::write(root.join("child/src/bin/extra.rs"), "fn main() {}").unwrap();
+    let mislabeled = Product {
+        owner: "desktop",
+        ..CHILD
+    };
+    reject(root, &[ROOT, mislabeled], "mismatched owner");
+    fs::create_dir(root.join("crates/child/src/bin")).unwrap();
+    fs::write(root.join("crates/child/src/bin/extra.rs"), "fn main() {}").unwrap();
     reject(root, &[ROOT, CHILD], "unmapped target");
 }
 
@@ -211,7 +217,7 @@ fn copied_versions_and_unrelated_workspace_flags_do_not_prove_inheritance() {
 fn inherited_clippy_policy_requires_a_safety_rationale() {
     let dir = workspace("", "");
     let root = dir.path();
-    let source = root.join("child/src/lib.rs");
+    let source = root.join("crates/child/src/lib.rs");
     let args = [
         "clippy",
         "--locked",
@@ -241,4 +247,89 @@ fn inherited_clippy_policy_requires_a_safety_rationale() {
     .unwrap();
     let repaired = cargo(root, &args);
     assert!(repaired.status.success(), "{repaired:?}");
+}
+
+#[test]
+fn desktop_member_checks_the_query_and_rejects_control_and_native_bypasses() {
+    // Exercise the actual member manifest and its nested source file. Never
+    // build an executable or run an invalid writer.
+    let dir = workspace(
+        "",
+        "[dependencies]\napplication = { package='parent', path='../..' }",
+    );
+    let root = dir.path();
+    let products = [
+        Product {
+            roots: &[("application", "lib", "src/lib.rs")],
+            ..ROOT
+        },
+        Product {
+            owner: "desktop",
+            roots: &[("ui", "lib", "crates/child/src/lib.rs")],
+            ..CHILD
+        },
+    ];
+    fs::write(
+        root.join("src/lib.rs"),
+        "mod control { pub fn write() {} } pub fn read_current() -> Option<bool> { Some(true) }",
+    )
+    .unwrap();
+    fs::write(root.join("crates/child/src/lib.rs"), "pub mod view;").unwrap();
+    let view = root.join("crates/child/src/view.rs");
+    let scan = |code: &str| {
+        fs::write(&view, code).unwrap();
+        crate::Graph::scan(&source::Index::parse_products(
+            &source::working_tree(root),
+            &products,
+        ))
+    };
+    let check = || cargo(root, &["check", "--offline", "--locked", "--workspace"]);
+    let clean = scan("pub fn show() -> Option<bool> { application::read_current() }");
+    assert!(clean.violations.is_empty());
+    assert!(clean.edges.contains_key(&("desktop".into(), "app".into())));
+    let valid = check();
+    assert!(valid.status.success(), "{valid:?}");
+    let data = metadata(root, &["--offline"]).unwrap();
+    let allowed = inspect(root, &products, &data).unwrap();
+    assert_eq!(
+        allowed.resolved,
+        Edges::from([(CHILD.manifest.into(), ROOT.manifest.into())])
+    );
+    assert_eq!(allowed.declared, allowed.resolved);
+
+    // A local re-export must resolve back to the native symbol even when
+    // reached through the member's own crate:: path.
+    fs::write(
+        root.join("crates/child/src/lib.rs"),
+        "pub mod view; use windows_sys::Win32::System::Threading::SetPriorityClass as set;",
+    )
+    .unwrap();
+    let alias = scan("pub fn bypass() { let _ = crate::set; }");
+    assert!(alias
+        .violations
+        .keys()
+        .any(|key| key.contains("ui::view#bypass") && key.ends_with("SetPriorityClass")));
+    fs::write(root.join("crates/child/src/lib.rs"), "pub mod view;").unwrap();
+
+    for (bad, reason) in [
+        ("use control::write;", "E0432"),
+        ("pub use application::control::write;", "E0603"),
+        (
+            "use windows_sys::Win32::System::Threading::SetPriorityClass as set;",
+            "E0433",
+        ),
+    ] {
+        let dirty = scan(bad);
+        let rejected = check();
+        assert!(!rejected.status.success());
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains(reason),
+            "{rejected:?}"
+        );
+        if reason == "E0433" {
+            assert!(dirty.regressions(&clean).iter().any(|error| error
+                .contains("ui::view#module")
+                && error.contains("SetPriorityClass")));
+        }
+    }
 }
