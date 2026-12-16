@@ -19,14 +19,15 @@ use crate::{
             CpuLimiterActivation, CpuLimiterController, CpuLimiterTarget, CpuLimiterTargetError,
             CpuLimiterTargetObservation,
         },
-        process::{ProcessControlError, ProcessTargetKey},
-        suspension::{SuspensionError, SuspensionTarget},
+        process::ProcessTargetKey,
+        suspension::SuspensionTarget,
     },
     foreground::{
         process_failure_key,
         process_list::{power_profile_executable_path_key, verified_process_executable_path},
         ProcessInfo,
     },
+    process_values::SuspensionError,
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::CycleObservations,
 };
@@ -461,9 +462,11 @@ impl CpuLimiterManager {
     fn track_target_failure(&mut self, executable_path: &str, error: &CpuLimiterTargetError) {
         fn attributable_to_target(error: &CpuLimiterTargetError) -> bool {
             match error {
-                CpuLimiterTargetError::Job(SuspensionError::Recovery(_))
-                | CpuLimiterTargetError::Process(ProcessControlError::Recovery(_))
+                CpuLimiterTargetError::Job(
+                    SuspensionError::Recovery(_) | SuspensionError::IdentityUnavailable(_),
+                )
                 | CpuLimiterTargetError::Recovery(_) => false,
+                CpuLimiterTargetError::Process(cause) if !cause.is_target_failure() => false,
                 CpuLimiterTargetError::Rollback { cause, rollback } => {
                     attributable_to_target(cause) || attributable_to_target(rollback)
                 }
@@ -771,6 +774,7 @@ mod tests {
     use crate::config::ProcessRuleMode;
     use crate::control::suspension::SuspensionController;
     use crate::foreground::ProcessInfo;
+    use crate::process_values::ProcessControlError;
 
     fn limited_process(process_id: u32) -> (ProcessTargetKey, LimitedProcess) {
         let executable_path = Path::new(r"C:\Apps\encoder.exe").to_path_buf();
@@ -811,14 +815,21 @@ mod tests {
 
         let mut manager = CpuLimiterManager::default();
         let path = r"C:\Apps\encoder.exe";
-        let job =
-            CpuLimiterTargetError::Job(SuspensionError::Recovery(MUTATION_RECOVERY_BLOCKED.into()));
+        let job = SuspensionError::Recovery(MUTATION_RECOVERY_BLOCKED.into());
         let thread = CpuLimiterTargetError::Recovery(MUTATION_RECOVERY_BLOCKED.into());
+        let verification = ProcessControlError::IdentityUnavailable("thread fallback".into());
+        let unverified_job = SuspensionError::IdentityUnavailable("job membership".into());
         let cleanup = CpuLimiterTargetError::Rollback {
-            cause: Box::new(job.clone()),
-            rollback: Box::new(thread.clone()),
+            cause: Box::new(job.clone().into()),
+            rollback: Box::new(verification.clone().into()),
         };
-        for error in [job, thread, cleanup] {
+        for error in [
+            thread,
+            job.into(),
+            cleanup,
+            verification.into(),
+            unverified_job.clone().into(),
+        ] {
             assert!(error.should_report());
             manager.track_target_failure(path, &error);
         }
@@ -830,6 +841,9 @@ mod tests {
         };
         manager.track_target_failure(path, &mixed);
         assert!(!manager.failure_suppression.is_empty());
+        let history = manager.failure_suppression.clone();
+        manager.track_target_failure(path, &unverified_job.into());
+        assert_eq!(manager.failure_suppression, history);
         manager.track_target_failure(path, &SuspensionError::AccessDenied.into());
         assert!(
             manager

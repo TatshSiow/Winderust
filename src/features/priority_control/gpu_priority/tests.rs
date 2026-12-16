@@ -155,7 +155,7 @@ fn gpu_summary_counts_each_instance_once_through_reentry_and_pid_reuse() {
     let missing = Err(ProcessControlError::Unavailable(
         "GPU context unavailable".to_owned(),
     ));
-    let identity_unavailable = Err(ProcessControlError::Unavailable(
+    let identity_unavailable = Err(ProcessControlError::IdentityUnavailable(
         "GetProcessTimes(42) failed with error 5.".to_owned(),
     ));
     let access_denied = Err(ProcessControlError::AccessDenied(

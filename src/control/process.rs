@@ -235,23 +235,7 @@ impl ProcessIdentity {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum ProcessControlError {
-    #[error("{0}")]
-    AccessDenied(String),
-    #[error("Process exited.")]
-    ProcessExited,
-    /// A live target could not be verified. This says nothing about its capabilities.
-    #[error("{0}")]
-    IdentityUnavailable(String),
-    #[error("{0}")]
-    Unavailable(String),
-    /// A journal failure must never count against the target application's rules.
-    #[error("{0}")]
-    Recovery(String),
-    #[error("{0}")]
-    Failed(String),
-}
+pub(crate) use crate::process_values::ProcessControlError;
 
 impl ProcessControlError {
     pub(crate) fn is_mutation_recovery_blocked(&self) -> bool {
@@ -477,6 +461,7 @@ impl From<VerificationError> for ProcessControlError {
         match error {
             VerificationError::AccessDenied(reason) => Self::AccessDenied(reason),
             VerificationError::ProcessExited => Self::ProcessExited,
+            VerificationError::IdentityUnavailable(reason) => Self::IdentityUnavailable(reason),
             VerificationError::Unavailable(reason) => Self::Unavailable(reason),
             VerificationError::Failed(reason) => Self::Failed(reason),
         }
@@ -686,8 +671,17 @@ mod tests {
 
     #[test]
     fn identity_query_failures_require_positive_exit_evidence_for_cleanup() {
-        let unavailable =
-            ProcessControlError::Unavailable("path query failed with error 31".into());
+        let unavailable = ProcessControlError::from(VerificationError::IdentityUnavailable(
+            "path query failed with error 31".into(),
+        ));
+        assert!(matches!(
+            unavailable,
+            ProcessControlError::IdentityUnavailable(_)
+        ));
+        assert!(matches!(
+            ProcessControlError::from(VerificationError::Unavailable("no capability".into())),
+            ProcessControlError::Unavailable(_)
+        ));
         assert_eq!(
             classify_identity_failure(unavailable.clone(), Ok(true)),
             ProcessControlError::ProcessExited

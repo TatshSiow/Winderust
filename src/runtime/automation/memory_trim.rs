@@ -410,7 +410,10 @@ impl MemoryTrimManager {
                     );
                 }
                 Err(err) => {
-                    self.failure_suppression.record_key_failure(&*path_key);
+                    // An unverified open leaves this path unresolved without penalizing it.
+                    if err.is_target_failure() {
+                        self.failure_suppression.record_key_failure(&*path_key);
+                    }
                     unresolved_trim_paths.insert(path_key);
                     failures.record(process_id, process_name, err, action_log);
                 }

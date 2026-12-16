@@ -119,10 +119,11 @@ impl PriorityEfficiencyPlatform for FakePlatform {
             return Err(ProcessControlError::ProcessExited);
         }
         if self.unavailable_identity.pop_front() == Some(true) {
-            let error = crate::platform::windows::verified_process::VerificationError::Unavailable(
-                "injected identity comparison failure".into(),
-            );
-            return Err(priority_open_error(error.into()));
+            let error =
+                crate::platform::windows::verified_process::VerificationError::IdentityUnavailable(
+                    "injected identity comparison failure".into(),
+                );
+            return Err(error.into());
         }
         Ok((process.identity.clone(), target.id))
     }
@@ -165,7 +166,7 @@ impl PriorityEfficiencyPlatform for FakePlatform {
             if let Some(priority) = self.priority_drift_on_begin_failure.take() {
                 self.processes.get_mut(process).unwrap().priority = priority;
             }
-            return Err(ProcessControlError::Failed(
+            return Err(ProcessControlError::Recovery(
                 "injected priority begin failure".to_owned(),
             ));
         }
@@ -191,7 +192,7 @@ impl PriorityEfficiencyPlatform for FakePlatform {
         _expected: PowerThrottlingState,
     ) -> Result<Self::RecoveryIntent, ProcessControlError> {
         if std::mem::take(&mut self.fail_next_power_begin) || self.recovery_helper_exited {
-            return Err(ProcessControlError::Failed(
+            return Err(ProcessControlError::Recovery(
                 "injected power begin failure".to_owned(),
             ));
         }
@@ -2691,7 +2692,10 @@ fn uncertain_identity_on_release_or_journal_recheck_preserves_both_baselines() {
         assert!(controller.platform.events.is_empty());
         for failure in &failed.failures {
             if journal_failed {
-                assert!(failure.error.to_string().contains("begin failure"));
+                assert!(matches!(
+                    &failure.error,
+                    ProcessControlError::Recovery(message) if message.contains("begin failure")
+                ));
             } else {
                 assert!(matches!(
                     failure.error,

@@ -283,17 +283,6 @@ pub(crate) trait PriorityEfficiencyPlatform {
 #[derive(Default)]
 pub(crate) struct WindowsPriorityEfficiencyPlatform;
 
-// Acquisition only verifies a process. Power throttling support is checked later,
-// on that verified handle, and its Unavailable result must stay distinct.
-fn priority_open_error(error: ProcessControlError) -> ProcessControlError {
-    match error {
-        ProcessControlError::Unavailable(reason) => {
-            ProcessControlError::IdentityUnavailable(reason)
-        }
-        other => other,
-    }
-}
-
 impl PriorityEfficiencyPlatform for WindowsPriorityEfficiencyPlatform {
     type Process = WinHandle;
     type RecoveryIntent = RecoveryIntent;
@@ -304,7 +293,6 @@ impl PriorityEfficiencyPlatform for WindowsPriorityEfficiencyPlatform {
         allow_cross_session_process_control: bool,
     ) -> Result<(ProcessIdentity, Self::Process), ProcessControlError> {
         acquire_set_information(target, allow_cross_session_process_control)
-            .map_err(priority_open_error)
     }
 
     fn query_priority(&mut self, process: &Self::Process) -> Result<u32, ProcessControlError> {

@@ -504,10 +504,12 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
                             },
                         )
                     }
-                    CpuAllocationApplyError::Target(primary @ ProcessControlError::Recovery(_))
-                        if release.failures.iter().all(|failure| {
-                            matches!(failure.error, ProcessControlError::Recovery(_))
-                        }) =>
+                    CpuAllocationApplyError::Target(primary)
+                        if !primary.is_target_failure()
+                            && release
+                                .failures
+                                .iter()
+                                .all(|failure| !failure.error.is_target_failure()) =>
                     {
                         if primary.is_mutation_recovery_blocked()
                             && release
@@ -516,10 +518,20 @@ impl<P: CpuAllocationPlatform> CpuAllocationCoordinator<P> {
                                 .all(|failure| failure.error == primary)
                         {
                             CpuAllocationApplyError::Target(primary)
-                        } else {
+                        } else if matches!(primary, ProcessControlError::Recovery(_))
+                            || release.failures.iter().any(|failure| {
+                                matches!(failure.error, ProcessControlError::Recovery(_))
+                            })
+                        {
                             CpuAllocationApplyError::Target(ProcessControlError::Recovery(format!(
                                 "{primary} Restoration remains pending: {detail}"
                             )))
+                        } else {
+                            CpuAllocationApplyError::Target(
+                                ProcessControlError::IdentityUnavailable(format!(
+                                    "{primary} Restoration remains pending: {detail}"
+                                )),
+                            )
                         }
                     }
                     error => CpuAllocationApplyError::Target(ProcessControlError::Failed(format!(

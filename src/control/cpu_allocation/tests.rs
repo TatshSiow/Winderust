@@ -28,6 +28,7 @@ struct FakeProcessState {
 struct FakeState {
     exit_on_apply: bool,
     deny_open: bool,
+    open_failures: VecDeque<ProcessControlError>,
     denied_processes: BTreeSet<u32>,
     processes: BTreeMap<u32, FakeProcessState>,
     events: Vec<String>,
@@ -91,6 +92,9 @@ impl CpuAllocationPlatform for FakePlatform {
         allow_cross_session_process_control: bool,
     ) -> Result<(ProcessIdentity, Self::Process), ProcessControlError> {
         let mut state = self.state.borrow_mut();
+        if let Some(error) = state.open_failures.pop_front() {
+            return Err(error);
+        }
         if state.deny_open || state.denied_processes.contains(&target.key().id) {
             return Err(ProcessControlError::AccessDenied("open denied".into()));
         }

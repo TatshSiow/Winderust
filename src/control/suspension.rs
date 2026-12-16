@@ -19,29 +19,7 @@ use super::process::{
     ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum SuspensionError {
-    #[error("Access denied.")]
-    AccessDenied,
-    #[error("Process exited.")]
-    ProcessExited,
-    #[error("Operation not supported for this process.")]
-    NotSupported,
-    #[error("Windows Job Object freeze is unsupported.")]
-    Unsupported,
-    #[error("{0}")]
-    RetryPending(String),
-    #[error("{0}")]
-    Recovery(String),
-    #[error("{0}")]
-    Failed(String),
-}
-
-impl SuspensionError {
-    pub(crate) fn should_report(&self) -> bool {
-        !matches!(self, Self::RetryPending(_))
-    }
-}
+pub(crate) use crate::process_values::SuspensionError;
 
 pub(crate) fn suspension_error_message(error: &SuspensionError) -> String {
     error.to_string()
@@ -1144,9 +1122,12 @@ fn map_process_control_error(error: ProcessControlError) -> SuspensionError {
         ProcessControlError::AccessDenied(_) => SuspensionError::AccessDenied,
         ProcessControlError::ProcessExited => SuspensionError::ProcessExited,
         ProcessControlError::Recovery(message) => SuspensionError::Recovery(message),
-        ProcessControlError::IdentityUnavailable(_)
-        | ProcessControlError::Unavailable(_)
-        | ProcessControlError::Failed(_) => SuspensionError::Failed(error.to_string()),
+        ProcessControlError::IdentityUnavailable(reason) => {
+            SuspensionError::IdentityUnavailable(reason)
+        }
+        ProcessControlError::Unavailable(reason) | ProcessControlError::Failed(reason) => {
+            SuspensionError::Failed(reason)
+        }
     }
 }
 
@@ -1170,6 +1151,19 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn suspension_distinguishes_unverified_identity_from_unavailable_operations() {
+        let reason = "query failed";
+        assert_eq!(
+            map_process_control_error(ProcessControlError::IdentityUnavailable(reason.into())),
+            SuspensionError::IdentityUnavailable(reason.into())
+        );
+        assert_eq!(
+            map_process_control_error(ProcessControlError::Unavailable(reason.into())),
+            SuspensionError::Failed(reason.into())
+        );
+    }
 
     #[derive(Default)]
     struct FakeState {

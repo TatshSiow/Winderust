@@ -535,6 +535,49 @@ fn blocked_affinity_change_and_withdrawal_remain_one_recovery_failure() {
 }
 
 #[test]
+fn unverified_affinity_change_retains_cleanup_and_reports_both_errors() {
+    use ProcessControlError::{Failed, IdentityUnavailable, Recovery};
+
+    let detail = "apply identity unreadable Restoration remains pending: cleanup failed";
+    for (cleanup, expected) in [
+        (
+            IdentityUnavailable("cleanup failed".into()),
+            IdentityUnavailable(detail.into()),
+        ),
+        (Recovery("cleanup failed".into()), Recovery(detail.into())),
+        (Failed("cleanup failed".into()), Failed(detail.into())),
+    ] {
+        let mut coordinator = coordinator();
+        let owner = ControlOwner::AdaptiveEngine;
+        apply(&mut coordinator, owner, reduce(1, false));
+        let managed = process_state(&coordinator).affinity;
+        {
+            let mut state = coordinator.platform.state.borrow_mut();
+            state.events.clear();
+            state.open_failures.extend([
+                IdentityUnavailable("apply identity unreadable".into()),
+                cleanup,
+            ]);
+        }
+        let result = coordinator.apply_policy_claim(
+            &mut CpuSetInventory::default(),
+            Ok(&test_topology()),
+            claim(owner, reduce(2, false), 7),
+            true,
+        );
+        assert_eq!(result, Err(CpuAllocationApplyError::Target(expected)));
+        assert!(coordinator.platform.state.borrow().events.is_empty());
+        assert_eq!(process_state(&coordinator).affinity, managed);
+        assert!(coordinator.has_pending_release_retry());
+
+        let retry = coordinator.reconcile_pending(Ok(&test_topology()), true, true);
+        assert_eq!(retry.releases.restored_owners, [owner]);
+        assert_eq!(process_state(&coordinator).affinity, 0b1111);
+        assert!(!coordinator.has_managed_state());
+    }
+}
+
+#[test]
 fn guard_read_error_withdraws_previous_assignment_and_retries_failed_restore() {
     let mut coordinator = coordinator();
     let owner = ControlOwner::AdaptiveEngine;

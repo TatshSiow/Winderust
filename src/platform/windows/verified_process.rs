@@ -23,6 +23,8 @@ pub(crate) enum VerificationError {
     #[error("Process exited.")]
     ProcessExited,
     #[error("{0}")]
+    IdentityUnavailable(String),
+    #[error("{0}")]
     Unavailable(String),
     #[error("{0}")]
     Failed(String),
@@ -185,13 +187,32 @@ fn open_identified_process(
     Ok((target, handle))
 }
 
+// The live regression may withhold positive evidence for its own child on the
+// current test thread. It cannot turn a mismatch or a failed lookup into success.
+#[cfg(test)]
+thread_local! {
+    static UNVERIFIED_CHILD: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_unavailable_identity<R>(id: u32, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<u32>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            UNVERIFIED_CHILD.set(self.0);
+        }
+    }
+    let _reset = Reset(UNVERIFIED_CHILD.replace(Some(id)));
+    f()
+}
+
 fn validate_identity_observation(
     target: &ProcessActionTarget,
     creation: Result<u64, u32>,
     path: impl FnOnce() -> Result<PathBuf, u32>,
 ) -> Result<u64, VerificationError> {
     let unavailable = |operation: &str, code| {
-        VerificationError::Unavailable(format!(
+        VerificationError::IdentityUnavailable(format!(
             "{operation}({}) failed with error {code}.",
             target.id
         ))
@@ -203,6 +224,8 @@ fn validate_identity_observation(
     let path = path().map_err(|code| unavailable("QueryFullProcessImageNameW", code))?;
     let same =
         super::executable_identity::WindowsIdentity.try_same_path(&path, &target.executable_path);
+    #[cfg(test)]
+    let same = same.filter(|matched| !matched || UNVERIFIED_CHILD.get() != Some(target.id));
     verified_generation(target.id, creation, same)
 }
 
@@ -214,7 +237,7 @@ fn verified_generation(
     match same_path {
         Some(true) => Ok(creation),
         Some(false) => Err(VerificationError::ProcessExited),
-        None => Err(VerificationError::Unavailable(format!(
+        None => Err(VerificationError::IdentityUnavailable(format!(
             "Could not compare executable paths for process {id}."
         ))),
     }
@@ -296,7 +319,10 @@ mod tests {
     #[test]
     fn uncertain_path_preserves_the_claim_unless_the_handle_confirms_exit() {
         let unavailable = verified_generation(42, 7, None).unwrap_err();
-        assert!(matches!(unavailable, VerificationError::Unavailable(_)));
+        assert!(matches!(
+            unavailable,
+            VerificationError::IdentityUnavailable(_)
+        ));
         assert_eq!(
             classify_identity_failure(unavailable.clone(), Ok(false)),
             unavailable
@@ -319,11 +345,11 @@ mod tests {
             is_service_account: None,
         };
         assert!(
-            matches!(validate_identity_observation(&target, Err(5), || panic!("no path query after timing failure")), Err(VerificationError::Unavailable(message)) if message.contains("5"))
+            matches!(validate_identity_observation(&target, Err(5), || panic!("no path query after timing failure")), Err(VerificationError::IdentityUnavailable(message)) if message.contains("5"))
         );
         assert!(matches!(
             validate_identity_observation(&target, Ok(7), || Err(5)),
-            Err(VerificationError::Unavailable(_))
+            Err(VerificationError::IdentityUnavailable(_))
         ));
         assert_eq!(
             validate_identity_observation(&target, Ok(8), || panic!("known replacement")),

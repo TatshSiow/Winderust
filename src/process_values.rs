@@ -1,6 +1,57 @@
-//! Shared catalog and sample values. A row alone never authorizes a process operation.
+//! Shared process values and typed errors. A row alone never authorizes a process operation.
 use crate::config::ProcessPrioritySetting;
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Instant};
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ProcessControlError {
+    #[error("{0}")]
+    AccessDenied(String),
+    #[error("Process exited.")]
+    ProcessExited,
+    /// A live target could not be verified. This says nothing about its capabilities.
+    #[error("{0}")]
+    IdentityUnavailable(String),
+    #[error("{0}")]
+    Unavailable(String),
+    /// A journal failure must never count against the target application's rules.
+    #[error("{0}")]
+    Recovery(String),
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl ProcessControlError {
+    /// Unverified identity and a failed journal are not failures of the target.
+    pub(crate) fn is_target_failure(&self) -> bool {
+        !matches!(self, Self::IdentityUnavailable(_) | Self::Recovery(_))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum SuspensionError {
+    #[error("Access denied.")]
+    AccessDenied,
+    #[error("Process exited.")]
+    ProcessExited,
+    #[error("Operation not supported for this process.")]
+    NotSupported,
+    #[error("Windows Job Object freeze is unsupported.")]
+    Unsupported,
+    #[error("{0}")]
+    RetryPending(String),
+    #[error("{0}")]
+    Recovery(String),
+    #[error("{0}")]
+    IdentityUnavailable(String),
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl SuspensionError {
+    pub(crate) fn should_report(&self) -> bool {
+        !matches!(self, Self::RetryPending(_))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessInfo {

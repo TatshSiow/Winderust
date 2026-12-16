@@ -1322,7 +1322,7 @@ mod tests {
         ) -> Result<(ProcessIdentity, Self::Process), ProcessControlError> {
             self.process_opens += 1;
             if self.take_failure(FakeFailure::IdentityUnavailable) {
-                return Err(ProcessControlError::Unavailable(
+                return Err(ProcessControlError::IdentityUnavailable(
                     "identity unavailable".into(),
                 ));
             }
@@ -1817,7 +1817,7 @@ mod tests {
             .fail_next(FakeFailure::IdentityUnavailable);
         assert!(matches!(
             controller.apply_policy_claim(&mut inventory, policy.clone(), true),
-            Err(ProcessControlError::Unavailable(_))
+            Err(ProcessControlError::IdentityUnavailable(_))
         ));
         assert_eq!(controller.platform.thread_opens, 0);
         let mut adaptive = policy;
