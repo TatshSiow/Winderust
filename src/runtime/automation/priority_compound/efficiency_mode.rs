@@ -102,7 +102,16 @@ impl EfficiencyModeManager {
             observations,
         ) {
             Selection::Disabled(reason) => {
-                return self.disabled_snapshot(controller, action_log, process_priority, reason)
+                // Switching off Efficiency Mode can leave Process Priority active on the same pass.
+                let replacement = (automation_enabled && !settings.enabled)
+                    .then_some((process_guard, allow_cross_session_process_control));
+                return self.disabled_snapshot(
+                    controller,
+                    action_log,
+                    process_priority,
+                    replacement,
+                    reason,
+                );
             }
             Selection::Paused(reason, error) => {
                 return self.paused_snapshot(
@@ -265,9 +274,12 @@ impl EfficiencyModeManager {
     fn withdraw(
         controller: &mut PriorityEfficiencyController<impl PriorityEfficiencyPlatform>,
         process_priority: Option<ProcessPriorityHandoff<'_>>,
+        replacement: Option<(&ProcessGuardSettings, bool)>,
     ) -> PriorityEfficiencyReleaseSummary {
         match process_priority {
-            Some(handoff) => handoff.release_efficiency_mode(controller, &BTreeSet::new(), None),
+            Some(handoff) => {
+                handoff.release_efficiency_mode(controller, &BTreeSet::new(), replacement)
+            }
             None => controller.release_all_efficiency_policy(ControlOwner::EfficiencyMode),
         }
     }
@@ -277,11 +289,12 @@ impl EfficiencyModeManager {
         controller: &mut PriorityEfficiencyController<impl PriorityEfficiencyPlatform>,
         action_log: &mut ActionLog,
         process_priority: Option<ProcessPriorityHandoff<'_>>,
+        replacement: Option<(&ProcessGuardSettings, bool)>,
         reason_key: &str,
     ) -> EfficiencyModeSnapshot {
         self.non_release_failures = EfficiencyModeFailures::default();
         self.record_policy_release(
-            Self::withdraw(controller, process_priority),
+            Self::withdraw(controller, process_priority, replacement),
             action_log,
             reason_key,
         );
@@ -305,7 +318,7 @@ impl EfficiencyModeManager {
             ..Default::default()
         };
         self.record_policy_release(
-            Self::withdraw(controller, process_priority),
+            Self::withdraw(controller, process_priority, None),
             action_log,
             reason_key,
         );

@@ -75,4 +75,59 @@ impl BlockedHandoffFixture {
         assert!(c.managed_power.is_empty());
         assert_eq!(c.release_retry_delay(Instant::now()), None);
     }
+
+    pub(crate) fn assert_shadowed(&mut self) {
+        let c = &mut self.0;
+        let process = &c.platform.processes[&7];
+        assert_eq!(
+            c.priority_claims[&ControlOwner::ProcessPriority][&process.identity.key()].priority,
+            PriorityClassValue::BelowNormal
+        );
+        assert_eq!(
+            c.managed_priorities[&process.identity].owner,
+            ControlOwner::EfficiencyMode
+        );
+        assert_eq!(process.priority, IDLE_PRIORITY_CLASS);
+        let throttled = baseline_power().with_efficiency_enabled(true);
+        assert_eq!(process.power, throttled);
+        assert_eq!(
+            c.platform.events,
+            [Power(7, throttled), Priority(7, IDLE_PRIORITY_CLASS)]
+        );
+        c.platform.events.clear();
+        c.platform.open_sessions.clear();
+    }
+
+    pub(crate) fn assert_handed_off(&mut self) {
+        let c = &mut self.0;
+        let process = &c.platform.processes[&7];
+        assert_eq!(process.priority, ABOVE_NORMAL_PRIORITY_CLASS);
+        assert_eq!(process.power, baseline_power());
+        assert!(c.managed_power.is_empty() && c.power_claims.is_empty());
+        let owned = &c.managed_priorities[&process.identity];
+        assert_eq!(owned.owner, ControlOwner::ProcessPriority);
+        assert_eq!(owned.baseline, NORMAL_PRIORITY_CLASS);
+        assert_eq!(owned.expected, ABOVE_NORMAL_PRIORITY_CLASS);
+        assert!(owned.ownership == PropertyOwnership::Verified);
+        // Only the replacement and power restoration open the process.
+        assert_eq!(c.platform.open_sessions, [true, true]);
+        assert_eq!(
+            c.platform.events,
+            [
+                Priority(7, ABOVE_NORMAL_PRIORITY_CLASS),
+                Power(7, baseline_power())
+            ]
+        );
+        c.platform.events.clear();
+    }
+
+    pub(crate) fn assert_restored(&self) {
+        let c = &self.0;
+        assert_eq!(c.platform.processes[&7].priority, NORMAL_PRIORITY_CLASS);
+        assert_eq!(c.platform.processes[&7].power, baseline_power());
+        assert!(!c.has_managed_state());
+        assert!(c.priority_claims.is_empty() && c.power_claims.is_empty());
+        assert_eq!(c.release_retry_delay(Instant::now()), None);
+        assert_eq!(c.platform.events, [Priority(7, NORMAL_PRIORITY_CLASS)]);
+    }
 }
