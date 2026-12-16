@@ -13,6 +13,8 @@ use crate::{
 
 mod catalog_facts;
 mod cpu_history;
+pub(crate) mod cpu_samples;
+pub(crate) mod dashboard_samples;
 mod window_owners;
 
 use cpu_history::sample_workload;

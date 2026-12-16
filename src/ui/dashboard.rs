@@ -8,8 +8,8 @@ use crate::application::dashboard_values::{
     cpu_frequency_label, io_rate_label, memory_available_value_label, memory_range_label,
     memory_usage_value_label, metric_value_parts, usage_percentage_label,
 };
-use crate::backend::dashboard_metrics::{ChargingStatus, Sample, SampleTimestamp, MAX_SAMPLE_GAP};
 use crate::memory_units::capacity_label;
+use crate::metric_values::{ChargingStatus, Sample, SampleTimestamp, MAX_SAMPLE_GAP};
 use crate::platform::windows::local_clock::local_time;
 use cpui::{
     accesskit::Role, Color, Container, Key, Painter, Path, Rect, Sizing, StrokeStyle, Style, Theme,

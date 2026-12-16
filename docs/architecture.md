@@ -389,6 +389,22 @@ and limits of source analysis.
 - [CPU history](../src/runtime/observations/cpu_history.rs) requires consecutive observations
   of the same process generations. Missing samples clear continuity. Each consumer keeps its
   own history. Normalization requests the processor count only for a matching pair.
+- [Metric values](../src/metric_values.rs) belong to Model. Dashboard, preview and automation
+  share the snapshot types and gap limit. Each reader owns its sampling history.
+- Observe computes [CPU intervals and frequencies](../src/runtime/observations/cpu_samples.rs)
+  and [Dashboard and process I/O rates](../src/runtime/observations/dashboard_samples.rs)
+  from supplied counters, identities and timestamps. It also checks page arithmetic,
+  maps charging status and decides when a gap invalidates a sample.
+- Winread owns the [processor queries](../src/cpu.rs) and
+  [Dashboard providers](../src/backend/dashboard_metrics.rs). It validates the processor
+  index domain and network interface flags and manages native counters, handles and tables.
+  A processor group change resets both the active query and its history. A process entry
+  keeps its I/O history with the optional handle so eviction removes both together. Reopening
+  the handle requires a matching creation time to reuse the counters.
+- Two Desktop paths still reach these Windows readers directly. The [reader](../src/ui.rs)
+  constructs and samples `DashboardMetrics`. The [processor grid](../src/ui/cpu_pages/processor_grid.rs)
+  requests live clocks. These remain Desktop integration work. The source inventory can
+  record a constructor without resolving every method on an inferred local.
 - [Input tracking](../src/activity/input_tracker.rs) owns the event values and timestamps.
   Runtime owns [hook lifetime](../src/activity/input_hook.rs). [Runtime tests](../src/runtime/observation_tests.rs)
   exercise managers, native reads and the live profiler without importing them into Observe.

@@ -78,6 +78,20 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn process_counter_regression_is_unavailable() {
+        let now = Instant::now();
+        let previous = ProcessCpuSample {
+            cpu_time_100ns: 20,
+            sampled_at: now,
+        };
+        let current = ProcessCpuSample {
+            cpu_time_100ns: 10,
+            sampled_at: now + Duration::from_secs(1),
+        };
+        assert_eq!(process_cpu_time_percent(previous, current, 1), None);
+    }
+
+    #[test]
     fn normalization_requires_consecutive_samples_from_the_same_generation() {
         let start = Instant::now();
         let mut history = ForegroundCpuHistory::default();

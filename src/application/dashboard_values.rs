@@ -1,5 +1,5 @@
-use crate::backend::dashboard_metrics::MemoryUsageSnapshot;
 use crate::memory_units::{capacity_label, capacity_parts};
+use crate::metric_values::MemoryUsageSnapshot;
 use rust_i18n::t;
 
 pub(crate) fn metric_value_parts(label: &str) -> (&str, &str) {

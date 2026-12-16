@@ -148,8 +148,16 @@ errors from retained-handle operations as failures. For example, [SetProcessAffi
 
 `src/cpu.rs::CpuUsageMonitor` uses [GetActiveProcessorGroupCount](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getactiveprocessorgroupcount) to select its total CPU counter. On one group, [GetSystemTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getsystemtimes) supplies cumulative times with idle included in kernel time. On multiple groups, GetSystemTimes is limited to the primary group on systems with more than 64 logical processors. Winderust uses the [system-wide Processor Information counter](https://learn.microsoft.com/en-us/windows/win32/perfctrs/using-the-perflib-functions-to-consume-counter-data) `\Processor Information(_Total)\% Processor Time` via [PdhAddEnglishCounterW](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhaddenglishcounterw). An unknown group count or an unavailable aggregate reports unknown usage. A group count change discards the baseline, and the grouped counter needs [two collections](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhgetformattedcountervalue) after startup or failure. Grouped selection and recovery were verified with simulated groups, and the PDH counter was exercised on a single-group host.
 
-`src/cpu.rs::PerProcessorUsageMonitor` collects valid per-processor deltas into a complete vector or returns
-unavailable. Its NT collector and processor index domain are unchanged.
+`src/cpu.rs::PerProcessorUsageMonitor` reads the NT records in processor order.
+[Observe](../src/runtime/observations/cpu_samples.rs) calculates the deltas. A failed or empty
+per-processor read discards the baseline. A changed length or one invalid interval makes the
+whole vector unavailable and primes the next interval. A failed single-group system read
+retains the preceding cumulative counters while the group stays the same.
+
+Observe also calculates effective frequency and averages nonzero current and maximum MHz
+independently. Winread selects the query, primes PDH and checks its status. It requests power
+records only when the live frequency or base frequency is missing. Matching processor numbers
+to the active mask stays with the Windows records.
 
 - `src/backend/win_util.rs::WinHandle::process_times` returns creation and CPU counters from one [GetProcessTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes) call, preserving its native failure code. `src/control/process.rs` treats failed reads as unavailable rather than proof of exit.
 - `src/foreground/process_list.rs::query_process_image_path` preserves [QueryFullProcessImageNameW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew) errors. Successful path or creation mismatches remain identity failures.

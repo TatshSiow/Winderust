@@ -3924,13 +3924,10 @@ mod tests {
                 &t!("common.setup"),
             );
             content.0.navigate(Page::Dashboard);
-            content
-                .0
-                .dashboard
-                .record(crate::backend::dashboard_metrics::Sample {
-                    charging_status: crate::backend::dashboard_metrics::ChargingStatus::Charging,
-                    ..Default::default()
-                });
+            content.0.dashboard.record(crate::metric_values::Sample {
+                charging_status: crate::metric_values::ChargingStatus::Charging,
+                ..Default::default()
+            });
             surface.invalidate();
             context.frame(&mut surface, &mut content);
             let watchdog = Page::Watchdog.label();

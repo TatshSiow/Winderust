@@ -113,6 +113,12 @@ shows a dash while the rate is warming up or when no valid reading is available.
 
 ## Dashboard disk I/O
 
+Each Dashboard reader owns its own [sample history](../src/runtime/observations/dashboard_samples.rs).
+An interval longer than the [gap limit](../src/metric_values.rs) discards network history and
+causes the Windows provider to reopen and prime its CPU and disk queries. An interval exactly
+at the limit remains valid. PDH provides formatted rates and owns the interval inside the query.
+Observe preserves either valid direction and reports a total only when both are available.
+
 - `src/backend/dashboard_metrics.rs::DiskUsageMonitor` uses PDH English counters `\PhysicalDisk(_Total)\Disk Read Bytes/sec` and `\PhysicalDisk(_Total)\Disk Write Bytes/sec`. Dashboard reports total physical-disk throughput across all disks. Adaptive Processor Power samples process I/O separately through `IoUsageMonitor`. The Dashboard worker owns and closes the PDH query, primes rate counters, and rejects invalid samples.
 - Official references: https://learn.microsoft.com/en-us/windows-server/storage/storage-spaces/performance-history-for-drives and https://learn.microsoft.com/en-us/windows/win32/perfctrs/displaying-performance-data . No undocumented contract.
 
@@ -122,7 +128,12 @@ shows a dash while the rate is warming up or when no valid reading is available.
 
 ## Dashboard network rates
 
-`src/backend/dashboard_metrics.rs` keys network baselines by `MIB_IF_ROW2.InterfaceLuid.Value` and sums comparable per-interface `InOctets`/`OutOctets` deltas. Newly observed or reset interfaces establish a baseline; missing interfaces and failed/empty samples discard stale baselines. Loopback, down, and disconnected interfaces remain excluded. The interface index is not used because Windows can change it when an adapter is disabled/re-enabled. Reference: [MIB_IF_ROW2](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/ns-netioapi-mib_if_row2).
+[Winread](../src/backend/dashboard_metrics.rs) copies `InOctets` and `OutOctets` by
+`MIB_IF_ROW2.InterfaceLuid.Value` and releases the table. It excludes loopback, down and
+disconnected interfaces. Windows can change the interface index when an adapter is disabled
+and re-enabled. [Observe](../src/runtime/observations/dashboard_samples.rs) sums comparable
+per-interface deltas. A new or reset interface establishes a baseline. Missing interfaces and
+failed or empty samples discard stale baselines. See [MIB_IF_ROW2](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/ns-netioapi-mib_if_row2).
 
 [GetIfTable2](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-getiftable2)
 returns an owned [MIB_IF_TABLE2](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/ns-netioapi-mib_if_table2)
@@ -162,10 +173,11 @@ the copy to opaque RGBA for direct use in a CPUI bitmap.
 
 `src/backend/dashboard_metrics.rs::IoUsageMonitor` reads transfer counts with
 [GetProcessIoCounters](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getprocessiocounters)
-on a query-only handle. It keeps the last successful read and write counts
-with that handle. When a power-source wait releases the handle, the next
-sample compares the process creation time from
+on a query-only handle. Each PID entry holds that handle and a
+[process I/O baseline](../src/runtime/observations/dashboard_samples.rs).
+When a power-source wait releases the handle, the next sample supplies
+the process creation time from
 [GetProcessTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)
-before reusing the counters. A missing process, failed read or changed
-creation time requires a fresh baseline. Decreasing counters invalidate
-that process's interval.
+to Observe before reusing the counters. A missing process, failed read or changed
+creation time requires a fresh baseline. Decreasing counters invalidate only
+that process's interval. Observe uses the elapsed time between usable batches.
