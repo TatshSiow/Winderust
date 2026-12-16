@@ -16,9 +16,10 @@ use rust_i18n::t;
 use crate::{
     action_log::{ActionLog, ActionLogEntry, ActionLogSummaries},
     activity::{
-        activity_snapshot, input_tracker::InputActivityTracker, ActivityState,
-        ControllerActivityDetector, InputHook, InputHookConfig, InputHookEvents,
-        CONTROLLER_ACTIVITY_POLL_INTERVAL,
+        activity_snapshot,
+        input_hook::InputHook,
+        input_tracker::{InputActivityTracker, InputHookConfig, InputHookEvents},
+        ActivityState, ControllerActivityDetector, CONTROLLER_ACTIVITY_POLL_INTERVAL,
     },
     adaptive_engine_process::{
         AdaptiveEngineProcessManager, AdaptiveEngineProcessSnapshot, AdaptiveEngineProcessUpdate,

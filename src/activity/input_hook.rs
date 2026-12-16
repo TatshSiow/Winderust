@@ -22,6 +22,7 @@ use windows_sys::Win32::{
     },
 };
 
+use super::input_tracker::{InputHookConfig, InputHookEvents};
 use crate::{
     backend::diagnostics,
     platform::windows::message_loop::{MessageLoop, MessageLoopStartError},
@@ -41,20 +42,6 @@ type EventCallback = Box<dyn Fn(InputHookEvents) + Send>;
 
 thread_local! {
     static INPUT_EVENT_CALLBACK: Cell<Option<EventCallback>> = const { Cell::new(None) };
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct InputHookEvents {
-    pub keyboard: bool,
-    pub mouse: bool,
-    pub app_switch: bool,
-    pub mouse_click: bool,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct InputHookConfig {
-    pub keyboard: bool,
-    pub mouse: bool,
 }
 
 pub struct InputHook {
