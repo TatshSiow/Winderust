@@ -32,6 +32,7 @@ const MAP: &[(&str, &str)] = &[
     ("foreground", "winread"),
     ("foreground::process_list::ProtectedProcesses", "observe"),
     ("memory_units", "model"),
+    ("metric_values", "model"),
     ("platform::windows", "winread"),
     ("platform", "winread"),
     ("platform::windows::appearance", "desktop"),

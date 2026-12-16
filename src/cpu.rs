@@ -2,8 +2,6 @@ pub use crate::process_values::ProcessCpuSample;
 pub(crate) use crate::runtime::observations::{
     process_cpu_demand_percent, process_cpu_time_percent,
 };
-#[cfg(test)]
-use std::time::Instant;
 use std::{
     ffi::c_void,
     ptr::{null, null_mut},
@@ -31,20 +29,17 @@ use windows_sys::{
 
 use crate::{
     cpu_topology::CpuTopology,
+    metric_values::CpuUsageSnapshot,
+    runtime::observations::cpu_samples::{
+        CpuFrequencySample, CpuTimeCounters, PerProcessorHistory, SystemCpuHistory,
+    },
     win_util::{filetime_to_u64, wide_null},
 };
-
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct CpuUsageSnapshot {
-    pub percent: Option<f32>,
-    pub frequency_mhz: Option<u32>,
-    pub base_frequency_mhz: Option<u32>,
-}
 
 #[derive(Debug, Default)]
 pub struct CpuUsageMonitor {
     group_count: u16,
-    previous_times: Option<CpuTimeCounters>,
+    history: SystemCpuHistory,
     grouped_usage_counter: Option<CpuUsageCounter>,
     frequency_counter: Option<CpuFrequencyCounter>,
     frequency_counter_unavailable: bool,
@@ -52,14 +47,7 @@ pub struct CpuUsageMonitor {
 
 #[derive(Debug, Default)]
 pub struct PerProcessorUsageMonitor {
-    previous_times: Option<Vec<CpuTimeCounters>>,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct CpuTimeCounters {
-    idle: u64,
-    kernel: u64,
-    user: u64,
+    history: PerProcessorHistory,
 }
 
 #[derive(Debug)]
@@ -77,12 +65,6 @@ struct CpuFrequencyCounter {
     query: ProcessorCounterQuery,
     frequency: PDH_HCOUNTER,
     performance: Option<PDH_HCOUNTER>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct CpuFrequencySample {
-    frequency_mhz: u32,
-    base_frequency_mhz: Option<u32>,
 }
 
 impl CpuUsageMonitor {
@@ -112,16 +94,14 @@ impl CpuUsageMonitor {
         let group_count = active_processor_group_count();
         if self.group_count != group_count {
             self.group_count = group_count;
-            self.previous_times = None;
+            // A group change invalidates both the system baseline and the PDH query.
+            self.history = SystemCpuHistory::default();
             self.grouped_usage_counter = None;
         }
 
         match group_count {
             0 => None,
-            1 => {
-                let current = read_system_cpu_times()?;
-                cpu_usage_percent(self.previous_times.replace(current)?, current)
-            }
+            1 => self.history.sample_counters(read_system_cpu_times()),
             _ => {
                 if self.grouped_usage_counter.is_none() {
                     self.grouped_usage_counter = CpuUsageCounter::open();
@@ -244,58 +224,23 @@ impl CpuFrequencyCounter {
         }
 
         let base_frequency_mhz = read_pdh_counter_double(self.frequency);
-        let base_frequency_mhz_u32 = base_frequency_mhz.and_then(frequency_mhz_to_u32);
         let performance_percent = self.performance.and_then(read_pdh_counter_double);
-
-        let frequency_mhz = performance_percent
-            .zip(base_frequency_mhz)
-            .and_then(|(performance_percent, base_frequency_mhz)| {
-                effective_frequency_mhz(base_frequency_mhz, performance_percent)
-            })
-            .or(base_frequency_mhz_u32)?;
-
-        Some(CpuFrequencySample {
-            frequency_mhz,
-            base_frequency_mhz: base_frequency_mhz_u32,
-        })
+        CpuFrequencySample::from_counters(base_frequency_mhz, performance_percent)
     }
 }
 
 impl PerProcessorUsageMonitor {
     pub fn sample(&mut self) -> Option<Vec<f32>> {
-        self.sample_counters(read_processor_cpu_times())
+        self.history.sample_counters(read_processor_cpu_times())
     }
 
     #[cfg(test)]
     pub(crate) fn sample_busy_processor_for_test(&mut self, user: u64) -> Option<Vec<f32>> {
-        self.sample_counters(Some(vec![CpuTimeCounters {
+        self.history.sample_counters(Some(vec![CpuTimeCounters {
             idle: 0,
             kernel: 0,
             user,
         }]))
-    }
-
-    fn sample_counters(&mut self, current: Option<Vec<CpuTimeCounters>>) -> Option<Vec<f32>> {
-        let Some(current) = current.filter(|times| !times.is_empty()) else {
-            self.previous_times = None;
-            return None;
-        };
-        let usage = self.previous_times.as_ref().and_then(|previous| {
-            if previous.len() != current.len() {
-                return None;
-            }
-            // Keep processor indices intact. A missing interval for any processor makes
-            // the complete placement observation unavailable, not a partially idle CPU.
-            previous
-                .iter()
-                .zip(current.iter())
-                .map(|(previous, current)| processor_usage_percent(*previous, *current))
-                .collect::<Option<Vec<_>>>()
-        });
-
-        // Re-prime after an observed processor-count change or invalid delta.
-        self.previous_times = Some(current);
-        usage
     }
 }
 
@@ -347,20 +292,6 @@ fn read_system_cpu_times() -> Option<CpuTimeCounters> {
     })
 }
 
-fn cpu_usage_percent(previous: CpuTimeCounters, current: CpuTimeCounters) -> Option<f32> {
-    let idle_delta = current.idle.checked_sub(previous.idle)?;
-    let kernel_delta = current.kernel.checked_sub(previous.kernel)?;
-    let user_delta = current.user.checked_sub(previous.user)?;
-    let total_delta = kernel_delta.checked_add(user_delta)?;
-
-    if total_delta == 0 {
-        None
-    } else {
-        let used = total_delta.checked_sub(idle_delta)?;
-        Some(((used as f32 / total_delta as f32) * 100.0).clamp(0.0, 100.0))
-    }
-}
-
 fn read_processor_cpu_times() -> Option<Vec<CpuTimeCounters>> {
     let processor_count = logical_processor_count();
     let mut records = vec![SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION::default(); processor_count];
@@ -395,7 +326,12 @@ fn read_processor_cpu_times() -> Option<Vec<CpuTimeCounters>> {
 }
 
 fn read_processor_power_frequency() -> Option<CpuFrequencySample> {
-    average_processor_power_frequency(&read_processor_power_records(logical_processor_count())?)
+    let records = read_processor_power_records(logical_processor_count())?;
+    CpuFrequencySample::average(
+        records
+            .iter()
+            .map(|record| (record.CurrentMhz, record.MaxMhz)),
+    )
 }
 
 pub(crate) fn processor_reported_clocks(topology: &CpuTopology) -> Option<[u32; 64]> {
@@ -466,176 +402,9 @@ fn read_pdh_counter_double(counter: PDH_HCOUNTER) -> Option<f64> {
     Some(unsafe { value.Anonymous.doubleValue })
 }
 
-fn effective_frequency_mhz(base_frequency_mhz: f64, performance_percent: f64) -> Option<u32> {
-    if !base_frequency_mhz.is_finite()
-        || !performance_percent.is_finite()
-        || base_frequency_mhz <= 0.0
-        || performance_percent <= 0.0
-    {
-        return None;
-    }
-
-    frequency_mhz_to_u32(base_frequency_mhz * (performance_percent / 100.0))
-}
-
-fn frequency_mhz_to_u32(frequency_mhz: f64) -> Option<u32> {
-    if !frequency_mhz.is_finite() || frequency_mhz <= 0.0 || frequency_mhz > u32::MAX as f64 {
-        return None;
-    }
-
-    Some(frequency_mhz.round() as u32)
-}
-
-fn average_processor_power_frequency(
-    records: &[PROCESSOR_POWER_INFORMATION],
-) -> Option<CpuFrequencySample> {
-    let mut total = 0u64;
-    let mut count = 0u64;
-    let mut max_frequency_total_mhz = 0u64;
-    let mut max_frequency_count = 0u64;
-
-    for record in records {
-        if record.CurrentMhz != 0 {
-            total = total.saturating_add(u64::from(record.CurrentMhz));
-            count += 1;
-        }
-        if record.MaxMhz != 0 {
-            max_frequency_total_mhz =
-                max_frequency_total_mhz.saturating_add(u64::from(record.MaxMhz));
-            max_frequency_count += 1;
-        }
-    }
-
-    Some(CpuFrequencySample {
-        frequency_mhz: total.checked_div(count)? as u32,
-        base_frequency_mhz: max_frequency_total_mhz
-            .checked_div(max_frequency_count)
-            .map(|frequency| frequency as u32),
-    })
-}
-
-fn processor_usage_percent(previous: CpuTimeCounters, current: CpuTimeCounters) -> Option<f32> {
-    cpu_usage_percent(previous, current)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn counters(idle: u64, kernel: u64, user: u64) -> CpuTimeCounters {
-        CpuTimeCounters { idle, kernel, user }
-    }
-
-    #[test]
-    fn processor_usage_distinguishes_unavailable_idle_and_busy_intervals() {
-        let previous = counters(100, 140, 60);
-        assert_eq!(processor_usage_percent(previous, previous), None);
-        assert_eq!(
-            processor_usage_percent(previous, counters(110, 150, 60)),
-            Some(0.0)
-        );
-        assert_eq!(
-            processor_usage_percent(previous, counters(100, 140, 70)),
-            Some(100.0)
-        );
-    }
-
-    #[test]
-    fn cpu_usage_rejects_regression_inconsistent_idle_and_overflow() {
-        let previous = counters(100, 140, 60);
-        for current in [
-            counters(99, 150, 70),
-            counters(110, 139, 70),
-            counters(110, 150, 59),
-            counters(130, 150, 70),
-        ] {
-            assert_eq!(cpu_usage_percent(previous, current), None);
-        }
-        assert_eq!(
-            cpu_usage_percent(counters(0, 0, 0), counters(0, u64::MAX, 1)),
-            None
-        );
-    }
-
-    #[test]
-    fn processor_monitor_requires_complete_intervals_without_shifting_indices() {
-        let mut monitor = PerProcessorUsageMonitor::default();
-        let initial = counters(0, 0, 0);
-        assert_eq!(monitor.sample_counters(Some(vec![initial, initial])), None);
-        assert_eq!(
-            monitor.sample_counters(Some(vec![counters(0, 0, 100), initial])),
-            None
-        );
-        assert_eq!(
-            monitor.sample_counters(Some(vec![counters(100, 100, 100), counters(0, 0, 100)])),
-            Some(vec![0.0, 100.0])
-        );
-    }
-
-    #[test]
-    fn processor_monitor_restarts_after_capture_failure_or_empty_capture() {
-        for unavailable in [None, Some(Vec::new())] {
-            let mut monitor = PerProcessorUsageMonitor::default();
-            assert_eq!(monitor.sample_counters(Some(vec![counters(0, 0, 0)])), None);
-            assert_eq!(
-                monitor.sample_counters(Some(vec![counters(0, 0, 100)])),
-                Some(vec![100.0])
-            );
-            assert_eq!(monitor.sample_counters(unavailable), None);
-            assert!(monitor.previous_times.is_none());
-            assert_eq!(
-                monitor.sample_counters(Some(vec![counters(0, 0, 200)])),
-                None
-            );
-            assert_eq!(
-                monitor.sample_counters(Some(vec![counters(0, 0, 300)])),
-                Some(vec![100.0])
-            );
-        }
-    }
-
-    #[test]
-    fn processor_monitor_reprimes_after_domain_size_change() {
-        let mut monitor = PerProcessorUsageMonitor::default();
-        let initial = counters(0, 0, 0);
-        assert_eq!(monitor.sample_counters(Some(vec![initial])), None);
-        assert_eq!(monitor.sample_counters(Some(vec![initial, initial])), None);
-        assert_eq!(
-            monitor.sample_counters(Some(vec![counters(0, 0, 100), counters(100, 100, 0)])),
-            Some(vec![100.0, 0.0])
-        );
-    }
-
-    #[test]
-    fn processor_monitor_reprimes_after_counter_regression() {
-        let mut monitor = PerProcessorUsageMonitor::default();
-        assert_eq!(
-            monitor.sample_counters(Some(vec![counters(0, 0, 100)])),
-            None
-        );
-        assert_eq!(
-            monitor.sample_counters(Some(vec![counters(0, 0, 10)])),
-            None
-        );
-        assert_eq!(
-            monitor.sample_counters(Some(vec![counters(0, 0, 20)])),
-            Some(vec![100.0])
-        );
-    }
-
-    #[test]
-    fn process_counter_regression_is_unavailable() {
-        let now = Instant::now();
-        let previous = ProcessCpuSample {
-            cpu_time_100ns: 20,
-            sampled_at: now,
-        };
-        let current = ProcessCpuSample {
-            cpu_time_100ns: 10,
-            sampled_at: now + std::time::Duration::from_secs(1),
-        };
-        assert_eq!(process_cpu_time_percent(previous, current, 1), None);
-    }
 
     #[test]
     fn combines_filetime_parts() {
@@ -645,94 +414,6 @@ mod tests {
         };
 
         assert_eq!(filetime_to_u64(value), 0x0123_4567_89ab_cdef);
-    }
-
-    #[test]
-    fn processor_usage_scales_from_idle_kernel_user_deltas() {
-        let previous = CpuTimeCounters {
-            idle: 10,
-            kernel: 20,
-            user: 10,
-        };
-        let current = CpuTimeCounters {
-            idle: 20,
-            kernel: 50,
-            user: 30,
-        };
-
-        assert_eq!(processor_usage_percent(previous, current), Some(80.0));
-    }
-
-    #[test]
-    fn system_cpu_usage_scales_from_idle_kernel_user_deltas() {
-        let previous = CpuTimeCounters {
-            idle: 10,
-            kernel: 20,
-            user: 10,
-        };
-        let current = CpuTimeCounters {
-            idle: 20,
-            kernel: 50,
-            user: 30,
-        };
-
-        assert_eq!(cpu_usage_percent(previous, current), Some(80.0));
-        assert_eq!(cpu_usage_percent(current, current), None);
-    }
-
-    #[test]
-    fn processor_frequency_handles_missing_readings_without_losing_valid_samples() {
-        assert_eq!(average_processor_power_frequency(&[]), None);
-        for max_mhz in [0, 4000] {
-            let record = PROCESSOR_POWER_INFORMATION {
-                MaxMhz: max_mhz,
-                ..Default::default()
-            };
-            assert_eq!(average_processor_power_frequency(&[record]), None);
-        }
-        let records = [
-            PROCESSOR_POWER_INFORMATION::default(),
-            PROCESSOR_POWER_INFORMATION {
-                CurrentMhz: 2400,
-                ..Default::default()
-            },
-        ];
-        assert_eq!(
-            average_processor_power_frequency(&records),
-            Some(CpuFrequencySample {
-                frequency_mhz: 2400,
-                base_frequency_mhz: None,
-            })
-        );
-    }
-
-    #[test]
-    fn averages_non_zero_processor_frequency_samples() {
-        let records = [
-            PROCESSOR_POWER_INFORMATION {
-                CurrentMhz: 3200,
-                MaxMhz: 5000,
-                ..Default::default()
-            },
-            PROCESSOR_POWER_INFORMATION {
-                CurrentMhz: 0,
-                MaxMhz: 0,
-                ..Default::default()
-            },
-            PROCESSOR_POWER_INFORMATION {
-                CurrentMhz: 3400,
-                MaxMhz: 5200,
-                ..Default::default()
-            },
-        ];
-
-        assert_eq!(
-            average_processor_power_frequency(&records),
-            Some(CpuFrequencySample {
-                frequency_mhz: 3300,
-                base_frequency_mhz: Some(5100),
-            })
-        );
     }
 
     #[test]
@@ -762,19 +443,5 @@ mod tests {
             None
         );
         assert_eq!(processor_reported_clocks_for_mask(&records, 0b0110), None);
-    }
-
-    #[test]
-    fn rejects_invalid_live_frequency_samples() {
-        assert_eq!(frequency_mhz_to_u32(3199.6), Some(3200));
-        assert_eq!(frequency_mhz_to_u32(0.0), None);
-        assert_eq!(frequency_mhz_to_u32(f64::NAN), None);
-    }
-
-    #[test]
-    fn computes_effective_frequency_from_processor_performance() {
-        assert_eq!(effective_frequency_mhz(2200.0, 215.31), Some(4737));
-        assert_eq!(effective_frequency_mhz(2200.0, 0.0), None);
-        assert_eq!(effective_frequency_mhz(0.0, 215.31), None);
     }
 }

@@ -16,6 +16,7 @@ mod cpu_topology;
 mod features;
 mod foreground;
 mod memory_units;
+mod metric_values;
 mod platform;
 mod power;
 mod process_values;

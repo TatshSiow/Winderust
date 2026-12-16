@@ -117,12 +117,16 @@ rows. The view accepted labels and typed selection state and returned apply or r
 without callbacks. Seven forbidden imports failed in each of the standalone and workspace builds.
 Only the fixture used a separate package.
 
-Repeat with the real rendered menu when App can supply frame-scoped choices and accept typed
-requests. Validate a choice against that exact frame, refresh selection and permissions and
-confirm the target independently. Reject stale replies. Verify both languages, keyboard and
-pointer input, accessibility, layout, timing, and dependency restrictions in both build scopes.
-Keep raw window handles and CPUI shell integration outside the isolated view. The current
-trial covers the menu data and interactions expressed as values. Rendering remains open.
+The [full workspace experiment](https://github.com/TatshSiow/Winderust/pull/68)
+also connected those values to the rendered CPUI menu in a disposable copy. The application
+supplied temporary labels and mapped requests back to that frame's choices.
+
+Before extraction, App must supply the production bilingual interface and own frame-scoped
+choices. Reject stale replies, refresh selection and permissions and confirm the target
+independently. Repeat keyboard, pointer, accessibility, layout, timing and dependency tests
+in both build scopes. Keep raw window handles and CPUI shell integration outside the view.
+Construct observation providers explicitly and review trait ownership before moving them.
+The current Windows `Default` implementations rely on sharing a package with Observe.
 
 ## Placement and enforcement
 
