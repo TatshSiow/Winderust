@@ -116,7 +116,9 @@ impl Graph {
                 matches!((family(&r.module),family(&path)),(Some(a),Some(b)) if a!=b);
             let forbidden = match to {
                 "native" => {
-                    matches!(from, "model" | "policy" | "observe")
+                    // External glob contents are unavailable to the source scanner.
+                    r.wildcard
+                        || matches!(from, "model" | "policy" | "observe")
                         || (matches!(from, "app" | "desktop")
                             && matches!(
                                 path.rsplit("::").next(),
@@ -149,6 +151,11 @@ impl Graph {
             }
             let caller = format!("{}#{}", r.module, r.caller);
             let location = format!("{}:{}", r.file, r.line);
+            let path = if r.wildcard && to == "native" {
+                format!("{path}::*")
+            } else {
+                path
+            };
             let id = format!("{}\t{from}\t{to}\t{caller}\t{path}", r.config);
             // Compare historical trees normally, but never grandfather direct model I/O.
             if from == "model" && to == "native" {

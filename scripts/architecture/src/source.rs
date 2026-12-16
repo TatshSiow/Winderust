@@ -126,6 +126,7 @@ pub struct Reference {
     pub line: usize,
     pub config: String,
     pub path: String,
+    pub wildcard: bool,
 }
 
 fn join(module: &str, name: &str) -> String {
@@ -298,6 +299,7 @@ impl Index {
                 line: r.line,
                 config: r.config.clone(),
                 path: join(declared, method),
+                wildcard: false,
             });
         }
         let mut path = absolute(&r.module, &r.path);
@@ -600,6 +602,7 @@ impl Walker<'_> {
             line: span.start().line,
             config: self.config.clone(),
             path: self.qualify(path),
+            wildcard: false,
         }
     }
 
@@ -669,7 +672,9 @@ impl Walker<'_> {
                 }
             }
         }
-        self.collect(path, span);
+        let mut import = self.reference(path, span);
+        import.wildcard = alias == "*";
+        self.index.uses.push(import);
     }
 
     fn configure(&mut self, attrs: &[Attribute]) {

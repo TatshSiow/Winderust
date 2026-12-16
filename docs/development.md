@@ -410,7 +410,9 @@ verify that an undocumented unsafe block fails Clippy in an inheriting member.
 Before extracting a member, register its manifest under `crates/`, logical owner and every target root
 in `PRODUCTS`. Match the resolved library binding to its registered module. Keep the standard Rust
 names for Windows bindings and UI dependencies. The package check rejects Cargo renames that
-would hide these imports. The scanner walks member sources and resolves member-local `crate::` paths.
+would hide these imports. Name Windows imports explicitly. The checker rejects native wildcard
+imports, including those through module aliases, because it cannot enumerate external symbols.
+The scanner walks member sources and resolves member-local `crate::` paths.
 The native writer check covers the entire `crates/` tree.
 Add an allowed use and forbidden imports, aliases and native calls **inside the member**. Test the
 member alone and the full workspace with normal and combined features. Shared dependency features
