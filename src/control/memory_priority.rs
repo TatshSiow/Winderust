@@ -21,12 +21,7 @@ use super::process::{
     ShutdownFailures, TransitionFailure,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MemoryPriorityPreservation {
-    Exact,
-    PreserveHigher,
-    PreserveLower,
-}
+pub(crate) use crate::process_values::MemoryPriorityPreservation;
 
 #[derive(Debug, Clone)]
 pub(crate) struct MemoryPriorityClaim {

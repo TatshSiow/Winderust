@@ -1,25 +1,11 @@
-use std::{collections::BTreeSet, fmt::Display};
+use std::fmt::Display;
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    config::normalize_path_slashes,
     rules::{
         execution_failure_suppression_threshold, ExecutionFailureTracker, ExecutionSuppression,
     },
 };
-
-pub(crate) fn retain_active_paths<'a>(
-    tracker: &mut ExecutionFailureTracker,
-    paths: impl IntoIterator<Item = &'a str>,
-) {
-    if !tracker.is_empty() {
-        let keys = paths
-            .into_iter()
-            .map(|path| normalize_path_slashes(path).into_owned())
-            .collect::<BTreeSet<_>>();
-        tracker.retain_keys(&keys);
-    }
-}
 
 /// Emit the warning once per suppressed executable. Callers still decide how
 /// to count skipped targets and which failures count toward suppression.
@@ -96,22 +82,6 @@ pub(crate) fn process_failure_message(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn retention_skips_paths_until_a_failure_is_tracked() {
-        let mut tracker = ExecutionFailureTracker::default();
-        retain_active_paths(
-            &mut tracker,
-            std::iter::once_with(|| panic!("An empty tracker needs no paths")),
-        );
-
-        tracker.record_process_failure(r"C:\Tools\app.exe");
-        tracker.record_process_failure(r"C:\Games\app.exe");
-        retain_active_paths(&mut tracker, ["C:/Tools/app.exe"]);
-
-        assert!(tracker.has_key_failure(r"C:\Tools\app.exe"));
-        assert!(!tracker.has_key_failure(r"C:\Games\app.exe"));
-    }
 
     #[test]
     fn failure_summary_preserves_the_first_error_and_optional_logging() {

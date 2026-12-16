@@ -149,6 +149,13 @@ not run yet.
 
 ## Priority Control checks
 
+Run `.\scripts\architecture\compare_priority_selection.ps1 -Candidate HEAD` on
+a trusted commit to compare the five non-compound Priority Control managers
+with their pre-migration revision. It builds two disposable archives offline,
+substitutes typed controller results and compares 70 passes. Review the TSVs
+under `target/m6c/selection/` if the digests differ. The replay covers dispatch
+and retry decisions. Native readback and restoration still require live tests.
+
 The native handoff check applies Process Priority and Efficiency Mode to one
 disposable child starting at Normal. It withdraws the claims in both orders and
 checks the priority class and complete power throttling state. When both rules

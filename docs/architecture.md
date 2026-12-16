@@ -293,13 +293,14 @@ and limits of source analysis.
   seven Priority Control features. Thread Priority uses the observed session and
   checks access per thread. Process Priority keeps its guarded path check.
   Each controller revalidates identity and permissions before making changes.
-  The Process Priority and Efficiency Mode selectors return disabled, paused
-  or ready with targets. Their observation pass supplies helper, session and
-  verified path reads on demand. Policy selects eligible targets, preservation,
-  handoff candidates and the scope of access denials. Audio evidence is only
-  requested after suppression checks. Compare both policies and the shared
-  controller against the pre-migration build with
-  [the paired replay](../scripts/architecture/compare_priority_efficiency.ps1).
+  Policy chooses eligible targets and preservation from the pass observations.
+  A pause discards the whole selection before any new claim is dispatched.
+  The [compound managers](../src/runtime/automation/priority_compound.rs)
+  coordinate Process Priority and Efficiency Mode. Policy selects handoff
+  candidates and the scope of access denials. Audio evidence stays lazy until
+  after suppression checks. The [historical replay](../scripts/architecture/compare_priority_efficiency.ps1)
+  compares the original migration at `7fe6ddff` with its predecessor, before the
+  later withdrawal and verification fixes.
   `src/features/priority_control/classification.rs` assigns foreground, visible
   window, and background tiers and applies child protection. An unavailable
   service list blocks defaults while leaving explicit path rules available.
@@ -310,16 +311,19 @@ and limits of source analysis.
   cache. The focused app's row number is a hint. Each lookup checks the PID
   and resolves the path from the current row. The worker reads its own Windows session ID once when needed and
   retries an unknown session on the next pass. Target checks remain independent.
-  `src/features/priority_control/reconciliation.rs` selects targets for I/O
-  Priority, GPU Priority, and Dynamic Priority Boost. A focus-dependent rule can
-  pause the whole pass before any claim changes. Suppressed instances stay in
-  the active set while their next attempt is deferred.
-  `src/features/priority_control/failures.rs` shares retry suppression and
-  failure reporting. Each manager classifies its own controller outcomes.
-  `src/features/priority_control/gpu_priority/restrictions.rs` tracks confirmed
-  restrictions using the existing process inventory. No process handles are cached.
-  `src/features/priority_control/gpu_priority/skip_log.rs` collects GPU Priority
-  skip details and reports informational skips separately from warnings.
+- [Shared selection](../src/features/priority_control/reconciliation.rs) decides
+  which I/O Priority, GPU Priority and Dynamic Priority Boost checks can be reused.
+  [Runtime](../src/runtime/automation/priority_reconciliation.rs) retains active keys
+  before suppressing retries so an existing claim keeps its recovery record.
+  Memory Priority carries the chosen preservation rule into dispatch. Thread
+  Priority selects the processes that need discovery before the controller
+  opens its lazy inventory. [Failure reporting](../src/runtime/automation/priority_failures.rs)
+  records each result without treating missing identity evidence as a failed write.
+  [The five-policy replay](../scripts/architecture/compare_priority_selection.ps1)
+  compares ordered claims, snapshots and verification deadlines without issuing writes.
+  [GPU restrictions](../src/features/priority_control/gpu_priority/restrictions.rs)
+  follow confirmed live instances. [Skip logging](../src/runtime/automation/gpu_priority/skip_log.rs)
+  separates informational results from warnings.
   `src/platform/windows/process_properties/gpu_priority.rs` owns the D3DKMT getter
   and status classification. `src/platform/windows/gpu_priority.rs` owns the setter
   and the graphics restriction probe.

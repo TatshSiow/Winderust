@@ -524,8 +524,7 @@ fn enrichment_defers_new_generations_without_changing_cached_workload() {
         assert!(!record.can_set_information);
     }
     // The actual Thread Priority consumer must skip deferred targets before opening them.
-    let mut manager =
-        crate::features::priority_control::thread_priority::ThreadPriorityManager::default();
+    let mut manager = crate::runtime::automation::thread_priority::ThreadPriorityManager::default();
     let result = manager.update(
         &mut crate::control::thread_priority::ThreadPriorityController::default(),
         &crate::config::ThreadPrioritySettings {

@@ -1,6 +1,6 @@
 use super::*;
-use crate::{config::ProcessIoPriority, control::io_priority::IoPriorityPreservation};
-use std::cell::Cell;
+use crate::{config::ProcessIoPriority, process_values::IoPriorityPreservation};
+use std::{cell::Cell, collections::BTreeSet};
 
 fn process(id: u32, path: &str) -> ProcessInfo {
     ProcessInfo {
@@ -17,7 +17,7 @@ fn process(id: u32, path: &str) -> ProcessInfo {
     }
 }
 
-pub(in crate::features::priority_control) fn sibling_processes() -> CycleObservations {
+pub(crate) fn sibling_processes() -> CycleObservations {
     CycleObservations::with_processes(vec![
         process(43, "C:/Apps/app.exe"),
         process(42, r"C:\Apps\app.exe"),
@@ -70,45 +70,6 @@ fn late_focus_override_discards_earlier_matches() {
     );
     assert_eq!(visited, [42, 43]);
     assert!(targets.is_none());
-}
-
-#[test]
-fn suppression_keeps_each_instance_active_and_excludes_the_path_once() {
-    let mut observations = sibling_processes();
-    let guard = ProcessGuardSettings::default();
-    let scan = scan(&guard, &mut observations);
-    let mut tracker = ExecutionFailureTracker::default();
-    let path = r"C:\Apps\app.exe";
-    for _ in 0..crate::rules::execution_failure_suppression_threshold() {
-        tracker.record_process_failure(path);
-    }
-    let targets = scan
-        .select(
-            &mut observations,
-            &PriorityCheckCache::default(),
-            &tracker,
-            |_, _, allow| allow.then_some(()),
-            |_| false,
-        )
-        .unwrap();
-    assert!(targets.contains_instance(42, 420));
-    assert!(!targets.contains_instance(42, 421));
-    let plan = targets.prepare(
-        &mut tracker,
-        ActionLogFeature::IoPriority,
-        "I/O Priority",
-        &mut ActionLog::default(),
-    );
-    assert_eq!(plan.skipped_processes, 2);
-    assert_eq!(plan.auto_excluded_processes, [path]);
-    assert_eq!(plan.pending.len(), 0);
-    assert_eq!(
-        plan.active,
-        BTreeSet::from([
-            ProcessTargetKey::new(42, 420, Path::new(path)),
-            ProcessTargetKey::new(43, 430, Path::new(path)),
-        ])
-    );
 }
 
 #[test]
@@ -236,8 +197,7 @@ fn incremental_and_full_plans_agree_and_only_changed_claims_require_windows_chec
     seed.visible = seed_observations
         .priority_visible_processes(&seed.processes, true)
         .unwrap();
-    let mut tracker = ExecutionFailureTracker::default();
-    let mut log = ActionLog::default();
+    let tracker = ExecutionFailureTracker::default();
     let seed_plan = seed
         .select(
             &mut seed_observations,
@@ -246,15 +206,9 @@ fn incremental_and_full_plans_agree_and_only_changed_claims_require_windows_chec
             evaluate,
             |_| false,
         )
-        .unwrap()
-        .prepare(
-            &mut tracker,
-            ActionLogFeature::IoPriority,
-            "I/O Priority",
-            &mut log,
-        );
+        .unwrap();
     let mut verified = PriorityCheckCache::default();
-    for target in seed_plan.pending {
+    for target in seed_plan.by_pid.into_values() {
         verified.record_verified(&target, target.process.id == 12);
     }
     let mut prior = verified.take_previous(true);
@@ -283,13 +237,7 @@ fn incremental_and_full_plans_agree_and_only_changed_claims_require_windows_chec
             },
             |_| false,
         )
-        .unwrap()
-        .prepare(
-            &mut tracker,
-            ActionLogFeature::IoPriority,
-            "I/O Priority",
-            &mut log,
-        );
+        .unwrap();
     let full = next
         .select(
             &mut next_observations,
@@ -298,28 +246,32 @@ fn incremental_and_full_plans_agree_and_only_changed_claims_require_windows_chec
             evaluate,
             |_| false,
         )
-        .unwrap()
-        .prepare(
-            &mut tracker,
-            ActionLogFeature::IoPriority,
-            "I/O Priority",
-            &mut log,
-        );
+        .unwrap();
 
     assert_eq!(evaluated.get(), 3);
-    assert_eq!(incremental.active, full.active);
-    assert_eq!(incremental.active.len(), 4);
-    assert!(!incremental.active.contains(&ProcessTargetKey::new(
-        14,
-        140,
-        Path::new(r"C:\E\app.exe"),
-    )));
+    assert_eq!(incremental.by_pid.len(), 4);
+    assert_eq!(full.by_pid.len(), 4);
+    assert!(!incremental.contains_instance(14, 140));
     let mut applied = Vec::new();
     let mut preserved = 0;
-    for (target, reference) in incremental.pending.zip(full.pending) {
+    for (target, reference) in incremental
+        .by_pid
+        .into_values()
+        .zip(full.by_pid.into_values())
+    {
         assert_eq!(
-            (target.process.id, target.policy),
-            (reference.process.id, reference.policy)
+            (
+                target.process.id,
+                target.creation_time,
+                &target.path,
+                target.policy
+            ),
+            (
+                reference.process.id,
+                reference.creation_time,
+                &reference.path,
+                reference.policy
+            )
         );
         if let Some(skip) = verified.reuse(&mut prior, &target, &tracker) {
             preserved += usize::from(skip);
@@ -342,15 +294,9 @@ fn incremental_and_full_plans_agree_and_only_changed_claims_require_windows_chec
             |_, _, _| panic!("verified policy was evaluated again"),
             |_| false,
         )
-        .unwrap()
-        .prepare(
-            &mut tracker,
-            ActionLogFeature::IoPriority,
-            "I/O Priority",
-            &mut log,
-        );
-    assert_eq!(steady.active.len(), 4);
-    for target in steady.pending {
+        .unwrap();
+    assert_eq!(steady.by_pid.len(), 4);
+    for target in steady.by_pid.into_values() {
         assert!(verified.reuse(&mut prior, &target, &tracker).is_some());
     }
 }
@@ -374,13 +320,7 @@ fn incremental_rejects_stale_identity_rules_and_same_path_suppression() {
     let mut prior = cache.take_previous(true);
 
     // The earlier sibling fails after suppression was checked for the plan.
-    let plan = baseline.prepare(
-        &mut tracker,
-        ActionLogFeature::IoPriority,
-        "I/O Priority",
-        &mut ActionLog::default(),
-    );
-    let sibling = plan.pending.last().unwrap();
+    let sibling = baseline.by_pid.into_values().next_back().unwrap();
     tracker.record_process_failure(path);
     assert_eq!(cache.reuse(&mut prior, &sibling, &tracker), None);
     tracker.clear_process_failure(path);
@@ -439,4 +379,45 @@ fn incremental_rejects_stale_identity_rules_and_same_path_suppression() {
             .unwrap();
         assert!(evaluated.get());
     }
+}
+
+#[test]
+fn verification_reuse_requires_complete_input_and_settled_ownership() {
+    let mut observations = sibling_processes();
+    let guard = ProcessGuardSettings::default();
+    let mut scan = scan(&guard, &mut observations);
+    scan.detection.foreground = false;
+    let mut cache = PriorityCheckCache::default();
+    let tracker = ExecutionFailureTracker::default();
+    let selection = scan
+        .select(
+            &mut observations,
+            &cache,
+            &tracker,
+            |_, _, _| Some(1),
+            |_| false,
+        )
+        .unwrap();
+    let target = &selection.by_pid[&42];
+    for (complete, failures, pending) in [(false, 0, false), (true, 1, false), (true, 0, true)] {
+        cache.record_verified(target, false);
+        assert!(!cache.after_release(complete, failures, || {
+            assert!(complete && failures == 0);
+            pending
+        }));
+        assert!(cache.0.is_empty());
+    }
+    cache.record_verified(target, false);
+    assert!(cache.after_release(true, 0, || false));
+    let ordinary = ProcessControlError::Failed("apply".into());
+    cache.after_apply_error(&ordinary, || false);
+    assert!(!cache.0.is_empty());
+    cache.after_apply_error(&ordinary, || true);
+    assert!(cache.0.is_empty());
+    cache.after_apply_error(&ordinary, || panic!("empty cache"));
+    cache.record_verified(target, false);
+    cache.after_apply_error(&ProcessControlError::Recovery("begin".into()), || {
+        panic!("known failure")
+    });
+    assert!(cache.0.is_empty());
 }

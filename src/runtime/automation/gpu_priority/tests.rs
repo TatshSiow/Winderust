@@ -1,4 +1,5 @@
 use super::*;
+use crate::action_log::ActionLogEntry;
 use crate::{config::ProcessGpuPrioritySetting, foreground::ProcessInfo};
 
 #[test]
@@ -55,7 +56,7 @@ fn repeated_failures_emit_one_gpu_auto_exclusion_and_success_resets_it() {
     let mut manager = GpuPriorityManager::default();
     let mut log = ActionLog::new(8);
     let path = r"C:\Apps\app.exe";
-    let mut observations = super::super::reconciliation::tests::sibling_processes();
+    let mut observations = crate::features::priority_control::sibling_processes();
     let settings = GpuPrioritySettings {
         enabled: true,
         foreground_detection_enabled: false,
@@ -277,31 +278,7 @@ fn gpu_observation_pause_preserves_the_skip_summary_window() {
     assert_eq!(manager.warning_log.pending.len(), 1);
 }
 
-#[test]
-fn focus_visible_and_background_preservation_directions_are_explicit() {
-    let mut settings = GpuPrioritySettings::default();
-    assert_eq!(
-        tier_preservation(&settings, PriorityProcessTier::Foreground),
-        GpuPriorityPreservation::PreserveHigher
-    );
-    assert_eq!(
-        tier_preservation(&settings, PriorityProcessTier::VisibleWindow),
-        GpuPriorityPreservation::PreserveHigher
-    );
-    assert_eq!(
-        tier_preservation(&settings, PriorityProcessTier::Background),
-        GpuPriorityPreservation::PreserveLower
-    );
-    settings.preserve_visible_window_priority = false;
-    assert_eq!(
-        tier_preservation(&settings, PriorityProcessTier::VisibleWindow),
-        GpuPriorityPreservation::Exact
-    );
-}
-
-#[test]
-fn gpu_skip_csv_preserves_instance_and_windows_cause_without_exporting_a_path() {
-    use crate::application::action_log_values::action_log_entries_to_csv;
+pub(crate) fn gpu_skip_entries() -> Vec<ActionLogEntry> {
     let mut manager = GpuPriorityManager::default();
     let mut log = ActionLog::new(8);
     let now = Instant::now();
@@ -316,23 +293,7 @@ fn gpu_skip_csv_preserves_instance_and_windows_cause_without_exporting_a_path() 
     manager.record_pending_log_summaries(0, now + GPU_PRIORITY_SUMMARY_LOG_INTERVAL, &mut log);
     manager.observe_skip_result((42, created + 1), path, &missing, &log);
     manager.record_pending_log_summaries(0, now + GPU_PRIORITY_SUMMARY_LOG_INTERVAL * 2, &mut log);
-    let csv = action_log_entries_to_csv(&log.entries());
-    assert!(!csv.contains("private"));
-    let records = csv::Reader::from_reader(csv.as_bytes())
-        .records()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert_eq!(records.len(), 2);
-    for record in &records {
-        assert_eq!(record.len(), 9);
-        assert_eq!(&record[3], "42");
-        assert_eq!(&record[4], "編輯,工具.exe");
-        assert_eq!(&record[5], "WARN");
-        assert_eq!(&record[7], "Skipped");
-        assert!(record[8].contains("GPU priority query returned NTSTATUS 0xC000000D."));
-    }
-    assert!(records[0][8].contains("1970-01-01T00:00:00.0000001Z"));
-    assert!(records[1][8].contains("1970-01-01T00:00:00.0000002Z"));
+    log.entries()
 }
 
 #[test]
@@ -404,11 +365,7 @@ fn gpu_skip_burst_keeps_exact_totals_and_caps_process_details() {
     assert!(manager.warning_log.pending.is_empty());
 }
 
-#[test]
-fn confirmed_restriction_is_informational_and_never_masks_a_warning() {
-    use crate::action_log::ActionLogLevel;
-    use crate::application::action_log_values::action_log_entries_to_csv;
-
+pub(crate) fn gpu_restriction_entries() -> Vec<ActionLogEntry> {
     let mut manager = GpuPriorityManager::default();
     let mut log = ActionLog::new(8);
     let path = r"C:\private\worker.exe";
@@ -420,26 +377,8 @@ fn confirmed_restriction_is_informational_and_never_masks_a_warning() {
     }
     manager.observe_skip_result((44, 456), path, &uncertain, &log);
     manager.record_pending_log_summaries(0, Instant::now(), &mut log);
-    let entries = log.entries();
-    assert_eq!(entries.len(), 2);
-    let warning = &entries[0];
-    assert_eq!(warning.result, ActionLogResult::Skipped);
-    assert_eq!(warning.result.level(), ActionLogLevel::Warning);
-    assert_eq!(warning.process_id, Some(44));
-    let info = &entries[1];
-    assert_eq!(info.result, ActionLogResult::SkippedInfo);
-    assert_eq!(info.result.level(), ActionLogLevel::Information);
-    assert!(info
-        .reason
-        .contains("2 processes with restricted Windows graphics calls"));
-    assert!(info.reason.contains("worker.exe (PID 42,"));
-    assert!(info.reason.contains("worker.exe (PID 43,"));
-    assert!(!info.reason.contains("PID 44,"));
     assert!(manager.failure_suppression.is_empty());
-    let csv = action_log_entries_to_csv(&entries);
-    assert!(csv.contains(",INFO,Skip,Skipped,"));
-    assert!(csv.contains(",WARN,Skip,Skipped,"));
-    assert!(!csv.contains("private"));
+    log.entries()
 }
 
 #[test]
@@ -541,5 +480,113 @@ fn gpu_skip_details_do_not_cross_clear_or_capture_interruptions() {
             .iter()
             .all(|entry| !entry.reason.contains("queued.exe")
                 && !entry.reason.contains("hidden.exe")));
+    }
+}
+
+#[test]
+fn repeated_gpu_policy_scans_reuse_clean_checks_and_preserve_skip_behavior() {
+    use crate::{
+        action_log::ActionLogLevel,
+        control::gpu_priority::{scan_controller, ScanFailure},
+    };
+
+    const PASSES: usize = 10;
+    let settings = GpuPrioritySettings {
+        enabled: true,
+        foreground_detection_enabled: false,
+        visible_window_detection_enabled: false,
+        background_priority: ProcessGpuPrioritySetting::Idle,
+        preserve_background_priority: false,
+        ..Default::default()
+    };
+    let observed = ProcessInfo {
+        id: 42,
+        creation_time: Some(7),
+        parent_id: None,
+        session_id: Some(1),
+        user_name: None,
+        is_service_account: Some(false),
+        is_critical: Some(false),
+        can_set_information: true,
+        name: "app-42.exe".into(),
+        image_path: Some(r"C:\Apps\app-42.exe".into()),
+    };
+    for (restriction, failure, queries, expected_events, expected_log) in [
+        (None, None, 1, &["open", "query"][..], None),
+        (
+            Some(true),
+            Some(ScanFailure::QueryInvalidParameter),
+            1,
+            &["open", "query", "probe"][..],
+            Some((
+                ActionLogResult::SkippedInfo,
+                ActionLogLevel::Information,
+                "0xC000000D",
+            )),
+        ),
+        (
+            None,
+            Some(ScanFailure::QueryInvalidParameter),
+            10,
+            &["open", "query", "probe"][..],
+            Some((
+                ActionLogResult::Skipped,
+                ActionLogLevel::Warning,
+                "0xC000000D",
+            )),
+        ),
+        (
+            None,
+            Some(ScanFailure::Unavailable),
+            10,
+            &["open", "query"][..],
+            Some((
+                ActionLogResult::Skipped,
+                ActionLogLevel::Warning,
+                "GPU context unavailable",
+            )),
+        ),
+    ] {
+        let (mut controller, events) = scan_controller(restriction, failure, PASSES);
+        let mut manager = GpuPriorityManager::default();
+        let mut log = ActionLog::new(32);
+        for pass in 0..PASSES {
+            let mut observations = CycleObservations::with_adaptive_cpu_sample(
+                vec![observed.clone()],
+                Some(observed.id),
+                None,
+            );
+            observations.set_reuse_priority_checks(pass != 0);
+            let status = manager.update(
+                &mut controller,
+                &settings,
+                &ProcessGuardSettings::default(),
+                true,
+                true,
+                Some(observed.id),
+                &mut observations,
+                &mut log,
+            );
+            assert_eq!(status.scanned_processes, 1);
+            assert_eq!(status.skipped_processes, usize::from(failure.is_some()));
+            assert_eq!(status.failed_processes, 0);
+            assert_eq!(status.denied_processes, 0);
+            assert_eq!(status.adjusted_processes, 0);
+            assert!(status.auto_excluded_processes.is_empty());
+            assert!(status.last_error.is_none());
+        }
+        assert!(!controller.has_managed_state());
+        let events = events.lock().unwrap();
+        assert_eq!(*events, expected_events.repeat(queries));
+        let entries = log.entries();
+        if let Some((result, level, cause)) = expected_log {
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].process_id, Some(42));
+            assert_eq!(entries[0].result, result);
+            assert_eq!(entries[0].result.level(), level);
+            assert!(entries[0].reason.contains(cause));
+        } else {
+            assert!(entries.is_empty());
+        }
     }
 }

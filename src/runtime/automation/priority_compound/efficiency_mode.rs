@@ -18,13 +18,13 @@ use crate::{
     runtime::observations::CycleObservations,
 };
 
+use super::super::priority_failures::{
+    check_process_suppression, process_failure_message, PriorityFailures,
+};
 use super::process_priority::ProcessPriorityHandoff;
 use crate::features::priority_control::{
     efficiency_mode::{ignore_timer_resolution_allowed, select, EfficiencyModeTarget},
-    failures::{
-        check_process_suppression, process_failure_message, retain_active_paths, PriorityFailures,
-    },
-    Selection,
+    retain_active_paths, Selection,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

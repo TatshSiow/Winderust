@@ -22,12 +22,7 @@ use super::process::{
     ShutdownFailures, TransitionFailure,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GpuPriorityPreservation {
-    Exact,
-    PreserveHigher,
-    PreserveLower,
-}
+pub(crate) use crate::process_values::GpuPriorityPreservation;
 
 #[derive(Debug, Clone)]
 pub(crate) struct GpuPriorityClaim {
@@ -738,3 +733,5 @@ fn gpu_error(operation: &str, error: GpuPriorityError) -> ProcessControlError {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{scan_controller, FakeFailure as ScanFailure};

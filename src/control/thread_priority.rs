@@ -21,6 +21,7 @@ use crate::{
         thread_priority::{self as windows_thread_priority, ThreadPriorityError},
         thread_suspension,
     },
+    process_values::{ThreadPriorityApplyOutcome, ThreadPriorityPreservation},
     win_util::WinHandle,
 };
 
@@ -39,26 +40,12 @@ use windows_thread_priority::{
     PRIORITY_TIME_CRITICAL as THREAD_PRIORITY_TIME_CRITICAL,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ThreadPriorityPreservation {
-    Exact,
-    PreserveHigher,
-    PreserveLower,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct ThreadPriorityClaim {
     pub(crate) target: ProcessControlTarget,
     pub(crate) owner: ControlOwner,
     pub(crate) priority: ProcessThreadPrioritySetting,
     pub(crate) preservation: ThreadPriorityPreservation,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct ThreadPriorityApplyOutcome {
-    pub(crate) applied_threads: usize,
-    pub(crate) unchanged_threads: usize,
-    pub(crate) preserved_threads: usize,
 }
 
 #[derive(Debug)]
@@ -1141,10 +1128,6 @@ pub(crate) fn current_process_thread_priority(
     .map_err(|error| error.to_string())?
     .thread_priority(&mut inventory.cache)
     .map_err(|error| error.to_string())
-}
-
-pub(crate) fn thread_priority_is_actionable(priority: ProcessThreadPrioritySetting) -> bool {
-    thread_priority_value(priority).is_some()
 }
 
 fn thread_priority_label(priority: i32) -> &'static str {

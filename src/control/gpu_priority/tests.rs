@@ -131,7 +131,7 @@ fn accepted_replacement_cancels_only_its_exact_pending_cleanup() {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FakeFailure {
+pub(crate) enum FakeFailure {
     BeginExited,
     QueryDenied,
     QueryInvalidParameter,
@@ -517,119 +517,23 @@ fn win32k_restriction_requires_an_invalid_initial_query_and_a_positive_probe() {
     }
 }
 
-#[test]
-fn repeated_gpu_policy_scans_reuse_clean_checks_and_preserve_skip_behavior() {
-    use crate::{
-        action_log::{ActionLog, ActionLogLevel, ActionLogResult},
-        config::{GpuPrioritySettings, ProcessGpuPrioritySetting},
-        features::priority_control::gpu_priority::GpuPriorityManager,
-        foreground::ProcessInfo,
-        runtime::observations::CycleObservations,
-    };
-
-    let settings = GpuPrioritySettings {
-        enabled: true,
-        foreground_detection_enabled: false,
-        visible_window_detection_enabled: false,
-        background_priority: ProcessGpuPrioritySetting::Idle,
-        preserve_background_priority: false,
-        ..Default::default()
-    };
-    let observed = ProcessInfo {
-        id: 42,
-        creation_time: Some(7),
-        parent_id: None,
-        session_id: Some(1),
-        user_name: None,
-        is_service_account: Some(false),
-        is_critical: Some(false),
-        can_set_information: true,
-        name: "app-42.exe".into(),
-        image_path: Some(target(42, 7).executable_path),
-    };
-    for (restriction, failure, queries, expected_events, expected_log) in [
-        (None, None, 1, &["open", "query"][..], None),
-        (
-            Some(true),
-            Some(FakeFailure::QueryInvalidParameter),
-            1,
-            &["open", "query", "probe"][..],
-            Some((
-                ActionLogResult::SkippedInfo,
-                ActionLogLevel::Information,
-                "0xC000000D",
-            )),
-        ),
-        (
-            None,
-            Some(FakeFailure::QueryInvalidParameter),
-            10,
-            &["open", "query", "probe"][..],
-            Some((
-                ActionLogResult::Skipped,
-                ActionLogLevel::Warning,
-                "0xC000000D",
-            )),
-        ),
-        (
-            None,
-            Some(FakeFailure::Unavailable),
-            10,
-            &["open", "query"][..],
-            Some((
-                ActionLogResult::Skipped,
-                ActionLogLevel::Warning,
-                "GPU context unavailable",
-            )),
-        ),
-    ] {
-        let mut platform = FakePlatform::new(gpu_priority_raw(ProcessGpuPriority::Idle));
-        platform.win32k_restricted = restriction;
-        if let Some(failure) = failure {
-            platform.failures.extend([failure; 10]);
-        }
-        let mut controller = GpuPriorityController::with_platform(platform);
-        let mut manager = GpuPriorityManager::default();
-        let mut log = ActionLog::new(32);
-        for pass in 0..10 {
-            let mut observations = CycleObservations::with_adaptive_cpu_sample(
-                vec![observed.clone()],
-                Some(observed.id),
-                None,
-            );
-            observations.set_reuse_priority_checks(pass != 0);
-            let status = manager.update(
-                &mut controller,
-                &settings,
-                &ProcessGuardSettings::default(),
-                true,
-                true,
-                Some(observed.id),
-                &mut observations,
-                &mut log,
-            );
-            assert_eq!(status.scanned_processes, 1);
-            assert_eq!(status.skipped_processes, usize::from(failure.is_some()));
-            assert_eq!(status.failed_processes, 0);
-            assert_eq!(status.denied_processes, 0);
-            assert_eq!(status.adjusted_processes, 0);
-            assert!(status.auto_excluded_processes.is_empty());
-            assert!(status.last_error.is_none());
-        }
-        assert!(!controller.has_managed_state());
-        let events = controller.platform.events.lock().unwrap();
-        assert_eq!(*events, expected_events.repeat(queries));
-        let entries = log.entries();
-        if let Some((result, level, cause)) = expected_log {
-            assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0].process_id, Some(42));
-            assert_eq!(entries[0].result, result);
-            assert_eq!(entries[0].result.level(), level);
-            assert!(entries[0].reason.contains(cause));
-        } else {
-            assert!(entries.is_empty());
-        }
+pub(crate) fn scan_controller(
+    restriction: Option<bool>,
+    failure: Option<FakeFailure>,
+    passes: usize,
+) -> (
+    GpuPriorityController<impl GpuPriorityPlatform>,
+    Arc<Mutex<Vec<String>>>,
+) {
+    let mut platform = FakePlatform::new(gpu_priority_raw(ProcessGpuPriority::Idle));
+    platform.win32k_restricted = restriction;
+    if let Some(failure) = failure {
+        platform
+            .failures
+            .extend(std::iter::repeat_n(failure, passes));
     }
+    let events = Arc::clone(&platform.events);
+    (GpuPriorityController::with_platform(platform), events)
 }
 
 #[test]

@@ -163,9 +163,13 @@ fn priority_tier_prefers_foreground_then_visible_window_then_background() {
 }
 
 #[test]
-fn compound_selection_uses_the_pass_readers_only_for_eligible_targets() {
+fn priority_selection_uses_the_pass_readers_only_for_eligible_targets() {
     use crate::{
-        config::{EfficiencyModeSettings, ProcessPrioritySetting, ProcessPrioritySettings},
+        config::{
+            DynamicPriorityBoostSettings, EfficiencyModeSettings, MemoryPrioritySettings,
+            ProcessDynamicPriorityBoostSetting, ProcessMemoryPrioritySetting,
+            ProcessPrioritySetting, ProcessPrioritySettings,
+        },
         runtime::observations::ObservationSources,
     };
     use std::borrow::Cow;
@@ -174,7 +178,8 @@ fn compound_selection_uses_the_pass_readers_only_for_eligible_targets() {
 
     fn verified_path(process: &ProcessInfo) -> Option<Cow<'_, Path>> {
         match process.id {
-            6..=8 => Some(Cow::Borrowed(Path::new(VERIFIED))),
+            6 | 8 => Some(Cow::Borrowed(Path::new(VERIFIED))),
+            7 => Some(Cow::Owned(VERIFIED.into())),
             9 => None,
             id => panic!("path requested for rejected PID {id}"),
         }
@@ -193,6 +198,21 @@ fn compound_selection_uses_the_pass_readers_only_for_eligible_targets() {
         foreground_detection_enabled: false,
         visible_window_detection_enabled: false,
         background_efficiency_mode: true,
+        ..Default::default()
+    };
+
+    let memory = MemoryPrioritySettings {
+        enabled: true,
+        foreground_detection_enabled: false,
+        visible_window_detection_enabled: false,
+        background_priority: ProcessMemoryPrioritySetting::Low,
+        ..Default::default()
+    };
+    let boost = DynamicPriorityBoostSettings {
+        enabled: true,
+        foreground_detection_enabled: false,
+        visible_window_detection_enabled: false,
+        background_boost: ProcessDynamicPriorityBoostSetting::Disabled,
         ..Default::default()
     };
 
@@ -267,7 +287,46 @@ fn compound_selection_uses_the_pass_readers_only_for_eligible_targets() {
         ) else {
             panic!("unexpected Efficiency Mode pause");
         };
+        let Selection::Ready {
+            targets: memory_targets,
+            ..
+        } = memory_priority::select(
+            &memory,
+            &guard,
+            true,
+            cross_session,
+            None,
+            &mut observations,
+        )
+        else {
+            panic!("unexpected Memory Priority pause");
+        };
+        // I/O, GPU and Dynamic Priority Boost use this same selector.
+        let scan =
+            dynamic_priority_boost::scan(&boost, &guard, cross_session, None, &mut observations)
+                .unwrap_or_else(|pause| panic!("{}", pause.reason));
+        let common = scan
+            .select(
+                &mut observations,
+                &PriorityCheckCache::default(),
+                &ExecutionFailureTracker::default(),
+                |path, tier, defaults| {
+                    dynamic_priority_boost::priority_policy(&boost, path, tier, defaults)
+                },
+                |_| false,
+            )
+            .unwrap();
         let expected: &[u32] = if cross_session { &[6, 7, 8] } else { &[8] };
+        assert_eq!(
+            memory_targets
+                .iter()
+                .map(|p| p.process_id)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(common.by_pid.keys().copied().collect::<Vec<_>>(), expected);
+        assert!(memory_targets.iter().all(|p| p.executable_path == VERIFIED));
+        assert!(common.by_pid.values().all(|p| p.path == VERIFIED));
         assert_eq!(
             priorities.iter().map(|p| p.process_id).collect::<Vec<_>>(),
             expected
@@ -279,4 +338,20 @@ fn compound_selection_uses_the_pass_readers_only_for_eligible_targets() {
         assert!(priorities.iter().all(|p| p.executable_path == VERIFIED));
         assert!(modes.iter().all(|p| p.executable_path == VERIFIED));
     }
+}
+
+#[test]
+fn retention_skips_paths_until_a_failure_is_tracked() {
+    let mut tracker = crate::rules::ExecutionFailureTracker::default();
+    retain_active_paths(
+        &mut tracker,
+        std::iter::once_with(|| panic!("An empty tracker needs no paths")),
+    );
+
+    tracker.record_process_failure(r"C:\Tools\app.exe");
+    tracker.record_process_failure(r"C:\Games\app.exe");
+    retain_active_paths(&mut tracker, ["C:/Tools/app.exe"]);
+
+    assert!(tracker.has_key_failure(r"C:\Tools\app.exe"));
+    assert!(!tracker.has_key_failure(r"C:\Games\app.exe"));
 }

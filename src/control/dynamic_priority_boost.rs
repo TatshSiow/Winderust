@@ -21,25 +21,7 @@ use super::process::{
     ShutdownFailures, TransitionFailure,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DynamicPriorityBoostState {
-    Enabled,
-    Disabled,
-}
-
-impl DynamicPriorityBoostState {
-    pub(crate) fn from_disabled(disabled: bool) -> Self {
-        if disabled {
-            Self::Disabled
-        } else {
-            Self::Enabled
-        }
-    }
-
-    fn disabled(self) -> bool {
-        matches!(self, Self::Disabled)
-    }
-}
+pub(crate) use crate::process_values::DynamicPriorityBoostState;
 
 #[derive(Debug, Clone)]
 pub(crate) struct DynamicPriorityBoostClaim {

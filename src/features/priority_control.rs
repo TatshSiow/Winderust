@@ -1,18 +1,37 @@
+use std::collections::BTreeSet;
+
 use crate::{
-    config::ProcessGuardSettings, process_values::ProcessInfo,
+    config::{normalize_path_slashes, ProcessGuardSettings},
+    process_values::ProcessInfo,
+    rules::ExecutionFailureTracker,
     runtime::observations::PriorityTargetReads,
 };
 
 mod classification;
 pub(crate) mod dynamic_priority_boost;
 pub(crate) mod efficiency_mode;
-pub(crate) mod failures;
 pub(crate) mod gpu_priority;
 pub(crate) mod io_priority;
 pub(crate) mod memory_priority;
 pub(crate) mod process_priority;
 mod reconciliation;
+#[cfg(test)]
+pub(crate) use reconciliation::tests::sibling_processes;
+pub(crate) use reconciliation::{PriorityCheckCache, PriorityTarget, PriorityTargets};
 pub(crate) mod thread_priority;
+
+pub(crate) fn retain_active_paths<'a>(
+    tracker: &mut ExecutionFailureTracker,
+    paths: impl IntoIterator<Item = &'a str>,
+) {
+    if !tracker.is_empty() {
+        let keys = paths
+            .into_iter()
+            .map(|path| normalize_path_slashes(path).into_owned())
+            .collect::<BTreeSet<_>>();
+        tracker.retain_keys(&keys);
+    }
+}
 
 /// No effect may run until the entire observation pass has qualified.
 pub(crate) enum Selection<T> {
@@ -48,6 +67,7 @@ pub(super) struct PriorityTargetFilter<'a> {
 }
 
 impl<'a> PriorityTargetFilter<'a> {
+    #[cfg(test)]
     pub(super) fn new(
         current_process_id: u32,
         required_session_id: Option<u32>,
