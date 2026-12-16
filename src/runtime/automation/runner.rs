@@ -132,7 +132,7 @@ impl ObservedSettings {
     }
 }
 
-#[derive(Default)]
+#[cfg_attr(test, derive(Default))]
 pub(super) struct RuntimeCore {
     adaptive_processor_power_error: Option<AdaptiveProcessorPowerError>,
     shutdown_started: bool,
@@ -212,14 +212,68 @@ impl RuntimeCore {
             .idle_action_log
             .take()
             .ok_or_else(|| "Action Log is already owned by an automation worker.".to_owned())?;
-        let mut runner = Self::default();
-        runner
-            .power_plan_controller
-            .set_read_error_reporter(shared.report_active_plan_read_error);
-        runner.published_action_log_revision = action_log.revision();
-        runner.action_log = action_log;
-        runner.action_log_session = Some(Arc::clone(shared));
-        Ok(runner)
+        Ok(Self {
+            adaptive_processor_power_error: None,
+            shutdown_started: false,
+            blocked_recovery_recheck: None,
+            last_settings: None,
+            power_plan_controller: PowerPlanController::new(shared.report_active_plan_read_error),
+            power_plan_rule_context: None,
+            cpu_usage: Default::default(),
+            cpu_usage_sampled_at: None,
+            cpu_monitor: Default::default(),
+            bottleneck_classifier: Default::default(),
+            per_processor_cpu_monitor: Default::default(),
+            io_monitor: Default::default(),
+            adaptive_processor_topology: Vec::new(),
+            adaptive_class1_core_parking_supported: None,
+            adaptive_io_usage: Default::default(),
+            next_adaptive_io_refresh: None,
+            adaptive_foreground_identity: None,
+            adaptive_foreground_cpu_history: Default::default(),
+            controller_activity_detector: Default::default(),
+            controller_observed_since: None,
+            input_activity: Default::default(),
+            by_cpu_load_scheduler: Default::default(),
+            priority_control: Default::default(),
+            priority_checks: None,
+            app_suspension_manager: Default::default(),
+            app_suspension_controller: Default::default(),
+            last_app_suspension_shell_user_intent: None,
+            cpu_sets_soft_manager: Default::default(),
+            processor_affinity_hard_manager: Default::default(),
+            cpu_allocation_coordinator: Default::default(),
+            instance_balancing: Default::default(),
+            cpu_limiter_controller: None,
+            cpu_limiter_manager: Default::default(),
+            affinity_limiter: Default::default(),
+            by_running_app_manager: Default::default(),
+            published_action_log_revision: action_log.revision(),
+            action_log,
+            action_log_session: Some(Arc::clone(shared)),
+            adaptive_engine_process_manager: Default::default(),
+            adaptive_restraint_processes: None,
+            priority_efficiency_controller: Default::default(),
+            thread_priority_controller: Default::default(),
+            dynamic_priority_boost_controller: Default::default(),
+            io_priority_controller: Default::default(),
+            gpu_priority_controller: Default::default(),
+            memory_priority_controller: Default::default(),
+            memory_trim_manager: Default::default(),
+            memory_trim_controller: Default::default(),
+            resource_thresholds_manager: Default::default(),
+            resource_thresholds_restart_cooldowns: Vec::new(),
+            resource_thresholds_trim_cooldowns: Vec::new(),
+            process_termination_controller: Default::default(),
+            timer_resolution_manager: Default::default(),
+            timer_resolution_controller: Default::default(),
+            sleep_prevention_manager: Default::default(),
+            sleep_prevention_controller: Default::default(),
+            keep_running: Default::default(),
+            instance_limits: Default::default(),
+            known_process_ids: Vec::new(),
+            process_ids_scratch: Vec::new(),
+        })
     }
 
     fn with_app_suspension<R>(

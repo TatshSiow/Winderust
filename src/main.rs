@@ -36,8 +36,7 @@ use features::{
     advanced_controls::timer_resolution,
     cpu_control::{adaptive_engine_process, cpu_allocation, cpu_limiter},
     priority_control::{
-        dynamic_priority_boost, efficiency_mode, gpu_priority, io_priority, memory_priority,
-        process_priority, thread_priority,
+        dynamic_priority_boost, gpu_priority, io_priority, memory_priority, thread_priority,
     },
     watchdog::{app_suspension, sleep_prevention},
 };

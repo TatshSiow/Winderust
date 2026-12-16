@@ -6,7 +6,7 @@ pub(crate) mod power_plan_control;
 pub(crate) mod priority_control;
 pub(crate) mod watchdog;
 
-fn record_process_mutation_failure(
+pub(crate) fn record_process_mutation_failure(
     tracker: &mut ExecutionFailureTracker,
     executable_path: &str,
     error: &ProcessControlError,
