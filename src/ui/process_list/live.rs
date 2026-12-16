@@ -316,7 +316,7 @@ impl List {
             self.projection.sort = None;
         }
         if let Some(Ok(snapshot)) = &mut self.snapshot {
-            if snapshot.discard_stale_priorities(settings.persisted()) {
+            if snapshot.discard_stale_priorities(settings.priority_request()) {
                 self.projection.sort = None;
             }
         }
@@ -1529,7 +1529,8 @@ mod interaction_tests {
     #[test]
     fn priority_columns_show_verified_groups_and_sort_expanded_members() {
         use crate::{
-            application::priority_control::Value, config::ProcessPrioritySetting as Priority,
+            application::priority_control::Value,
+            config::{ProcessPrioritySetting as Priority, ProcessThreadPrioritySetting as Thread},
         };
 
         let mut snapshot = grouped_fixture().unwrap();
@@ -1540,7 +1541,8 @@ mod interaction_tests {
         let mut list = List::default();
         list.preferences.priority_columns.push(column);
         list.expanded.insert(key);
-        let rows = list.rows(&snapshot, &RuntimeFeatureStatus::default());
+        let status = RuntimeFeatureStatus::default();
+        let rows = list.rows(&snapshot, &status);
         let group = &rows[0];
         let state = |level| PriorityState::Value(Value::Process(level));
         snapshot
@@ -1566,8 +1568,59 @@ mod interaction_tests {
             (SortDirection::Descending, 0),
         ] {
             list.sort = Some((column, direction));
-            let rows = list.rows(&snapshot, &RuntimeFeatureStatus::default());
+            let rows = list.rows(&snapshot, &status);
             assert_eq!(rows[1].members(), [index]);
+        }
+
+        // Keep the same expanded group. A missing member overrides a mixed
+        // reading, and equal thread priorities break ties by ascending PID.
+        let template = snapshot.population.processes[0].clone();
+        let column = Column::ThreadPriority;
+        list.preferences.priority_columns.push(column);
+        list.preferences.hidden_statuses.clear();
+        snapshot.population.processes = [40, 50, 30, 20, 10]
+            .map(|id| {
+                let mut process = template.clone();
+                process.id = id;
+                process.can_set_information = id != 10;
+                process
+            })
+            .into();
+        let normal = PriorityState::Value(Value::Thread(Thread::Normal));
+        let idle = PriorityState::Value(Value::Thread(Thread::Idle));
+        snapshot.priorities.extend([
+            ((40, column), PriorityState::Mixed),
+            ((50, column), normal),
+            ((30, column), idle),
+            ((20, column), normal),
+        ]);
+
+        for grouped in [false, true] {
+            list.preferences.grouped = grouped;
+            for (direction, expected) in [
+                (SortDirection::Ascending, [30, 20, 50, 40, 10]),
+                (SortDirection::Descending, [40, 20, 50, 30, 10]),
+            ] {
+                list.sort = Some((column, direction));
+                let rows = list.rows(&snapshot, &status);
+                let members = if grouped {
+                    assert_eq!(rows[0].text(column, &snapshot, false), "—");
+                    &rows[1..]
+                } else {
+                    &rows[..]
+                };
+                let ids: Vec<_> = members
+                    .iter()
+                    .map(|row| snapshot.population.processes[row.members()[0]].id)
+                    .collect();
+                assert_eq!(ids, expected, "{direction:?} grouped={grouped}");
+            }
+        }
+
+        snapshot.population.processes.truncate(4);
+        let rows = list.rows(&snapshot, &status);
+        for row in &rows[..2] {
+            assert_eq!(row.text(column, &snapshot, false), t!("process_list.mixed"));
         }
     }
 

@@ -1,6 +1,5 @@
 use windows_sys::Wdk::Graphics::Direct3D::{
-    D3DKMTGetProcessSchedulingPriorityClass, D3DKMTSetProcessSchedulingPriorityClass,
-    D3DKMT_SCHEDULINGPRIORITYCLASS,
+    D3DKMTSetProcessSchedulingPriorityClass, D3DKMT_SCHEDULINGPRIORITYCLASS,
 };
 use windows_sys::Win32::System::{
     SystemServices::PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY,
@@ -10,28 +9,13 @@ use windows_sys::Win32::System::{
 use super::process::{self, ProcessAccess};
 use crate::win_util::WinHandle;
 
-const STATUS_PROCESS_IS_TERMINATING: u32 = 0xC000010A;
-const STATUS_INVALID_PARAMETER: u32 = 0xC000000D;
+use super::process_properties::gpu_priority::status_result;
+pub(crate) use super::process_properties::gpu_priority::{query, GpuPriorityError};
+#[cfg(test)]
+use super::process_properties::gpu_priority::{
+    STATUS_INVALID_PARAMETER, STATUS_PROCESS_IS_TERMINATING,
+};
 const DISALLOW_WIN32K_SYSTEM_CALLS: u32 = 1;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GpuPriorityError {
-    ProcessExited,
-    ContextUnavailable(u32),
-    InvalidReturnedPriority(i32),
-    PriorityOutOfRange(u32),
-    NtStatus(u32),
-}
-
-pub(crate) fn query(process: &WinHandle) -> Result<u32, GpuPriorityError> {
-    let mut priority: D3DKMT_SCHEDULINGPRIORITYCLASS = 0;
-    // SAFETY: process is a verified live handle and priority is writable for the call.
-    let status = unsafe {
-        D3DKMTGetProcessSchedulingPriorityClass(process.raw(), std::ptr::from_mut(&mut priority))
-    };
-    status_result(status)?;
-    u32::try_from(priority).map_err(|_| GpuPriorityError::InvalidReturnedPriority(priority))
-}
 
 /// Only called after an invalid-parameter response on a verified target.
 /// The normal set-information handle lacks PROCESS_QUERY_INFORMATION.
@@ -65,18 +49,6 @@ pub(crate) fn set(process: &WinHandle, priority: u32) -> Result<(), GpuPriorityE
     // SAFETY: process is a verified live handle and priority fits the WDK enum representation.
     let status = unsafe { D3DKMTSetProcessSchedulingPriorityClass(process.raw(), priority) };
     status_result(status)
-}
-
-fn status_result(status: i32) -> Result<(), GpuPriorityError> {
-    if status >= 0 {
-        Ok(())
-    } else if status as u32 == STATUS_PROCESS_IS_TERMINATING {
-        Err(GpuPriorityError::ProcessExited)
-    } else if status as u32 == STATUS_INVALID_PARAMETER {
-        Err(GpuPriorityError::ContextUnavailable(status as u32))
-    } else {
-        Err(GpuPriorityError::NtStatus(status as u32))
-    }
 }
 
 #[cfg(test)]

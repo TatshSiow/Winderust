@@ -135,23 +135,20 @@
 - Process Priority, Power Throttling/Efficiency Mode, Dynamic Priority Boost, Thread Priority, I/O Priority, GPU
   Priority, and Memory Priority are complete typed process-control cutovers. Static Priority Control, Efficiency
   Mode, Adaptive Engine/Adaptive Engine policies, and Process List one-shot actions share their `RuntimeCore`
-  controllers; feature code owns policy only, and the crash helper remains the independent recovery mirror. Dynamic
-  Priority Boost's raw live query/set pair is isolated in `src/platform/windows/dynamic_priority_boost.rs`; its
-  controller still owns the full recovery transaction and restoration chain. Process Priority and process Power
-  Throttling raw class constants, state conversion, and live query/set calls are isolated in
-  `src/platform/windows/priority_efficiency.rs`; their compound controller still owns arbitration, recovery
-  transactions, compensation, and restoration. When a Priority or Efficiency policy yields, restoration also checks
+  controllers. Feature code owns policy and the crash helper remains the independent recovery mirror.
+  [Windows property readers](../src/platform/windows/process_properties.rs) own queries, raw constants,
+  conversions and status classification. The corresponding adapters in `src/platform/windows/` own
+  setters. The Dynamic Priority Boost controller owns recovery and restoration. Process Priority and
+  Power Throttling share a compound controller for arbitration, recovery transactions, compensation
+  and restoration. When a Priority or Efficiency policy yields, restoration also checks
   exact writes retained after an unsuccessful apply. A blocked recovery transport leaves the tracked baseline
   available for recovery and reports the failure. Efficiency Mode counts a process as restored only after its
   pending priority and power changes settle. A retry updates its current failure status and keeps the original
-  failure in the Action Log. Memory Priority's raw class constants and live query/set pair are isolated in
-  `src/platform/windows/memory_priority.rs`; unknown raw baselines remain controller-owned and exactly restorable.
-  GPU Priority's raw D3DKMT query/set pair and NTSTATUS classification are isolated in
-  `src/platform/windows/gpu_priority.rs`; temporary missing-context handling remains unchanged. I/O Priority's
-  undocumented NT declarations, numeric information class, query/set pair, and NTSTATUS classification are isolated
-  in `src/platform/windows/io_priority.rs`. Thread Priority's inventory, thread open/identity reads,
-  priority constants, and live query/set calls are isolated in `src/platform/windows/thread_priority.rs` and
-  its inventory module. During restoration, siblings from one claim can share a verified process handle.
+  failure in the Action Log. Memory Priority and I/O Priority controllers preserve unknown raw baselines
+  for exact restoration. GPU Priority treats a missing graphics context as temporarily unavailable.
+  See the [native API contracts](windows-priority.md) for NT status handling and access rights.
+  [Thread Priority discovery](windows-priority.md#shared-thread-priority-inventory) is scoped to one operation.
+  During restoration, siblings from one claim can share a verified process handle.
   Check the owner, thread ID and thread creation time for every thread. Do not restore
   feature-owned setters, Process List restore closures, or duplicate Adaptive Engine setters for these properties.
   When focus is unavailable, Process Priority, Thread Priority, GPU Priority, and static Memory Priority pause

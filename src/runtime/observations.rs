@@ -29,6 +29,7 @@ pub(crate) type AdaptiveWorkload = Arc<BTreeMap<u32, u64>>;
 pub(crate) struct ExecutableObservations;
 
 mod priority_windows;
+pub(crate) mod process_list;
 use priority_windows::PriorityWindows;
 
 struct PriorityFocus {

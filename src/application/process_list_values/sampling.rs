@@ -103,6 +103,8 @@ impl LiveSampler {
         #[cfg(test)]
         profile::mark(|timings, elapsed| timings.cpu_delta = elapsed);
         let priorities = priority_request.sample(&population);
+        #[cfg(test)]
+        profile::mark(|timings, elapsed| timings.priorities = elapsed);
         Ok(Snapshot {
             population,
             cpu,

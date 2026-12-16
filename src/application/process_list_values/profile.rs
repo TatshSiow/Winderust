@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{LiveSampler, LiveSnapshot};
+use super::{LiveSampler, LiveSnapshot, PriorityRequest};
 
 #[derive(Debug, Default)]
 pub(super) struct StageTimings {
@@ -12,15 +12,19 @@ pub(super) struct StageTimings {
     pub(super) gpu_memory: Duration,
     pub(super) resources: Duration,
     pub(super) cpu_delta: Duration,
+    pub(super) priorities: Duration,
 }
 
 thread_local! {
     static ACTIVE: RefCell<Option<(Instant, StageTimings)>> = const { RefCell::new(None) };
 }
 
-pub(super) fn sample(sampler: &mut LiveSampler) -> (LiveSnapshot, StageTimings) {
+pub(super) fn sample(
+    sampler: &mut LiveSampler,
+    request: PriorityRequest,
+) -> (LiveSnapshot, StageTimings) {
     ACTIVE.set(Some((Instant::now(), StageTimings::default())));
-    let snapshot = sampler.sample(true, true, Default::default());
+    let snapshot = sampler.sample(true, true, request);
     let (_, timings) = ACTIVE.take().expect("profiled refresh timings");
     (snapshot, timings)
 }

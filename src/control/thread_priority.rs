@@ -1,3 +1,8 @@
+#[cfg(test)]
+use crate::platform::windows::process_properties::thread_priority::thread_priority_setting_from_value;
+use crate::platform::windows::process_properties::{
+    thread_priority::thread_priority_value, ThreadCache,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -21,7 +26,7 @@ use crate::{
 
 use super::process::{
     apply_journaled_change, open_process_for_thread_control, open_process_for_thread_snapshot,
-    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessProperties,
+    ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity,
     ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures, TransitionFailure,
 };
 
@@ -115,7 +120,7 @@ struct ManagedThreadPriority {
 /// One operation's discovery, including a cached failure. Never stored on the controller.
 #[derive(Default)]
 pub(crate) struct ThreadInventory {
-    result: Option<Result<BTreeMap<u32, Vec<u32>>, ProcessControlError>>,
+    cache: ThreadCache<ProcessControlError>,
     process_snapshots_left: usize,
 }
 
@@ -129,7 +134,7 @@ impl ThreadInventory {
     }
 
     pub(crate) fn failed(&self) -> bool {
-        matches!(self.result, Some(Err(_)))
+        self.cache.failed()
     }
 
     fn ids<P: ThreadPriorityPlatform>(
@@ -137,13 +142,7 @@ impl ThreadInventory {
         platform: &mut P,
         process_id: u32,
     ) -> Result<&[u32], ProcessControlError> {
-        match self
-            .result
-            .get_or_insert_with(|| platform.thread_inventory())
-        {
-            Ok(inventory) => Ok(inventory.get(&process_id).map_or(&[], Vec::as_slice)),
-            Err(error) => Err(error.clone()),
-        }
+        self.cache.ids(process_id, || platform.thread_inventory())
     }
 }
 
@@ -465,7 +464,7 @@ impl<P: ThreadPriorityPlatform> ThreadPriorityController<P> {
         };
         self.relinquish_reused_process_identities(&process_identity)?;
         let candidates = if claim.owner == ControlOwner::ThreadPriority
-            && inventory.result.is_none()
+            && !inventory.cache.requested()
             && inventory.process_snapshots_left > 0
         {
             inventory.process_snapshots_left -= 1;
@@ -1129,71 +1128,23 @@ fn priority_is_preserved(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn current_process_thread_priority(
     target: &ProcessActionTarget,
     allow_cross_session_process_control: bool,
     inventory: &mut ThreadInventory,
 ) -> Result<Option<ProcessThreadPrioritySetting>, String> {
-    ProcessProperties::open(target, allow_cross_session_process_control)
-        .map_err(|error| error.to_string())?
-        .thread_priority(inventory)
-}
-
-impl ProcessProperties {
-    pub(crate) fn thread_priority(
-        &self,
-        inventory: &mut ThreadInventory,
-    ) -> Result<Option<ProcessThreadPrioritySetting>, String> {
-        let thread_ids = inventory
-            .ids(&mut WindowsThreadPriorityPlatform, self.id)
-            .map_err(|error| error.to_string())?;
-        if thread_ids.is_empty() {
-            return Err(ProcessControlError::ProcessExited.to_string());
-        }
-        let mut current = None;
-        for &thread_id in thread_ids {
-            let priority = windows_thread_priority::query_thread_for_process(thread_id, self.id)
-                .map_err(map_thread_priority_error)
-                .map_err(|error| error.to_string())?;
-            if current.is_some_and(|existing| existing != priority) {
-                return Ok(None);
-            }
-            current = Some(priority);
-        }
-        current.map(thread_priority_setting_from_value).transpose()
-    }
+    crate::platform::windows::process_properties::ProcessProperties::open(
+        target,
+        allow_cross_session_process_control,
+    )
+    .map_err(|error| error.to_string())?
+    .thread_priority(&mut inventory.cache)
+    .map_err(|error| error.to_string())
 }
 
 pub(crate) fn thread_priority_is_actionable(priority: ProcessThreadPrioritySetting) -> bool {
     thread_priority_value(priority).is_some()
-}
-
-fn thread_priority_value(priority: ProcessThreadPrioritySetting) -> Option<i32> {
-    match priority {
-        ProcessThreadPrioritySetting::Default => None,
-        ProcessThreadPrioritySetting::TimeCritical => {
-            Some(windows_thread_priority::PRIORITY_TIME_CRITICAL)
-        }
-        ProcessThreadPrioritySetting::Highest => Some(windows_thread_priority::PRIORITY_HIGHEST),
-        ProcessThreadPrioritySetting::AboveNormal => {
-            Some(windows_thread_priority::PRIORITY_ABOVE_NORMAL)
-        }
-        ProcessThreadPrioritySetting::Normal => Some(windows_thread_priority::PRIORITY_NORMAL),
-        ProcessThreadPrioritySetting::BelowNormal => {
-            Some(windows_thread_priority::PRIORITY_BELOW_NORMAL)
-        }
-        ProcessThreadPrioritySetting::Lowest => Some(windows_thread_priority::PRIORITY_LOWEST),
-        ProcessThreadPrioritySetting::Idle => Some(windows_thread_priority::PRIORITY_IDLE),
-    }
-}
-
-fn thread_priority_setting_from_value(
-    priority: i32,
-) -> Result<ProcessThreadPrioritySetting, String> {
-    ProcessThreadPrioritySetting::ADVANCED_ALL
-        .into_iter()
-        .find(|&level| thread_priority_value(level) == Some(priority))
-        .ok_or_else(|| format!("Windows returned unsupported Thread Priority value {priority}."))
 }
 
 fn thread_priority_label(priority: i32) -> &'static str {
@@ -1210,24 +1161,8 @@ fn thread_priority_label(priority: i32) -> &'static str {
 }
 
 fn map_thread_priority_error(error: ThreadPriorityError) -> ProcessControlError {
-    match error {
-        ThreadPriorityError::AccessDenied => {
-            ProcessControlError::AccessDenied("Access denied.".to_owned())
-        }
-        ThreadPriorityError::ThreadExited => ProcessControlError::ProcessExited,
-        ThreadPriorityError::Failed {
-            operation,
-            thread_id: Some(thread_id),
-            code,
-        } => ProcessControlError::Failed(format!(
-            "{operation}({thread_id}) failed with error {code}."
-        )),
-        ThreadPriorityError::Failed {
-            operation,
-            thread_id: None,
-            code,
-        } => ProcessControlError::Failed(format!("{operation} failed with error {code}.")),
-    }
+    crate::platform::windows::process_properties::thread_priority::map_thread_priority_error(error)
+        .into()
 }
 
 #[cfg(test)]

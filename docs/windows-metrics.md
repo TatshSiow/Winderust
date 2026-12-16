@@ -19,6 +19,10 @@ The [Priority Control columns](../src/application/process_list_values/priorities
 They reuse the Efficiency Mode sample, one verified query handle per process for the five query-only priorities
 and one [thread inventory](windows-priority.md#shared-thread-priority-inventory) per refresh. GPU Priority keeps its
 separate guarded access check. Hidden priority columns request no extra reads.
+The [observation plan](../src/runtime/observations/process_list.rs) checks session and creation time
+before using a sample. A change to the saved selection, session permission or applicable GPU guard
+expires outstanding priority readings, even if the setting changes back before the reply arrives.
+The table clears those values and their sort order while retaining resource samples.
 
 With GPU columns off, `list_processes_with_resources` samples CPU, memory,
 and Efficiency Mode on the same limited-query handle as the catalog entry.

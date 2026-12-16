@@ -1,3 +1,4 @@
+use crate::platform::windows::process_properties::io_priority::io_priority_from_raw;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -18,9 +19,8 @@ use crate::{
 use super::process::{
     apply_journaled_change, open_process_for_set_information,
     restore_process_property_without_journal, retained_process_error, ControlOwner,
-    ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessProperties,
-    ProcessPropertyOwnership, ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures,
-    TransitionFailure,
+    ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessPropertyOwnership,
+    ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures, TransitionFailure,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -867,45 +867,19 @@ pub(crate) const fn io_priority_raw(priority: ProcessIoPriority) -> u32 {
     }
 }
 
-fn io_priority_from_raw(priority: u32) -> Option<ProcessIoPriority> {
-    match priority {
-        0 => Some(ProcessIoPriority::VeryLow),
-        1 => Some(ProcessIoPriority::Low),
-        2 => Some(ProcessIoPriority::Normal),
-        3 => Some(ProcessIoPriority::High),
-        4 => Some(ProcessIoPriority::Critical),
-        _ => None,
-    }
-}
-
-pub(crate) fn current_process_io_priority(
+#[cfg(test)]
+fn current_process_io_priority(
     target: &ProcessActionTarget,
-    allow_cross_session_process_control: bool,
+    allow: bool,
 ) -> Result<ProcessIoPriority, String> {
-    ProcessProperties::open(target, allow_cross_session_process_control)
-        .map_err(|error| error.to_string())?
-        .io_priority()
-}
-
-impl ProcessProperties {
-    pub(crate) fn io_priority(&self) -> Result<ProcessIoPriority, String> {
-        let raw = WindowsIoPriorityPlatform
-            .query(&self.handle)
-            .map_err(|error| error.to_string())?;
-        io_priority_from_raw(raw)
-            .ok_or_else(|| format!("Windows returned unsupported I/O priority value {raw}."))
-    }
+    crate::platform::windows::process_properties::ProcessProperties::open(target, allow)
+        .and_then(|p| p.io_priority())
+        .map_err(|e| e.to_string())
+        .map(|setting| setting.priority().expect("readable I/O Priority"))
 }
 
 fn io_priority_error(error: IoPriorityError) -> ProcessControlError {
-    match error {
-        IoPriorityError::ProcessExited => ProcessControlError::ProcessExited,
-        IoPriorityError::PrivilegeSetup(5 | 1300)
-        | IoPriorityError::NtStatus(0xC0000022 | 0xC0000061) => {
-            ProcessControlError::AccessDenied(error.to_string())
-        }
-        _ => ProcessControlError::Failed(error.to_string()),
-    }
+    crate::platform::windows::process_properties::io_priority::io_priority_error(error).into()
 }
 
 #[cfg(test)]

@@ -157,14 +157,25 @@ These component timings are not ST/MT throughput results.
 
 To measure Process List refreshes with GPU Usage and GPU Memory enabled, run
 `cargo test --locked --bin winderust profile_live_process_list_refresh -- --ignored --nocapture`.
-Run alone with the same open applications for each build. Separate the first
-refresh, which primes the counters, from the next 24. Compare timings alongside
+Run alone with the same open applications for each build. The profiler runs with
+all priorities hidden, each of the seven columns alone, then all seven together.
+For each selection separate the first refresh, which primes the counters,
+from the next 24. Compare timings alongside
 the process, resource sample and distinct GPU PID counts. A missing GPU reading
 can reduce work, so check coverage before interpreting differences.
 The probe times enumeration and metadata together in `catalog_us`, then GPU
-Usage, GPU Memory, resource sampling and CPU deltas separately. `residual_us`
+Usage, GPU Memory, resource sampling and CPU deltas separately. `priority_us`
+times the priority stage and `readings` counts populated cells. `residual_us`
 includes GPU identity filtering and work outside the timed stages. Check the
 PID counts for each GPU column as well as their union.
+
+For a live comparison, set `WINDERUST_GPU_TEST_PID` to a disposable process
+with a hardware Direct3D context and stable, uniform thread priorities. Run
+only the read-only comparison below. Other ignored GPU tests change the target.
+
+```powershell
+cargo test --locked --bin winderust application::process_list_values::priorities::live_priority_columns_match_immediate_action -- --exact --ignored --nocapture --test-threads=1
+```
 
 To time the Dashboard's first Process List rows, run
 `cargo test --locked --bin winderust ui::profile_dashboard_start -- --ignored --exact --nocapture`

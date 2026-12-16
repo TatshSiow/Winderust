@@ -1,18 +1,7 @@
-use windows_sys::Win32::System::Threading::{GetProcessPriorityBoost, SetProcessPriorityBoost};
-
-use crate::win_util::WinHandle;
-
+pub(crate) use super::process_properties::dynamic_priority_boost::query_disabled;
 use super::ProcessOperationError;
-
-pub(crate) fn query_disabled(process: &WinHandle) -> Result<bool, ProcessOperationError> {
-    let mut disabled = 0_i32;
-    // SAFETY: process is a verified live handle and disabled is writable for the call.
-    if unsafe { GetProcessPriorityBoost(process.raw(), &mut disabled) } == 0 {
-        Err(ProcessOperationError::capture("GetProcessPriorityBoost"))
-    } else {
-        Ok(disabled != 0)
-    }
-}
+use crate::win_util::WinHandle;
+use windows_sys::Win32::System::Threading::SetProcessPriorityBoost;
 
 pub(crate) fn set_disabled(
     process: &WinHandle,

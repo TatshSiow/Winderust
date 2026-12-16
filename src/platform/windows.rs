@@ -115,6 +115,7 @@ mod pdh_counter_array;
 pub(crate) mod power_plan;
 pub(crate) mod priority_efficiency;
 pub(crate) mod process;
+pub(crate) mod process_properties;
 pub(crate) mod process_restart;
 mod process_snapshot;
 pub(crate) mod process_termination;
@@ -128,6 +129,7 @@ mod thread_inventory;
 pub(crate) mod thread_priority;
 pub(crate) mod thread_suspension;
 pub(crate) mod timer_resolution;
+pub(crate) mod verified_process;
 pub(crate) mod window_dpi;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

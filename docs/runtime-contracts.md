@@ -236,12 +236,12 @@ evidence lives in [Windows API reference](windows-api-reference.md); UI presenta
 - Cross-session process control is owned by Winderust Behaviour and defaults on. Disabling it restores
   same-session-only acquisition/targeting; it never blocks restoration of exact state Winderust already owns.
   Windows access checks and existing protected-process safeguards always remain active for new mutations.
-- `src/control/process.rs` owns typed process targets, stable identity keys, and safety validation;
+- `src/control/process.rs` owns typed command targets and stable identity keys.
+  `src/platform/windows/verified_process.rs` checks the identity on each newly acquired handle.
   `src/platform/windows/process.rs` alone translates operation-specific minimal access into `OpenProcess` and
   preserves App Suspension's synchronize-first fallback. Platform acquisition does not import feature, foreground,
-  rule, UI, or controller policy. This is the mutation/command acquisition boundary: feature-specific CPU-time and
-  age observations may use query-only handles, but they never authorize a mutation; controllers always reopen and
-  revalidate selected targets.
+  rule, UI, or controller policy. Controllers reopen and revalidate selected targets.
+  Neither a displayed value nor a previous confirmation grants permission to write.
 - Memory Trim and Stop Process / Stop Process Tree are typed, result-bearing runtime commands.
   `src/control/memory_trim.rs` and `src/control/process_termination.rs` own command semantics; their raw calls live
   only in the matching `src/platform/windows/` adapters. Both revalidate exact process identity, protection,

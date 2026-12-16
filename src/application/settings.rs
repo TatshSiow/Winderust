@@ -4,6 +4,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::sync::Arc;
 
+use super::process_list_values::PriorityRequest;
 use super::process_priority_at_launch;
 use crate::backend::startup::{self, StartupRegistrationError};
 pub(crate) use crate::config::SettingsRevision;
@@ -129,6 +130,7 @@ impl WindowsSettings for SystemWindowsSettings {
 struct SettingsCoordinator {
     persisted: Settings,
     persisted_revision: SettingsRevision,
+    priority_request: PriorityRequest,
     runtime_snapshot: RuntimeSettingsSnapshot,
     projected_draft_revision: u64,
     load_error: Option<String>,
@@ -198,6 +200,7 @@ impl SettingsCoordinator {
             Self {
                 persisted: settings.clone(),
                 persisted_revision: revision,
+                priority_request: PriorityRequest::from_settings(&settings),
                 runtime_snapshot,
                 projected_draft_revision: 0,
                 load_error: None,
@@ -269,8 +272,7 @@ impl SettingsCoordinator {
             self.storage
                 .save(&persisted)
                 .map_err(SettingsCoordinatorError::Save)?;
-            self.persisted = persisted;
-            self.persisted_revision = self.persisted_revision.next();
+            self.publish_persisted(persisted);
         }
 
         draft.value = draft_value;
@@ -278,6 +280,13 @@ impl SettingsCoordinator {
         draft.base_revision = self.persisted_revision;
         self.refresh_runtime_settings_snapshot(draft);
         Ok(true)
+    }
+
+    fn publish_persisted(&mut self, settings: Settings) -> SettingsRevision {
+        self.priority_request.update(&settings);
+        self.persisted = settings;
+        self.persisted_revision = self.persisted_revision.next();
+        self.persisted_revision
     }
 
     fn save(&mut self, draft: &mut SettingsDraft) -> SettingsResult<SettingsRevision> {
@@ -291,9 +300,7 @@ impl SettingsCoordinator {
             .save(&candidate)
             .map_err(SettingsCoordinatorError::Save)?;
         self.load_error = None;
-        let next_revision = self.persisted_revision.next();
-        self.persisted = candidate;
-        self.persisted_revision = next_revision;
+        let next_revision = self.publish_persisted(candidate);
         draft.value = self.persisted.clone();
         draft.base_revision = next_revision;
         self.refresh_runtime_settings_snapshot(draft);
@@ -319,9 +326,7 @@ impl SettingsCoordinator {
             .save(&imported)
             .map_err(SettingsCoordinatorError::Save)?;
         self.load_error = None;
-        let next_revision = self.persisted_revision.next();
-        self.persisted = imported.clone();
-        self.persisted_revision = next_revision;
+        let next_revision = self.publish_persisted(imported.clone());
         draft.base_revision = next_revision;
         draft.value = imported;
         draft.mark_changed();
@@ -545,6 +550,10 @@ impl SettingsEditor {
 
     pub(crate) fn persisted(&self) -> &Settings {
         self.coordinator.persisted()
+    }
+
+    pub(crate) fn priority_request(&self) -> &PriorityRequest {
+        &self.coordinator.priority_request
     }
 
     pub(crate) fn has_unsaved_changes(&self) -> bool {

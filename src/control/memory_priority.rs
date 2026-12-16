@@ -17,9 +17,8 @@ use crate::{
 use super::process::{
     apply_journaled_change, open_process_for_set_information,
     restore_process_property_without_journal, retained_process_error, ControlOwner,
-    ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessProperties,
-    ProcessPropertyOwnership, ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures,
-    TransitionFailure,
+    ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessPropertyOwnership,
+    ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures, TransitionFailure,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -952,14 +951,7 @@ fn release_failure_for_identity(
 }
 
 fn process_error(error: ProcessOperationError) -> ProcessControlError {
-    match error {
-        ProcessOperationError::AccessDenied { operation } => ProcessControlError::AccessDenied(
-            format!("Windows denied Memory Priority access during {operation}."),
-        ),
-        ProcessOperationError::Failed { operation, code } => {
-            ProcessControlError::Failed(format!("{operation} failed with Windows error {code}."))
-        }
-    }
+    crate::platform::windows::process_properties::memory_priority::process_error(error).into()
 }
 
 fn priority_is_preserved(
@@ -984,33 +976,20 @@ pub(crate) const fn memory_priority_raw(priority: ProcessMemoryPriority) -> u32 
     }
 }
 
-pub(crate) const fn memory_priority_from_raw(raw: u32) -> Option<ProcessMemoryPriority> {
-    match raw {
-        windows_memory_priority::VERY_LOW => Some(ProcessMemoryPriority::VeryLow),
-        windows_memory_priority::LOW => Some(ProcessMemoryPriority::Low),
-        windows_memory_priority::MEDIUM => Some(ProcessMemoryPriority::Medium),
-        windows_memory_priority::BELOW_NORMAL => Some(ProcessMemoryPriority::BelowNormal),
-        windows_memory_priority::NORMAL => Some(ProcessMemoryPriority::Normal),
-        _ => None,
-    }
-}
+#[cfg(test)]
+use crate::platform::windows::process_properties::memory_priority::memory_priority_from_raw;
 
-pub(crate) fn current_process_memory_priority(
+#[cfg(test)]
+fn current_process_memory_priority(
     target: &ProcessActionTarget,
-    allow_cross_session_process_control: bool,
+    allow: bool,
 ) -> Result<ProcessMemoryPriority, ProcessControlError> {
-    ProcessProperties::open(target, allow_cross_session_process_control)?.memory_priority()
-}
-
-impl ProcessProperties {
-    pub(crate) fn memory_priority(&self) -> Result<ProcessMemoryPriority, ProcessControlError> {
-        let raw = WindowsMemoryPriorityPlatform.query(&self.handle)?;
-        memory_priority_from_raw(raw).ok_or_else(|| {
-            ProcessControlError::Unavailable(format!(
-                "Windows reported unsupported Memory Priority value {raw}."
-            ))
-        })
-    }
+    Ok(
+        crate::platform::windows::process_properties::ProcessProperties::open(target, allow)?
+            .memory_priority()?
+            .priority()
+            .expect("readable Memory Priority"),
+    )
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ use std::{
     os::windows::process::CommandExt,
     process::{Child, ChildStdin, Command, ExitStatus, Stdio},
     sync::{
-        atomic::{AtomicU32, Ordering::Relaxed},
+        atomic::Ordering::Relaxed,
         mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
     thread,
@@ -28,14 +28,26 @@ const WORKER_ARGUMENT: &str = "--winderust-interrupt-timing-worker";
 const SESSION_PREFIX: &str = "Winderust Interrupt Timing";
 const START: u8 = 1;
 const STARTUP_RECORD_LEN: usize = 17;
-const STARTING: u32 = u32::MAX;
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 const CAPTURE_LIMIT: Duration = Duration::from_secs(12);
 const CANCEL_LIMIT: Duration = Duration::from_secs(4);
 const CLEANUP_GRACE: Duration = Duration::from_secs(1);
 const WORKER_POLL: Duration = Duration::from_millis(20);
 const EXIT_CONFIRMATION_POLL: Duration = Duration::from_millis(50);
-static WORKER_PROCESS_ID: AtomicU32 = AtomicU32::new(0);
+
+mod worker_pid {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+    pub(super) const STARTING: u32 = u32::MAX;
+    pub(super) static WORKER_PROCESS_ID: AtomicU32 = AtomicU32::new(0);
+
+    pub(crate) fn is_worker_process(pid: u32) -> bool {
+        pid != 0 && pid != STARTING && pid == WORKER_PROCESS_ID.load(Relaxed)
+    }
+}
+
+pub(crate) use worker_pid::is_worker_process;
+use worker_pid::{STARTING, WORKER_PROCESS_ID};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 pub(crate) enum InterruptTimingError {
@@ -217,10 +229,6 @@ impl Drop for WorkerReservation {
     fn drop(&mut self) {
         WORKER_PROCESS_ID.store(0, Relaxed);
     }
-}
-
-pub(crate) fn is_worker_process(pid: u32) -> bool {
-    pid != 0 && pid != STARTING && pid == WORKER_PROCESS_ID.load(Relaxed)
 }
 
 pub(crate) fn recover_at_startup() -> Result<(), InterruptTimingError> {

@@ -10,15 +10,14 @@ use crate::{
         recovery_helper_has_exited, ProcessValue, RecoveryIntent,
     },
     cpu_topology::{CpuSelection, CpuTopology, ProcessorId, SelectionError},
-    foreground::ProcessActionTarget,
     platform::windows::{cpu_allocation as windows_cpu_allocation, ProcessOperationError},
     win_util::WinHandle,
 };
 
 use super::process::{
-    apply_journaled_change, open_process_for_property_query, open_process_for_set_information,
-    retained_process_error, ControlOwner, ProcessControlError, ProcessControlTarget,
-    ProcessIdentity, ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures, TransitionFailure,
+    apply_journaled_change, open_process_for_set_information, retained_process_error, ControlOwner,
+    ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessRecoveryIntent,
+    ProcessTargetKey, ShutdownFailures, TransitionFailure,
 };
 use windows_cpu_allocation::CpuSetRecord;
 
@@ -29,16 +28,8 @@ mod restart_affinity;
 pub(crate) use eligibility::EligibilityError as InstanceBalancingSelectionError;
 pub(crate) use instance_balancing::InstanceBalancingEligibilityError;
 
-pub(crate) fn current_process_affinity(
-    target: &ProcessActionTarget,
-    allow_cross_session_process_control: bool,
-) -> Result<usize, ProcessControlError> {
-    let handle = open_process_for_property_query(target, allow_cross_session_process_control)?;
-    windows_cpu_allocation::validate_group_zero_affinity(&handle)?;
-    windows_cpu_allocation::query_affinity(&handle)
-        .map(|(mask, _)| mask)
-        .map_err(Into::into)
-}
+#[cfg(test)]
+pub(crate) use crate::platform::windows::process_properties::current_process_affinity;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum CpuAllocationApplyError {

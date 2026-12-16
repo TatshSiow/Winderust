@@ -13,6 +13,7 @@ use crate::{
     memory_units::MEBIBYTE,
 };
 
+mod ordering;
 mod priorities;
 #[cfg(test)]
 mod profile;
@@ -155,56 +156,50 @@ pub(crate) fn read_current(
     allow: bool,
     guard: &ProcessGuardSettings,
 ) -> CurrentControls {
-    use crate::control::dynamic_priority_boost::current_dynamic_priority_boost_state;
-    use crate::control::priority_efficiency::{current_efficiency_mode, current_process_priority};
-
-    use crate::control::{
-        gpu_priority::current_process_gpu_priority,
-        io_priority::current_process_io_priority,
-        memory_priority::current_process_memory_priority,
-        thread_priority::{current_process_thread_priority, ThreadInventory},
+    use crate::platform::windows::process_properties::{
+        current_efficiency_mode, current_process_affinity, current_process_gpu_priority,
+        ProcessProperties, ThreadInventory,
     };
 
+    // Confirmation reopens each target. Neither Dashboard values nor its handles
+    // establish command eligibility. Keep independent per-field short circuiting.
     let observed: Vec<_> = processes.iter().map(property_target).collect();
+    let open = |target: &ProcessActionTarget| ProcessProperties::open(target, allow).ok();
     let priority = shared_value(&observed, |target| {
-        current_process_priority(target, allow)
-            .ok()
-            .map(Value::Process)
+        open(target)?.priority().ok().map(Value::Process)
     });
     let efficiency_mode = shared_value(&observed, |target| {
         current_efficiency_mode(target, allow).ok()
     });
     let affinity_mask = shared_value(&observed, |target| {
-        crate::control::cpu_allocation::current_process_affinity(target, allow).ok()
+        current_process_affinity(target, allow).ok()
     });
     let mut threads = ThreadInventory::default();
     let priorities = [
         priority,
         shared_value(&observed, |target| {
-            current_process_thread_priority(target, allow, &mut threads)
+            open(target)?
+                .thread_priority(&mut threads)
                 .ok()
                 .flatten()
                 .map(Value::Thread)
         }),
         shared_value(&observed, |target| {
-            current_process_io_priority(target, allow)
-                .ok()
-                .map(|value| Value::Io(value.into()))
+            open(target)?.io_priority().ok().map(Value::Io)
         }),
         shared_value(&observed, |target| {
             current_process_gpu_priority(target, allow, guard)
                 .ok()
-                .map(|value| Value::Gpu(value.into()))
+                .map(Value::Gpu)
         }),
         shared_value(&observed, |target| {
-            current_process_memory_priority(target, allow)
-                .ok()
-                .map(|value| Value::Memory(value.into()))
+            open(target)?.memory_priority().ok().map(Value::Memory)
         }),
         shared_value(&observed, |target| {
-            current_dynamic_priority_boost_state(target, allow)
+            open(target)?
+                .dynamic_priority_boost()
                 .ok()
-                .map(priorities::boost_value)
+                .map(Value::DynamicBoost)
         }),
     ]
     .into_iter()
@@ -260,12 +255,25 @@ mod tests {
     #[test]
     #[ignore = "profiles live Process List reads with both GPU columns enabled"]
     fn profile_live_process_list_refresh() {
+        use crate::config::ProcessListColumn as Column;
+        profile_priorities("hidden", &[]);
+        for column in Column::PRIORITY {
+            profile_priorities(&format!("{column:?}"), &[column]);
+        }
+        profile_priorities("all", &Column::PRIORITY);
+    }
+
+    fn profile_priorities(mode: &str, columns: &[crate::config::ProcessListColumn]) {
+        let mut settings = crate::config::Settings::default();
+        settings.process_list.priority_columns = columns.to_vec();
         let mut sampler = LiveSampler::default();
         for round in 0..=24 {
+            let request = PriorityRequest::from_settings(&settings);
             let start = std::time::Instant::now();
-            let (snapshot, timings) = profile::sample(&mut sampler);
+            let (snapshot, timings) = profile::sample(&mut sampler, request);
             let elapsed = start.elapsed();
             let snapshot = snapshot.expect("Process List refresh");
+            assert!(snapshot.priorities.keys().all(|(_, c)| columns.contains(c)));
             let population = snapshot.population;
             let usage = &population.gpu_usage;
             let memory = &population.gpu_memory;
@@ -288,12 +296,13 @@ mod tests {
                     + timings.gpu_usage
                     + timings.gpu_memory
                     + timings.resources
-                    + timings.cpu_delta,
+                    + timings.cpu_delta
+                    + timings.priorities,
             );
             println!(
                 "refresh={round} us={} processes={} samples={} cpu={} gpu_pids={gpu_pids} \
                  catalog_us={} gpu_usage_us={} gpu_memory_us={} resources_us={} cpu_delta_us={} residual_us={} \
-                 gpu_usage_pids={} gpu_memory_pids={}",
+                 gpu_usage_pids={} gpu_memory_pids={} priorities={mode} priority_us={} readings={}",
                 elapsed.as_micros(),
                 population.processes.len(),
                 population.samples.len(),
@@ -305,7 +314,9 @@ mod tests {
                 timings.cpu_delta.as_micros(),
                 residual.as_micros(),
                 usage.len(),
-                memory.len()
+                memory.len(),
+                timings.priorities.as_micros(),
+                snapshot.priorities.len()
             );
         }
     }

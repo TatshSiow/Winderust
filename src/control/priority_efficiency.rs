@@ -1,3 +1,4 @@
+use crate::platform::windows::process_properties::priority_efficiency::efficiency_mode_enabled;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Debug,
@@ -21,10 +22,10 @@ use crate::{
 };
 
 use super::process::{
-    open_process_for_property_query, open_process_for_set_information,
-    restore_process_property_without_journal, retained_process_error, ControlOwner,
-    ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessProperties,
-    ProcessPropertyOwnership as PropertyOwnership, ProcessTargetKey, ShutdownFailures,
+    open_process_for_set_information, restore_process_property_without_journal,
+    retained_process_error, ControlOwner, ProcessControlError, ProcessControlTarget,
+    ProcessIdentity, ProcessPropertyOwnership as PropertyOwnership, ProcessTargetKey,
+    ShutdownFailures,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,14 +51,11 @@ impl PriorityClassValue {
     }
 
     pub(crate) const fn from_raw(raw: u32) -> Option<Self> {
-        match raw {
-            windows_priority_efficiency::PRIORITY_IDLE => Some(Self::Idle),
-            windows_priority_efficiency::PRIORITY_BELOW_NORMAL => Some(Self::BelowNormal),
-            windows_priority_efficiency::PRIORITY_NORMAL => Some(Self::Normal),
-            windows_priority_efficiency::PRIORITY_ABOVE_NORMAL => Some(Self::AboveNormal),
-            windows_priority_efficiency::PRIORITY_HIGH => Some(Self::High),
-            windows_priority_efficiency::PRIORITY_REALTIME => Some(Self::Realtime),
-            _ => None,
+        match crate::platform::windows::process_properties::priority_efficiency::priority_setting(
+            raw,
+        ) {
+            Some(setting) => Self::from_setting(setting),
+            None => None,
         }
     }
 
@@ -73,6 +71,7 @@ impl PriorityClassValue {
         }
     }
 
+    #[cfg(test)]
     pub(crate) const fn setting(self) -> ProcessPrioritySetting {
         match self {
             Self::Idle => ProcessPrioritySetting::Idle,
@@ -191,11 +190,6 @@ struct PendingRelease {
 }
 
 impl PowerThrottlingState {
-    pub(crate) fn execution_speed_enabled(self) -> bool {
-        self.control_mask & windows_priority_efficiency::POWER_EXECUTION_SPEED != 0
-            && self.state_mask & windows_priority_efficiency::POWER_EXECUTION_SPEED != 0
-    }
-
     pub(crate) fn ignore_timer_resolution_enabled(self) -> bool {
         self.control_mask & windows_priority_efficiency::POWER_IGNORE_TIMER_RESOLUTION != 0
             && self.state_mask & windows_priority_efficiency::POWER_IGNORE_TIMER_RESOLUTION != 0
@@ -2968,52 +2962,24 @@ fn release_failure_for_identity(
 }
 
 fn power_throttling_error(error: PowerThrottlingError) -> ProcessControlError {
-    match error {
-        PowerThrottlingError::AccessDenied => {
-            ProcessControlError::AccessDenied("Access denied.".to_owned())
-        }
-        PowerThrottlingError::Unavailable => ProcessControlError::Unavailable(
-            "Windows process power throttling is unavailable for this process.".to_owned(),
-        ),
-        PowerThrottlingError::Failed { operation, code } => {
-            ProcessControlError::Failed(format!("{operation} failed with error {code}."))
-        }
-    }
+    crate::platform::windows::process_properties::priority_efficiency::power_throttling_error(error)
+        .into()
 }
 
+#[cfg(test)]
+use super::process::open_process_for_property_query;
+#[cfg(test)]
+use crate::platform::windows::process_properties::current_efficiency_mode;
+
+#[cfg(test)]
 pub(crate) fn current_process_priority(
     target: &ProcessActionTarget,
-    allow_cross_session_process_control: bool,
+    allow: bool,
 ) -> Result<ProcessPrioritySetting, ProcessControlError> {
-    ProcessProperties::open(target, allow_cross_session_process_control)?.priority()
-}
-
-impl ProcessProperties {
-    pub(crate) fn priority(&self) -> Result<ProcessPrioritySetting, ProcessControlError> {
-        let raw = WindowsPriorityEfficiencyPlatform.query_priority(&self.handle)?;
-        PriorityClassValue::from_raw(raw)
-            .map(PriorityClassValue::setting)
-            .ok_or_else(|| {
-                ProcessControlError::Unavailable(format!(
-                    "Windows returned unsupported Process Priority value {raw}."
-                ))
-            })
-    }
-}
-
-pub(crate) fn current_efficiency_mode(
-    target: &ProcessActionTarget,
-    allow_cross_session_process_control: bool,
-) -> Result<bool, ProcessControlError> {
-    let mut platform = WindowsPriorityEfficiencyPlatform;
-    let process = open_process_for_property_query(target, allow_cross_session_process_control)?;
-    let priority = platform.query_priority(&process)?;
-    let power = platform.query_power(&process)?;
-    Ok(efficiency_mode_enabled(priority, power))
-}
-
-fn efficiency_mode_enabled(priority: u32, power: PowerThrottlingState) -> bool {
-    power.execution_speed_enabled() && priority == windows_priority_efficiency::PRIORITY_IDLE
+    Ok(
+        crate::platform::windows::process_properties::ProcessProperties::open(target, allow)?
+            .priority()?,
+    )
 }
 
 #[cfg(test)]

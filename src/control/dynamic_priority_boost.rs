@@ -17,9 +17,8 @@ use crate::{
 use super::process::{
     apply_journaled_change, open_process_for_set_information,
     restore_process_property_without_journal, retained_process_error, ControlOwner,
-    ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessProperties,
-    ProcessPropertyOwnership, ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures,
-    TransitionFailure,
+    ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessPropertyOwnership,
+    ProcessRecoveryIntent, ProcessTargetKey, ShutdownFailures, TransitionFailure,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -668,21 +667,21 @@ fn restore_and_verify<P: DynamicPriorityBoostPlatform>(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn current_dynamic_priority_boost_state(
     target: &ProcessActionTarget,
-    allow_cross_session_process_control: bool,
+    allow: bool,
 ) -> Result<DynamicPriorityBoostState, String> {
-    ProcessProperties::open(target, allow_cross_session_process_control)
-        .map_err(|error| error.to_string())?
-        .dynamic_priority_boost()
-}
-
-impl ProcessProperties {
-    pub(crate) fn dynamic_priority_boost(&self) -> Result<DynamicPriorityBoostState, String> {
-        WindowsDynamicPriorityBoostPlatform
-            .query(&self.handle)
-            .map_err(|error| error.to_string())
-    }
+    crate::platform::windows::process_properties::ProcessProperties::open(target, allow)
+        .and_then(|p| p.dynamic_priority_boost())
+        .map_err(|e| e.to_string())
+        .map(|setting| {
+            DynamicPriorityBoostState::from_disabled(
+                setting
+                    .disabled_flag()
+                    .expect("readable Dynamic Priority Boost"),
+            )
+        })
 }
 
 #[cfg(test)]

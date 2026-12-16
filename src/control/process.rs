@@ -8,17 +8,17 @@ use crate::{
     action_log::MUTATION_RECOVERY_BLOCKED,
     backend::crash_recovery::RecoveryIntent,
     config::{executable_path_key, ProcessGuardSettings},
-    foreground::{
-        ensure_process_action_target_access_on_handle, process_session_id,
-        query_process_image_path, same_executable_path, same_process_name, ProcessActionAccess,
-        ProcessActionTarget,
-    },
+    foreground::{process_session_id, ProcessActionAccess, ProcessActionTarget},
     platform::windows::{
-        process::{self as windows_process, ProcessAccess, ProcessOpenError},
+        process::{self as windows_process, ProcessAccess},
+        verified_process::{classify_identity_failure, open_for_action, VerificationError},
         ProcessOperationError,
     },
     win_util::WinHandle,
 };
+
+#[cfg(test)]
+pub(crate) use crate::platform::windows::verified_process::open_process_for_property_query;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ControlOwner {
@@ -469,16 +469,20 @@ pub(super) fn restore_process_property_without_journal<P, V: Copy + Eq + std::fm
     )))
 }
 
+impl From<VerificationError> for ProcessControlError {
+    fn from(error: VerificationError) -> Self {
+        match error {
+            VerificationError::AccessDenied(reason) => Self::AccessDenied(reason),
+            VerificationError::ProcessExited => Self::ProcessExited,
+            VerificationError::Unavailable(reason) => Self::Unavailable(reason),
+            VerificationError::Failed(reason) => Self::Failed(reason),
+        }
+    }
+}
+
 impl From<ProcessOperationError> for ProcessControlError {
     fn from(error: ProcessOperationError) -> Self {
-        match error {
-            ProcessOperationError::AccessDenied { operation } => {
-                Self::AccessDenied(format!("Windows denied access during {operation}."))
-            }
-            ProcessOperationError::Failed { operation, code } => {
-                Self::Failed(format!("{operation} failed with error {code}."))
-            }
-        }
+        VerificationError::from(error).into()
     }
 }
 
@@ -595,162 +599,30 @@ fn open_process_with_access(
     desired_access: ProcessAccess,
     action_access: ProcessActionAccess,
 ) -> Result<(ProcessIdentity, WinHandle), ProcessControlError> {
-    let (mut identity, handle) =
-        open_identified_process(target, allow_cross_session_process_control, desired_access)?;
-    let action_target = ProcessActionTarget {
-        id: identity.id,
-        name: identity.name.clone(),
-        executable_path: identity.executable_path.clone(),
-        creation_time: identity.creation_time,
-        session_id: identity.session_id,
-        is_service_account: None,
-    };
-    ensure_process_action_target_access_on_handle(
-        &action_target,
+    let (verified, handle) = open_for_action(
+        ProcessActionTarget {
+            id: target.id,
+            name: target.name.clone(),
+            executable_path: target.executable_path.clone(),
+            creation_time: target.creation_time,
+            session_id: None,
+            is_service_account: None,
+        },
+        allow_cross_session_process_control,
         action_access,
-        &handle,
         target.guard_disabled,
-    )
-    .map_err(ProcessControlError::AccessDenied)?;
+        |id| windows_process::open(id, desired_access),
+    )?;
+    let mut identity = ProcessIdentity::new(
+        verified.id,
+        verified.name,
+        verified.executable_path,
+        verified.creation_time,
+        verified.session_id,
+    );
     // A released claim must still be able to restore this exact process after the guard is saved on.
     identity.guard_disabled = target.guard_disabled;
     Ok((identity, handle))
-}
-
-/// Holds the verified process object across property reads so its PID cannot be reused.
-pub(crate) struct ProcessProperties {
-    pub(super) id: u32,
-    pub(super) handle: WinHandle,
-}
-
-impl ProcessProperties {
-    pub(crate) fn open(
-        target: &ProcessActionTarget,
-        allow_cross_session_process_control: bool,
-    ) -> Result<Self, ProcessControlError> {
-        Ok(Self {
-            id: target.id,
-            handle: open_process_for_property_query(target, allow_cross_session_process_control)?,
-        })
-    }
-}
-
-pub(crate) fn open_process_for_property_query(
-    target: &ProcessActionTarget,
-    allow_cross_session_process_control: bool,
-) -> Result<WinHandle, ProcessControlError> {
-    open_identified_process(
-        &ProcessControlTarget::from_action_target(target),
-        allow_cross_session_process_control,
-        ProcessAccess::SafetyOnly,
-    )
-    .map(|(_, handle)| handle)
-}
-
-fn open_identified_process(
-    target: &ProcessControlTarget,
-    allow_cross_session_process_control: bool,
-    desired_access: ProcessAccess,
-) -> Result<(ProcessIdentity, WinHandle), ProcessControlError> {
-    let current_process_id = std::process::id();
-    if target.id == 0
-        || target.id == current_process_id
-        || crate::backend::is_helper_process(target.id)
-    {
-        return Err(ProcessControlError::AccessDenied(
-            "Winderust cannot modify this process.".to_owned(),
-        ));
-    }
-    if !target.executable_path.is_absolute() {
-        return Err(ProcessControlError::ProcessExited);
-    }
-
-    let handle = windows_process::open(target.id, desired_access)
-        .map_err(|error| open_process_error(target.id, error))?;
-    let creation_time = validate_identity_observation(
-        target,
-        handle.process_times().map(|(creation, _)| creation),
-        || query_process_image_path(&handle),
-    )
-    .map_err(|error| classify_identity_failure(error, windows_process::exit_confirmed(&handle)))?;
-
-    let session_id = process_session_id(target.id);
-    if !allow_cross_session_process_control {
-        let current_session_id = process_session_id(current_process_id).ok_or_else(|| {
-            ProcessControlError::Failed(
-                "Could not determine Winderust's current Windows session.".to_owned(),
-            )
-        })?;
-        if session_id != Some(current_session_id) {
-            return Err(ProcessControlError::AccessDenied(
-                "Processes in another Windows session cannot be modified.".to_owned(),
-            ));
-        }
-    }
-
-    let name = target
-        .executable_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .ok_or(ProcessControlError::ProcessExited)?
-        .to_ascii_lowercase();
-    if !same_process_name(&name, &target.name) {
-        return Err(ProcessControlError::ProcessExited);
-    }
-    let identity = ProcessIdentity::new(
-        target.id,
-        name,
-        target.executable_path.clone(),
-        creation_time,
-        session_id,
-    );
-    Ok((identity, handle))
-}
-
-fn validate_identity_observation(
-    target: &ProcessControlTarget,
-    creation: Result<u64, u32>,
-    path: impl FnOnce() -> Result<PathBuf, u32>,
-) -> Result<u64, ProcessControlError> {
-    let unavailable = |operation: &str, code| {
-        ProcessControlError::Unavailable(format!(
-            "{operation}({}) failed with error {code}.",
-            target.id
-        ))
-    };
-    let creation = creation.map_err(|code| unavailable("GetProcessTimes", code))?;
-    if creation != target.creation_time {
-        return Err(ProcessControlError::ProcessExited);
-    }
-    let path = path().map_err(|code| unavailable("QueryFullProcessImageNameW", code))?;
-    if !same_executable_path(&path, &target.executable_path) {
-        return Err(ProcessControlError::ProcessExited);
-    }
-    Ok(creation)
-}
-
-fn classify_identity_failure(
-    error: ProcessControlError,
-    exit_confirmed: Result<bool, ProcessOperationError>,
-) -> ProcessControlError {
-    if exit_confirmed == Ok(true) {
-        ProcessControlError::ProcessExited
-    } else {
-        error
-    }
-}
-
-fn open_process_error(process_id: u32, error: ProcessOpenError) -> ProcessControlError {
-    match error {
-        ProcessOpenError::AccessDenied => ProcessControlError::AccessDenied(format!(
-            "Windows denied access during OpenProcess({process_id})."
-        )),
-        ProcessOpenError::ProcessExited => ProcessControlError::ProcessExited,
-        ProcessOpenError::Failed { code } => ProcessControlError::Failed(format!(
-            "OpenProcess({process_id}) failed with error {code}."
-        )),
-    }
 }
 
 #[cfg(test)]
@@ -865,35 +737,6 @@ mod tests {
             Err(ProcessControlError::ProcessExited)
         ));
         Ok(())
-    }
-
-    #[test]
-    fn unavailable_identity_is_not_an_exit_but_verified_mismatch_is() {
-        let target = ProcessControlTarget::automatic(
-            42,
-            "app.exe".into(),
-            PathBuf::from(r"C:\Apps\app.exe"),
-            7,
-        );
-        assert!(
-            matches!(validate_identity_observation(&target, Err(5), || panic!("no path query after timing failure")), Err(ProcessControlError::Unavailable(message)) if message.contains("5"))
-        );
-        assert!(matches!(
-            validate_identity_observation(&target, Ok(7), || Err(5)),
-            Err(ProcessControlError::Unavailable(_))
-        ));
-        assert_eq!(
-            validate_identity_observation(&target, Ok(8), || panic!("known replacement")),
-            Err(ProcessControlError::ProcessExited)
-        );
-        assert_eq!(
-            validate_identity_observation(&target, Ok(7), || Ok(PathBuf::from(r"C:\other.exe"))),
-            Err(ProcessControlError::ProcessExited)
-        );
-        assert_eq!(
-            validate_identity_observation(&target, Ok(7), || Ok(target.executable_path.clone())),
-            Ok(7)
-        );
     }
 
     #[test]

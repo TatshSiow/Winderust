@@ -15,5 +15,5 @@ pub(crate) mod win_util;
 pub(crate) mod windows_events;
 
 pub(crate) fn is_helper_process(id: u32) -> bool {
-    crash_recovery::is_watchdog_process(id) || interrupt_timing::is_worker_process(id)
+    crate::platform::windows::verified_process::is_helper_process(id)
 }
