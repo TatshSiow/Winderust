@@ -515,7 +515,7 @@ impl Workspace {
             ReadRequest::Dashboard {
                 gpu_usage: self.settings.global().process_list.gpu_usage_visible(),
                 gpu_memory: self.settings.global().process_list.gpu_memory_visible(),
-                priorities: super::PriorityRequest::from_settings(self.settings.persisted()),
+                priorities: self.settings.priority_request().clone(),
             }
         } else {
             self.metrics_reader.park();

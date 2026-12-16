@@ -7,7 +7,7 @@ use windows_sys::Win32::System::{
     },
 };
 
-use super::super::process_snapshot::ProcessSnapshot;
+use crate::platform::windows::process_snapshot::ProcessSnapshot;
 
 thread_local! {
     static BUFFER: RefCell<ProcessSnapshot> = const { RefCell::new(ProcessSnapshot::WITH_THREADS) };

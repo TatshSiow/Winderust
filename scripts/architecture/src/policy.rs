@@ -12,6 +12,7 @@ const MAP: &[(&str, &str)] = &[
     ("application::settings::AutoExclusionPatch", "model"),
     ("backend", "control"),
     ("backend::audio_activity", "winread"),
+    ("backend::crash_recovery::watchdog_pid", "winread"),
     ("backend::dashboard_metrics", "winread"),
     ("backend::power_source", "winread"),
     ("backend::win_util", "winread"),
@@ -37,6 +38,7 @@ const MAP: &[(&str, &str)] = &[
     ("platform::windows::menu_theme", "desktop"),
     ("platform::windows::window_dpi", "desktop"),
     ("platform::windows::message_loop", "runtime"),
+    ("platform::windows::interrupt_timing::worker_pid", "winread"),
     ("platform::windows::thread_priority::inventory", "winread"),
     ("platform::windows::cpu_allocation::topology", "winread"),
     ("power", "model"),
@@ -80,6 +82,7 @@ pub fn owner(path: &str) -> &'static str {
     if let Some(adapter) = path.strip_prefix("platform::windows::") {
         if WRITE_ADAPTERS.contains(&adapter.split("::").next().unwrap())
             && !adapter.starts_with("thread_priority::inventory")
+            && !adapter.starts_with("interrupt_timing::worker_pid")
             && !adapter.starts_with("cpu_allocation::topology")
         {
             return "control";

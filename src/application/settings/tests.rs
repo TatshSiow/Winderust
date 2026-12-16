@@ -71,6 +71,7 @@ fn process_list_preferences_save_without_committing_pending_policy_edits() {
         grouped: false,
         ..Default::default()
     };
+    let request = editor.priority_request().clone();
     let revision = editor.runtime_settings_snapshot().runtime_revision;
     assert!(editor
         .set_process_list_settings(preferences.clone())
@@ -80,12 +81,68 @@ fn process_list_preferences_save_without_committing_pending_policy_edits() {
     assert_eq!(saved[0].process_list, preferences);
     assert!(!saved[0].keep_running.enabled);
     assert!(editor.has_unsaved_changes());
+    assert!(editor.priority_request() == &request);
     assert_eq!(
         editor.runtime_settings_snapshot().runtime_revision,
         revision
     );
     editor.cancel();
     assert_eq!(editor.global().process_list, preferences);
+}
+
+#[test]
+fn priority_requests_expire_after_column_and_session_round_trips() {
+    let mut saved = Settings::default();
+    saved.process_list.priority_columns = vec![config::ProcessListColumn::EfficiencyMode];
+    saved.general.allow_cross_session_process_control = true;
+    let mut editor = SettingsEditor::with_memory_storage(saved);
+    let visible = editor.persisted().process_list.clone();
+    let before_hide = editor.priority_request().clone();
+    let mut hidden = visible.clone();
+    hidden.priority_columns.clear();
+    editor.set_process_list_settings(hidden).unwrap();
+    editor.set_process_list_settings(visible).unwrap();
+    assert!(editor.priority_request() != &before_hide);
+
+    let before_restriction = editor.priority_request().clone();
+    for allow in [false, true] {
+        editor.edit_global(|settings| settings.general.allow_cross_session_process_control = allow);
+        editor.save().unwrap();
+    }
+    assert!(editor.priority_request() != &before_restriction);
+}
+
+#[test]
+fn failed_column_and_session_saves_keep_the_persisted_priority_request() {
+    let mut saved = Settings::default();
+    saved.process_list.priority_columns = vec![config::ProcessListColumn::EfficiencyMode];
+    let storage = FakeStorage::new(
+        saved.clone(),
+        Ok(Settings::default()),
+        Err("permission denied".into()),
+        Ok(()),
+    );
+    let (mut editor, storage, _) =
+        editor_with_fixtures(storage, FakeStartupRegistration::new(Ok(())));
+    let request = editor.priority_request().clone();
+    assert!(matches!(
+        editor.set_process_list_settings(config::ProcessListSettings::default()),
+        Err(SettingsCoordinatorError::Save(_))
+    ));
+    assert_eq!(editor.persisted(), &saved);
+    assert!(editor.priority_request() == &request);
+
+    editor.edit_global(|settings| {
+        settings.general.allow_cross_session_process_control =
+            !saved.general.allow_cross_session_process_control;
+    });
+    assert!(matches!(
+        editor.save(),
+        Err(SettingsCoordinatorError::Save(_))
+    ));
+    assert_eq!(storage.saved_payloads().len(), 2);
+    assert_eq!(editor.persisted(), &saved);
+    assert!(editor.priority_request() == &request);
 }
 
 #[derive(Clone)]

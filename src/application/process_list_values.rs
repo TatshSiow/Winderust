@@ -156,56 +156,50 @@ pub(crate) fn read_current(
     allow: bool,
     guard: &ProcessGuardSettings,
 ) -> CurrentControls {
-    use crate::control::dynamic_priority_boost::current_dynamic_priority_boost_state;
-    use crate::control::priority_efficiency::{current_efficiency_mode, current_process_priority};
-
-    use crate::control::{
-        gpu_priority::current_process_gpu_priority,
-        io_priority::current_process_io_priority,
-        memory_priority::current_process_memory_priority,
-        thread_priority::{current_process_thread_priority, ThreadInventory},
+    use crate::platform::windows::process_properties::{
+        current_efficiency_mode, current_process_affinity, current_process_gpu_priority,
+        ProcessProperties, ThreadInventory,
     };
 
+    // Confirmation reopens each target. Neither Dashboard values nor its handles
+    // establish command eligibility. Keep independent per-field short circuiting.
     let observed: Vec<_> = processes.iter().map(property_target).collect();
+    let open = |target: &ProcessActionTarget| ProcessProperties::open(target, allow).ok();
     let priority = shared_value(&observed, |target| {
-        current_process_priority(target, allow)
-            .ok()
-            .map(Value::Process)
+        open(target)?.priority().ok().map(Value::Process)
     });
     let efficiency_mode = shared_value(&observed, |target| {
         current_efficiency_mode(target, allow).ok()
     });
     let affinity_mask = shared_value(&observed, |target| {
-        crate::control::cpu_allocation::current_process_affinity(target, allow).ok()
+        current_process_affinity(target, allow).ok()
     });
     let mut threads = ThreadInventory::default();
     let priorities = [
         priority,
         shared_value(&observed, |target| {
-            current_process_thread_priority(target, allow, &mut threads)
+            open(target)?
+                .thread_priority(&mut threads)
                 .ok()
                 .flatten()
                 .map(Value::Thread)
         }),
         shared_value(&observed, |target| {
-            current_process_io_priority(target, allow)
-                .ok()
-                .map(|value| Value::Io(value.into()))
+            open(target)?.io_priority().ok().map(Value::Io)
         }),
         shared_value(&observed, |target| {
             current_process_gpu_priority(target, allow, guard)
                 .ok()
-                .map(|value| Value::Gpu(value.into()))
+                .map(Value::Gpu)
         }),
         shared_value(&observed, |target| {
-            current_process_memory_priority(target, allow)
-                .ok()
-                .map(|value| Value::Memory(value.into()))
+            open(target)?.memory_priority().ok().map(Value::Memory)
         }),
         shared_value(&observed, |target| {
-            current_dynamic_priority_boost_state(target, allow)
+            open(target)?
+                .dynamic_priority_boost()
                 .ok()
-                .map(priorities::boost_value)
+                .map(Value::DynamicBoost)
         }),
     ]
     .into_iter()

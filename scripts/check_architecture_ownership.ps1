@@ -226,7 +226,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'Thread Priority Windows adapter imports no policy layer' `
     -Pattern 'crate::(?:control|features|foreground|rules|ui)' `
-    -Paths @('src/platform/windows/thread_priority.rs')
+    -Paths @('src/platform/windows/thread_priority.rs', 'src/platform/windows/process_properties/thread_priority.rs')
 
 Assert-NoSourceMatch `
     -Boundary 'legacy Thread Priority feature restore owner' `
@@ -362,7 +362,8 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'CPU allocation Windows adapter imports no policy layer' `
     -Pattern 'crate::(?:control|features|foreground|rules|ui)' `
-    -Paths @('src/platform/windows/cpu_allocation.rs', 'src/platform/windows/cpu_allocation/topology.rs')
+    -Paths @('src/platform/windows/cpu_allocation.rs', 'src/platform/windows/cpu_allocation/topology.rs',
+        'src/platform/windows/process_properties/affinity.rs')
 
 Assert-NoSourceMatch `
     -Boundary 'CPU Allocation topology model contains no raw Windows APIs' `

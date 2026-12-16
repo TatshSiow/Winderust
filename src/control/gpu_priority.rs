@@ -9,7 +9,7 @@ use crate::{
         forget_gpu_priority_change, record_process_change, recovery_helper_has_exited,
         ProcessValue, RecoveryIntent,
     },
-    config::{ProcessGpuPriority, ProcessGuardSettings},
+    config::ProcessGpuPriority,
     foreground::ProcessActionTarget,
     platform::windows::gpu_priority::{self as windows_gpu_priority, GpuPriorityError},
     win_util::WinHandle,
@@ -715,55 +715,25 @@ pub(crate) const fn gpu_priority_raw(priority: ProcessGpuPriority) -> u32 {
     }
 }
 
-fn gpu_priority_from_raw(priority: u32) -> Option<ProcessGpuPriority> {
-    match priority {
-        0 => Some(ProcessGpuPriority::Idle),
-        1 => Some(ProcessGpuPriority::BelowNormal),
-        2 => Some(ProcessGpuPriority::Normal),
-        3 => Some(ProcessGpuPriority::AboveNormal),
-        4 => Some(ProcessGpuPriority::High),
-        5 => Some(ProcessGpuPriority::Realtime),
-        _ => None,
-    }
-}
+#[cfg(test)]
+use crate::{
+    config::ProcessGuardSettings,
+    platform::windows::process_properties::gpu_priority::gpu_priority_from_raw,
+};
 
-pub(crate) fn current_process_gpu_priority(
+#[cfg(test)]
+fn current_process_gpu_priority(
     target: &ProcessActionTarget,
-    allow_cross_session_process_control: bool,
+    allow: bool,
     guard: &ProcessGuardSettings,
 ) -> Result<ProcessGpuPriority, String> {
-    // Windows requires a set-information handle even for the WDDM query.
-    if guard.excludes(&target.name) {
-        return Err(crate::foreground::ProcessActionTargetError::ProtectedProcess.to_string());
-    }
-    let mut platform = WindowsGpuPriorityPlatform;
-    let target = ProcessControlTarget::from_action_target(target).with_process_guard(guard);
-    let (_, process) = platform
-        .open(&target, allow_cross_session_process_control)
-        .map_err(|error| error.to_string())?;
-    let raw = platform
-        .query(&process)
-        .map_err(|error| ProcessControlError::from(error).to_string())?;
-    gpu_priority_from_raw(raw)
-        .ok_or_else(|| format!("Windows returned unsupported GPU priority value {raw}."))
+    crate::platform::windows::process_properties::current_process_gpu_priority(target, allow, guard)
+        .map_err(|e| e.to_string())
+        .map(|setting| setting.priority().expect("readable GPU Priority"))
 }
 
 fn gpu_error(operation: &str, error: GpuPriorityError) -> ProcessControlError {
-    match error {
-        GpuPriorityError::ProcessExited => ProcessControlError::ProcessExited,
-        GpuPriorityError::ContextUnavailable(status) => ProcessControlError::Unavailable(format!(
-            "GPU priority {operation} returned NTSTATUS 0x{status:08X}."
-        )),
-        GpuPriorityError::InvalidReturnedPriority(priority) => ProcessControlError::Failed(
-            format!("Windows returned invalid GPU priority {priority}."),
-        ),
-        GpuPriorityError::PriorityOutOfRange(priority) => {
-            ProcessControlError::Failed(format!("GPU priority {priority} is out of range."))
-        }
-        GpuPriorityError::NtStatus(status) => {
-            ProcessControlError::Failed(format!("NTSTATUS 0x{status:08X}."))
-        }
-    }
+    crate::platform::windows::process_properties::gpu_priority::gpu_error(operation, error).into()
 }
 
 #[cfg(test)]

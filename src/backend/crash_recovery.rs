@@ -8,7 +8,7 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     ptr::null_mut,
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, Ordering},
         Mutex, MutexGuard, OnceLock,
     },
     time::{Duration, Instant},
@@ -71,12 +71,20 @@ const THREAD_PRIORITY_ERROR_RETURN: i32 = i32::MAX;
 
 static RUNTIME: Mutex<Option<RecoveryRuntime>> = Mutex::new(None);
 static RECOVERY_COMMANDS_BLOCKED: AtomicBool = AtomicBool::new(false);
-// Read without RUNTIME: controllers may already hold a recovery intent's mutex.
-static WATCHDOG_PROCESS_ID: AtomicU32 = AtomicU32::new(0);
 
-pub(crate) fn is_watchdog_process(process_id: u32) -> bool {
-    process_id != 0 && process_id == WATCHDOG_PROCESS_ID.load(Ordering::Relaxed)
+mod watchdog_pid {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    // Readers may already hold a recovery intent's RUNTIME mutex.
+    pub(super) static WATCHDOG_PROCESS_ID: AtomicU32 = AtomicU32::new(0);
+
+    pub(crate) fn is_watchdog_process(process_id: u32) -> bool {
+        process_id != 0 && process_id == WATCHDOG_PROCESS_ID.load(Ordering::Relaxed)
+    }
 }
+
+pub(crate) use watchdog_pid::is_watchdog_process;
+use watchdog_pid::WATCHDOG_PROCESS_ID;
 
 static STARTUP_ERROR: OnceLock<String> = OnceLock::new();
 

@@ -5,24 +5,18 @@ use foldhash::fast::RandomState;
 use super::{property_target, sampling::Population, Snapshot};
 use crate::{
     application::priority_control::Value,
-    config::{
-        ProcessDynamicPriorityBoostSetting, ProcessGuardSettings, ProcessListColumn as Column,
-        Settings,
+    config::{ProcessGuardSettings, ProcessListColumn as Column, Settings, SettingsRevision},
+    foreground::{process_session_id, ProcessActionTarget},
+    platform::windows::process_properties::{
+        current_process_gpu_priority, ProcessProperties, ThreadInventory,
     },
-    control::{
-        dynamic_priority_boost::DynamicPriorityBoostState,
-        gpu_priority::current_process_gpu_priority, process::ProcessProperties,
-        thread_priority::ThreadInventory,
-    },
-    foreground::process_session_id,
+    runtime::observations::process_list::{PriorityPlan, PriorityReader, Sample},
 };
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct PriorityRequest {
-    queries: [Option<Column>; Column::PRIORITY.len()],
-    efficiency: bool,
-    gpu_guard: Option<ProcessGuardSettings>,
-    allow_cross_session: bool,
+    plan: PriorityPlan,
+    generation: SettingsRevision,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,13 +32,6 @@ impl PriorityState {
     }
 }
 
-pub(super) fn boost_value(value: DynamicPriorityBoostState) -> Value {
-    Value::DynamicBoost(match value {
-        DynamicPriorityBoostState::Enabled => ProcessDynamicPriorityBoostSetting::Enabled,
-        DynamicPriorityBoostState::Disabled => ProcessDynamicPriorityBoostSetting::Disabled,
-    })
-}
-
 pub(crate) type PriorityReadings = HashMap<(u32, Column), PriorityState, RandomState>;
 
 impl Snapshot {
@@ -52,15 +39,8 @@ impl Snapshot {
         self.priorities.get(&(pid, column)).copied()
     }
 
-    pub(crate) fn discard_stale_priorities(&mut self, saved: &Settings) -> bool {
-        let request = &self.priority_request;
-        if self.priorities.is_empty()
-            || (request.allow_cross_session == saved.general.allow_cross_session_process_control
-                && request
-                    .gpu_guard
-                    .as_ref()
-                    .is_none_or(|guard| guard == &saved.advanced.process_guard))
-        {
+    pub(crate) fn discard_stale_priorities(&mut self, current: &PriorityRequest) -> bool {
+        if self.priorities.is_empty() || &self.priority_request == current {
             return false;
         }
         self.priorities.clear();
@@ -70,101 +50,144 @@ impl Snapshot {
 
 impl PriorityRequest {
     pub(crate) fn from_settings(saved: &Settings) -> Self {
-        let selected = &saved.process_list.priority_columns;
-        if selected.is_empty() {
-            return Self::default();
-        }
         Self {
-            queries: Column::PRIORITY.map(|column| match column {
-                Column::EfficiencyMode | Column::GpuPriority => None,
-                _ => selected.contains(&column).then_some(column),
-            }),
-            efficiency: selected.contains(&Column::EfficiencyMode),
-            gpu_guard: selected
-                .contains(&Column::GpuPriority)
-                .then(|| saved.advanced.process_guard.clone()),
-            allow_cross_session: saved.general.allow_cross_session_process_control,
+            plan: PriorityPlan::from_settings(saved),
+            generation: SettingsRevision::initial(),
+        }
+    }
+
+    // A hide/show or permission toggle can return to the same plan while
+    // the previous sample is still in flight. Ignore unrelated settings edits.
+    pub(crate) fn update(&mut self, saved: &Settings) {
+        let next = PriorityPlan::from_settings(saved);
+        if next != self.plan {
+            self.plan = next;
+            self.generation = self.generation.next();
         }
     }
 
     pub(super) fn sample(&self, population: &Population) -> PriorityReadings {
         let mut readings = PriorityReadings::default();
-        let query = self.queries.iter().any(Option::is_some);
-        if !query && !self.efficiency && self.gpu_guard.is_none() {
+        if !self.plan.enabled() {
             return readings;
         }
-        let allow = self.allow_cross_session;
-        let session = if allow {
-            None
-        } else {
+        let session = if self.plan.needs_session() {
             process_session_id(std::process::id())
+        } else {
+            None
         };
-        let mut threads = ThreadInventory::default();
+        let mut reader = WindowsPriorities::default();
         for process in &population.processes {
-            if !allow && (session.is_none() || process.session_id != session) {
-                continue;
-            }
             let pid = process.id;
             let Some(sample) = population.samples.get(&pid) else {
                 continue;
             };
-            if process.creation_time != Some(sample.creation_time) {
-                continue;
-            }
-            if self.efficiency {
-                if let Some(enabled) = sample.efficiency_mode {
-                    readings.insert(
-                        (pid, Column::EfficiencyMode),
-                        PriorityState::EfficiencyMode(enabled),
-                    );
-                }
-            }
-            if !query && self.gpu_guard.is_none() {
-                continue;
-            }
-            let Ok(target) = property_target(process) else {
-                continue;
-            };
-            if let Some(guard) = &self.gpu_guard {
-                if let Ok(gpu) = current_process_gpu_priority(&target, allow, guard) {
-                    readings.insert(
-                        (pid, Column::GpuPriority),
-                        PriorityState::Value(Value::Gpu(gpu.into())),
-                    );
-                }
-            }
-            if !query {
-                continue;
-            }
-            let Ok(properties) = ProcessProperties::open(&target, allow) else {
-                continue;
-            };
-            for &column in self.queries.iter().flatten() {
-                if let Some(value) = query_priority(&properties, column, &mut threads) {
+            self.plan.observe(
+                &mut reader,
+                session,
+                Sample {
+                    session: process.session_id,
+                    creation: process.creation_time,
+                    resource_creation: sample.creation_time,
+                    efficiency: sample.efficiency_mode,
+                },
+                || property_target(process).ok(),
+                |column, value| {
                     readings.insert((pid, column), value);
-                }
-            }
+                },
+            );
         }
         readings
     }
 }
 
-fn query_priority(
-    process: &ProcessProperties,
-    column: Column,
-    threads: &mut ThreadInventory,
-) -> Option<PriorityState> {
-    Some(PriorityState::Value(match column {
-        Column::ProcessPriority => Value::Process(process.priority().ok()?),
-        Column::ThreadPriority => match process.thread_priority(threads).ok()? {
-            Some(value) => Value::Thread(value),
-            None => return Some(PriorityState::Mixed),
-        },
-        Column::IoPriority => Value::Io(process.io_priority().ok()?.into()),
-        Column::MemoryPriority => Value::Memory(process.memory_priority().ok()?.into()),
-        Column::DynamicPriorityBoost => boost_value(process.dynamic_priority_boost().ok()?),
-        _ => return None,
-    }))
+#[derive(Default)]
+struct WindowsPriorities {
+    threads: ThreadInventory,
+}
+
+impl PriorityReader for WindowsPriorities {
+    type Target = ProcessActionTarget;
+    type Properties = ProcessProperties;
+    type Reading = PriorityState;
+
+    fn efficiency(enabled: bool) -> PriorityState {
+        PriorityState::EfficiencyMode(enabled)
+    }
+
+    fn gpu(
+        &mut self,
+        target: &ProcessActionTarget,
+        allow: bool,
+        guard: &ProcessGuardSettings,
+    ) -> Option<PriorityState> {
+        let priority = current_process_gpu_priority(target, allow, guard).ok()?;
+        Some(PriorityState::Value(Value::Gpu(priority)))
+    }
+
+    fn open(&mut self, target: &ProcessActionTarget, allow: bool) -> Option<ProcessProperties> {
+        ProcessProperties::open(target, allow).ok()
+    }
+
+    fn read(&mut self, process: &ProcessProperties, column: Column) -> Option<PriorityState> {
+        Some(PriorityState::Value(match column {
+            Column::ProcessPriority => Value::Process(process.priority().ok()?),
+            Column::ThreadPriority => match process.thread_priority(&mut self.threads).ok()? {
+                Some(value) => Value::Thread(value),
+                None => return Some(PriorityState::Mixed),
+            },
+            Column::IoPriority => Value::Io(process.io_priority().ok()?),
+            Column::MemoryPriority => Value::Memory(process.memory_priority().ok()?),
+            Column::DynamicPriorityBoost => {
+                Value::DynamicBoost(process.dynamic_priority_boost().ok()?)
+            }
+            _ => return None,
+        }))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn guard_changes_only_invalidate_samples_that_requested_gpu_priority() {
+    for gpu in [false, true] {
+        let mut settings = Settings::default();
+        settings.process_list.priority_columns = if gpu {
+            vec![Column::EfficiencyMode, Column::GpuPriority]
+        } else {
+            vec![Column::EfficiencyMode]
+        };
+        let mut request = PriorityRequest::from_settings(&settings);
+        let reading = (
+            (42, Column::EfficiencyMode),
+            PriorityState::EfficiencyMode(true),
+        );
+        let mut snapshot = Snapshot {
+            population: Population {
+                processes: Vec::new(),
+                samples: Default::default(),
+                gpu_memory: Default::default(),
+                gpu_usage: Default::default(),
+                total_memory_bytes: None,
+            },
+            cpu: [(42, 5.0)].into_iter().collect(),
+            priority_request: request.clone(),
+            priorities: [reading].into_iter().collect(),
+        };
+        settings.process_list.grouped = !settings.process_list.grouped;
+        request.update(&settings);
+        assert!(!snapshot.discard_stale_priorities(&request));
+
+        for enabled in [false, true] {
+            settings
+                .advanced
+                .process_guard
+                .set_enabled("audiodg.exe", enabled);
+            request.update(&settings);
+        }
+        assert_eq!(snapshot.discard_stale_priorities(&request), gpu);
+        assert_eq!(snapshot.priorities.is_empty(), gpu);
+        assert_eq!(snapshot.cpu[&42], 5.0);
+    }
 }
 
 #[cfg(test)]
@@ -205,7 +228,12 @@ fn live_priority_columns_match_immediate_action() {
             _ => None,
         })
         .collect();
+    // Immediate Action represents a mixed thread group by omitting its value.
+    // Require every other property to be present on the disposable target.
+    let mixed = snapshot.priority(pid, Column::ThreadPriority) == Some(PriorityState::Mixed);
+    assert_eq!(values.len(), 6 - usize::from(mixed));
     assert_eq!(values, current.priorities);
+    println!("Dashboard and Immediate Action agree: {states:?}");
     assert_eq!(
         snapshot.priority(pid, Column::EfficiencyMode),
         current.efficiency_mode.map(PriorityState::EfficiencyMode)
@@ -223,7 +251,8 @@ fn live_priority_columns_match_immediate_action() {
     snapshot.population.processes.retain(|p| p.id == pid);
     snapshot.population.processes[0].creation_time = Some(0);
     assert!(efficiency_only.sample(&snapshot.population).is_empty());
+    settings.process_list.priority_columns = Column::PRIORITY.to_vec();
     settings.general.allow_cross_session_process_control = false;
-    assert!(snapshot.discard_stale_priorities(&settings));
+    assert!(snapshot.discard_stale_priorities(&PriorityRequest::from_settings(&settings)));
     assert!(snapshot.priorities.is_empty());
 }

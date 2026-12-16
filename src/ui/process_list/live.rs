@@ -316,7 +316,7 @@ impl List {
             self.projection.sort = None;
         }
         if let Some(Ok(snapshot)) = &mut self.snapshot {
-            if snapshot.discard_stale_priorities(settings.persisted()) {
+            if snapshot.discard_stale_priorities(settings.priority_request()) {
                 self.projection.sort = None;
             }
         }
