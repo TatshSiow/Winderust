@@ -1,5 +1,5 @@
+pub use crate::process_values::ForegroundProcess;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
 use super::process_list::process_image_and_critical;
 
@@ -12,14 +12,6 @@ use windows_sys::Win32::{
         GetWindowThreadProcessId, IsIconic, IsWindowVisible, WindowFromPoint, GA_ROOT, GW_OWNER,
     },
 };
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForegroundProcess {
-    pub id: u32,
-    pub name: String,
-    pub executable_path: PathBuf,
-    pub(crate) is_critical: Option<bool>,
-}
 
 pub fn shell_window_mouse_pressed() -> bool {
     mouse_button_pressed() && cursor_is_shell_window()

@@ -1,7 +1,9 @@
+pub use crate::process_values::ProcessCpuSample;
+#[cfg(test)]
+use std::time::Instant;
 use std::{
     ffi::c_void,
     ptr::{null, null_mut},
-    time::Instant,
 };
 
 use windows_sys::{
@@ -48,12 +50,6 @@ pub struct CpuUsageMonitor {
 #[derive(Debug, Default)]
 pub struct PerProcessorUsageMonitor {
     previous_times: Option<Vec<CpuTimeCounters>>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProcessCpuSample {
-    pub cpu_time_100ns: u64,
-    pub sampled_at: Instant,
 }
 
 #[derive(Debug, Clone, Copy)]

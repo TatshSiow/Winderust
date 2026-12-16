@@ -43,6 +43,7 @@ const MAP: &[(&str, &str)] = &[
     ("platform::windows::cpu_allocation::topology", "winread"),
     ("power", "model"),
     ("power::powercfg", "control"),
+    ("process_values", "model"),
     ("rules", "policy"),
     ("runtime", "runtime"),
     ("runtime::observations", "observe"),
