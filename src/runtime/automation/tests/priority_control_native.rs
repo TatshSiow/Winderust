@@ -5,13 +5,15 @@ use super::{
 use crate::{
     control::{
         priority_efficiency::{
-            PriorityClassValue, PriorityEfficiencyPlatform, WindowsPriorityEfficiencyPlatform,
+            PowerThrottlingState, PriorityClassValue, PriorityEfficiencyPlatform,
+            WindowsPriorityEfficiencyPlatform,
         },
         process::open_process_for_property_query,
     },
     foreground::{
         capture_process_action_target, process_list::observe_policy_process_metadata, ProcessInfo,
     },
+    win_util::WinHandle,
 };
 use std::{
     os::windows::process::CommandExt,
@@ -31,6 +33,14 @@ impl Drop for OwnedChild {
 }
 
 fn priority_plan(settings: &Settings, runner: &RuntimeCore) -> RefreshPlan {
+    priority_plan_for_pass(settings, runner, false)
+}
+
+fn priority_plan_for_pass(
+    settings: &Settings,
+    runner: &RuntimeCore,
+    settings_changed: bool,
+) -> RefreshPlan {
     let wake = WakeSchedule::new(&Default::default(), &Default::default());
     RefreshPlan::new(
         PassInputs {
@@ -39,7 +49,7 @@ fn priority_plan(settings: &Settings, runner: &RuntimeCore) -> RefreshPlan {
             plugged_in: Some(true),
             watcher_active: true,
             hidden: false,
-            settings_changed: false,
+            settings_changed,
             newly_blocked: false,
             instance_balancing_reset: false,
             controller_poll_required: false,
@@ -543,10 +553,7 @@ fn thread_priority_follows_focus_and_restores_on_exit() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-#[ignore = "changes and restores priority and Efficiency Mode on an owned Windows process"]
-fn both_withdrawal_orders_restore_the_original_priority_and_efficiency_mode() -> Result<(), String>
-{
+fn owned_priority_process() -> Result<(OwnedChild, ProcessInfo, WinHandle), String> {
     let image = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?)
         .join(r"System32\PING.EXE");
     let mut child = OwnedChild(
@@ -584,41 +591,73 @@ fn both_withdrawal_orders_restore_the_original_priority_and_efficiency_mode() ->
         .try_wait()
         .map_err(|error| error.to_string())?
         .is_none());
+    let handle = open_process_for_property_query(&target, false).map_err(|e| e.to_string())?;
+    Ok((child, process, handle))
+}
+
+// The display flag alone cannot show whether the original power mask was restored.
+fn priority_and_power(handle: &WinHandle) -> Result<(u32, PowerThrottlingState), String> {
+    let mut platform = WindowsPriorityEfficiencyPlatform;
+    Ok((
+        platform.query_priority(handle).map_err(|e| e.to_string())?,
+        platform.query_power(handle).map_err(|e| e.to_string())?,
+    ))
+}
+
+fn background_priority_settings() -> Settings {
+    let mut settings = Settings::default();
+    settings.general.allow_cross_session_process_control = false;
+    settings.process_priority.enabled = true;
+    settings.process_priority.foreground_detection_enabled = false;
+    settings.process_priority.visible_window_detection_enabled = false;
+    settings.process_priority.background_priority = PriorityClassValue::BelowNormal.setting();
+    settings.process_priority.preserve_background_priority = false;
+    settings.efficiency_mode.enabled = true;
+    settings.efficiency_mode.foreground_detection_enabled = false;
+    settings.efficiency_mode.visible_window_detection_enabled = false;
+    settings.efficiency_mode.background_efficiency_mode = true;
+    settings
+}
+
+fn dispatch_priority_settings(
+    runner: &mut RuntimeCore,
+    scheduler: &mut RefreshScheduler,
+    settings: &Settings,
+    shared: &super::SharedAutomationState,
+    observations: &mut CycleObservations,
+) {
+    let now = Instant::now();
+    scheduler.invalidate(super::SchedulerEvent::SettingsChanged, now);
+    let plan = priority_plan_for_pass(settings, runner, true);
+    runner.action_log.clear();
+    PriorityDispatch {
+        settings,
+        shared,
+        plan: &plan,
+        now,
+        focus_only: false,
+    }
+    .before_adaptive(runner, scheduler, observations);
+}
+
+#[test]
+#[ignore = "changes and restores priority and Efficiency Mode on an owned Windows process"]
+fn both_withdrawal_orders_restore_the_original_priority_and_efficiency_mode() -> Result<(), String>
+{
+    let (_child, process, handle) = owned_priority_process()?;
     let pass = || {
         CycleObservations::with_processes(vec![process.clone()])
             .with_foreground_source(|| None)
             .with_audio_source(|| Ok(Default::default()))
     };
-    // Efficiency Mode's display flag alone cannot show whether the original
-    // power mask was restored once the priority is no longer Idle.
-    let handle = open_process_for_property_query(&target, false).map_err(|e| e.to_string())?;
-    let read = || -> Result<_, String> {
-        let mut platform = WindowsPriorityEfficiencyPlatform;
-        Ok((
-            platform
-                .query_priority(&handle)
-                .map_err(|e| e.to_string())?,
-            platform.query_power(&handle).map_err(|e| e.to_string())?,
-        ))
-    };
+    let read = || priority_and_power(&handle);
     let baseline = read()?;
     assert_eq!(
         baseline.0, NORMAL_PRIORITY_CLASS,
         "Check for an external priority policy"
     );
     let requested = PriorityClassValue::BelowNormal;
-    let mut settings = Settings::default();
-    settings.general.allow_cross_session_process_control = false;
-    settings.process_priority.enabled = true;
-    settings.process_priority.foreground_detection_enabled = false;
-    settings.process_priority.visible_window_detection_enabled = false;
-    settings.process_priority.background_priority = requested.setting();
-    settings.process_priority.preserve_background_priority = false;
-    settings.efficiency_mode.enabled = true;
-    settings.efficiency_mode.foreground_detection_enabled = false;
-    settings.efficiency_mode.visible_window_detection_enabled = false;
-    settings.efficiency_mode.background_efficiency_mode = true;
-
+    let mut settings = background_priority_settings();
     let mut runner = RuntimeCore::default();
     for priority_first in [true, false] {
         let priority = runner.run_process_priority_update(&settings, false, &mut pass());
@@ -649,6 +688,34 @@ fn both_withdrawal_orders_restore_the_original_priority_and_efficiency_mode() ->
         }
         assert_eq!(read()?, baseline);
     }
+    // A settings change schedules both domains even if both are now disabled.
+    // Final readback alone cannot distinguish a stale handoff from direct restoration.
+    let mut disabled = settings.clone();
+    disabled.process_priority.enabled = false;
+    disabled.efficiency_mode.enabled = false;
+    let shared = shared_automation_state(settings.clone());
+    let mut scheduler = RefreshScheduler::new(Instant::now());
+    for current in [&settings, &disabled] {
+        dispatch_priority_settings(&mut runner, &mut scheduler, current, &shared, &mut pass());
+        if current.efficiency_mode.enabled {
+            let status = shared.lock_state().status.feature_status.clone();
+            assert_eq!(
+                status.process_priority.efficiency_mode_shadowed_processes,
+                1
+            );
+            assert_eq!(read()?.0, PriorityClassValue::Idle.raw());
+        }
+    }
+    assert_eq!(read()?, baseline);
+    let restorations = runner
+        .action_log
+        .entries()
+        .into_iter()
+        .filter(|entry| entry.result == super::ActionLogResult::Restored)
+        .map(|entry| entry.feature)
+        .collect::<Vec<_>>();
+    assert_eq!(restorations, [super::ActionLogFeature::EfficiencyMode]);
+
     // Both background policies can request Idle. Only Efficiency Mode owns power throttling.
     let idle = PriorityClassValue::Idle;
     settings.process_priority.background_priority = idle.setting();
@@ -696,12 +763,12 @@ fn both_withdrawal_orders_restore_the_original_priority_and_efficiency_mode() ->
         .focused_app_children = false;
     let current = std::process::id();
     let mut rows = crate::foreground::list_processes_with_paths()?;
-    rows.retain(|row| row.id == current || row.id == target.id);
+    rows.retain(|row| row.id == current || row.id == process.id);
     assert_eq!(rows.len(), 2);
     let shared = shared_automation_state(settings.clone());
     let plan = priority_plan(&settings, &runner);
     let mut scheduler = RefreshScheduler::new(Instant::now());
-    for focus in [current, target.id, current, target.id] {
+    for focus in [current, process.id, current, process.id] {
         super::notify_windows_event(&shared, super::WindowsAutomationEvent::ForegroundChanged);
         let events = super::automation_snapshot(&shared).unwrap().wake_events;
         let now = Instant::now();
@@ -717,7 +784,7 @@ fn both_withdrawal_orders_restore_the_original_priority_and_efficiency_mode() ->
         }
         let mut observations =
             CycleObservations::with_adaptive_cpu_sample(rows.clone(), Some(focus), None)
-                .with_visible_windows([target.id].into())
+                .with_visible_windows([process.id].into())
                 .with_audio_source(|| Ok(Default::default()));
         PriorityDispatch {
             settings: &settings,
@@ -740,6 +807,71 @@ fn both_withdrawal_orders_restore_the_original_priority_and_efficiency_mode() ->
             assert_eq!(read()?, (PriorityClassValue::AboveNormal.raw(), baseline.1));
         }
     }
+    runner.shutdown()?;
+    assert_eq!(read()?, baseline);
+    Ok(())
+}
+
+#[test]
+#[ignore = "changes and restores priority and Efficiency Mode on two owned Windows processes"]
+fn settings_change_withdraws_one_sibling_and_hands_off_the_other() -> Result<(), String> {
+    let (_first_child, mut withdrawn, first) = owned_priority_process()?;
+    let (_second_child, retained, second) = owned_priority_process()?;
+    let read = || Ok::<_, String>([priority_and_power(&first)?, priority_and_power(&second)?]);
+    let baseline = read()?;
+    assert!(baseline
+        .iter()
+        .all(|state| state.0 == NORMAL_PRIORITY_CLASS));
+
+    let mut settings = background_priority_settings();
+    let shared = shared_automation_state(settings.clone());
+    let mut runner = RuntimeCore::default();
+    let mut scheduler = RefreshScheduler::new(Instant::now());
+    let mut dispatch = |settings: &Settings, row: ProcessInfo| {
+        let mut observations = CycleObservations::with_processes(vec![row, retained.clone()])
+            .with_foreground_source(|| None)
+            .with_audio_source(|| Ok(Default::default()));
+        dispatch_priority_settings(
+            &mut runner,
+            &mut scheduler,
+            settings,
+            &shared,
+            &mut observations,
+        );
+        shared.lock_state().status.feature_status.clone()
+    };
+    let seed = dispatch(&settings, withdrawn.clone());
+    assert_eq!(seed.process_priority.efficiency_mode_shadowed_processes, 2);
+    assert_eq!(seed.efficiency_mode.throttled_processes, 2);
+    for (priority, power) in read()? {
+        assert_eq!(priority, PriorityClassValue::Idle.raw());
+        assert!(power.execution_speed_enabled());
+    }
+
+    withdrawn.can_set_information = false;
+    settings.efficiency_mode.background_efficiency_mode = false;
+    settings.process_priority.background_priority = PriorityClassValue::AboveNormal.setting();
+    let status = dispatch(&settings, withdrawn);
+    assert_eq!(status.efficiency_mode.failed_processes, 0);
+    assert_eq!(status.efficiency_mode.throttled_processes, 0);
+    assert_eq!(status.process_priority.failed_processes, 0);
+    assert_eq!(status.process_priority.adjusted_processes, 1);
+    assert_eq!(
+        read()?,
+        [
+            baseline[0],
+            (PriorityClassValue::AboveNormal.raw(), baseline[1].1)
+        ]
+    );
+    let priority_log = runner
+        .action_log
+        .entries()
+        .into_iter()
+        .filter(|entry| entry.feature == super::ActionLogFeature::ProcessPriority)
+        .map(|entry| entry.result)
+        .collect::<Vec<_>>();
+    assert_eq!(priority_log, [super::ActionLogResult::Applied]);
+
     runner.shutdown()?;
     assert_eq!(read()?, baseline);
     Ok(())

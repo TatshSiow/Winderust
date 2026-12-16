@@ -1,11 +1,18 @@
 # Trusted revisions only. The probe runs in disposable source archives against FakePlatform.
-param([string]$Candidate = 'HEAD', [switch]$BaselineOnly)
+param([string]$Candidate = 'HEAD', [switch]$BaselineOnly, [switch]$CorrectedReference)
 $ErrorActionPreference = 'Stop'
 $root = git -C $PSScriptRoot rev-parse --show-toplevel
 if ($LASTEXITCODE) { throw 'Run from a Winderust checkout.' }
 $base = '3bd80bc565b600367d69a65cdc9c44ea20e65f10'
 # 4 starting claim combinations, 22 transitions, 14 fault modes, 6 checkpoints.
 $baselineHash = 'C6BC5A74287809F173D3BA1C7EBC7E8538754FF0578A215B841F2AC9C4E4D758'
+# The original pair remains reproducible with -Candidate ae22de6f.
+# Replay both withdrawal corrections before the manager move. The original
+# single-target fix (cc063c20) has the same digest as the sibling fix below.
+if ($CorrectedReference) {
+    $base = '85b2b6c82877ba4ef731776ecf6f1ef17948760c'
+    $baselineHash = 'BB0460CB96F8E63A2B1939281E99EEDDF9E9F88B15EC2AEA0FE196B5C05CA7FA'
+}
 if (!$BaselineOnly) {
     $head = git -C $root rev-parse --verify --end-of-options "$Candidate^{commit}"
     if ($LASTEXITCODE -or $head -notmatch '^[a-f0-9]{40}$' -or $head -eq $base) {

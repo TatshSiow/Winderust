@@ -1636,6 +1636,20 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
             owner,
             active_targets,
         );
+        if let Some(handoff) = &handoff {
+            // Both owners are withdrawing these exact keys. Do not expose a previous
+            // Process Priority claim while releasing Efficiency Mode. Any failure
+            // belongs to Efficiency Mode. The handoff guard below still checks
+            // remaining Process Priority releases for possible sibling suppression.
+            if let Some(claims) = self.priority_claims.get_mut(&ControlOwner::ProcessPriority) {
+                for key in priority_keys.difference(handoff.active_targets) {
+                    claims.remove(key);
+                }
+                if claims.is_empty() {
+                    self.priority_claims.remove(&ControlOwner::ProcessPriority);
+                }
+            }
+        }
         remove_claim_keys(&mut self.priority_claims, owner, &priority_keys);
         remove_claim_keys(&mut self.power_claims, owner, &power_keys);
         let mut summary = PriorityEfficiencyReleaseSummary::default();
@@ -2932,5 +2946,7 @@ pub(crate) fn current_process_priority(
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(crate) use tests::blocked_handoff::BlockedHandoffFixture;
 #[cfg(test)]
 pub(crate) use tests::{with_disposable_priority_process, with_guarded_efficiency_process};

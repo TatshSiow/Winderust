@@ -102,10 +102,16 @@ impl EfficiencyModeManager {
             observations,
         ) {
             Selection::Disabled(reason) => {
-                return self.disabled_snapshot(controller, action_log, reason)
+                return self.disabled_snapshot(controller, action_log, process_priority, reason)
             }
             Selection::Paused(reason, error) => {
-                return self.paused_snapshot(controller, action_log, reason, error)
+                return self.paused_snapshot(
+                    controller,
+                    action_log,
+                    process_priority,
+                    reason,
+                    error,
+                )
             }
             Selection::Ready {
                 targets,
@@ -126,8 +132,7 @@ impl EfficiencyModeManager {
             Some(handoff) => handoff.release_efficiency_mode(
                 controller,
                 &active_targets,
-                process_guard,
-                allow_cross_session_process_control,
+                Some((process_guard, allow_cross_session_process_control)),
             ),
             None => controller
                 .release_efficiency_policy_except(ControlOwner::EfficiencyMode, &active_targets),
@@ -243,15 +248,27 @@ impl EfficiencyModeManager {
         &mut self,
         controller: &mut PriorityEfficiencyController<impl PriorityEfficiencyPlatform>,
         action_log: &mut ActionLog,
+        process_priority: Option<ProcessPriorityHandoff<'_>>,
     ) -> EfficiencyModeSnapshot {
         EfficiencyModeSnapshot {
             waiting_for_power_source: true,
             ..self.paused_snapshot(
                 controller,
                 action_log,
+                process_priority,
                 "efficiency_mode.release_reason_unknown_power_source",
                 None,
             )
+        }
+    }
+
+    fn withdraw(
+        controller: &mut PriorityEfficiencyController<impl PriorityEfficiencyPlatform>,
+        process_priority: Option<ProcessPriorityHandoff<'_>>,
+    ) -> PriorityEfficiencyReleaseSummary {
+        match process_priority {
+            Some(handoff) => handoff.release_efficiency_mode(controller, &BTreeSet::new(), None),
+            None => controller.release_all_efficiency_policy(ControlOwner::EfficiencyMode),
         }
     }
 
@@ -259,11 +276,12 @@ impl EfficiencyModeManager {
         &mut self,
         controller: &mut PriorityEfficiencyController<impl PriorityEfficiencyPlatform>,
         action_log: &mut ActionLog,
+        process_priority: Option<ProcessPriorityHandoff<'_>>,
         reason_key: &str,
     ) -> EfficiencyModeSnapshot {
         self.non_release_failures = EfficiencyModeFailures::default();
         self.record_policy_release(
-            controller.release_all_efficiency_policy(ControlOwner::EfficiencyMode),
+            Self::withdraw(controller, process_priority),
             action_log,
             reason_key,
         );
@@ -275,6 +293,7 @@ impl EfficiencyModeManager {
         &mut self,
         controller: &mut PriorityEfficiencyController<impl PriorityEfficiencyPlatform>,
         action_log: &mut ActionLog,
+        process_priority: Option<ProcessPriorityHandoff<'_>>,
         reason_key: &str,
         observation_error: Option<String>,
     ) -> EfficiencyModeSnapshot {
@@ -286,7 +305,7 @@ impl EfficiencyModeManager {
             ..Default::default()
         };
         self.record_policy_release(
-            controller.release_all_efficiency_policy(ControlOwner::EfficiencyMode),
+            Self::withdraw(controller, process_priority),
             action_log,
             reason_key,
         );

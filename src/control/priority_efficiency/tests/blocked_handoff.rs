@@ -1,0 +1,78 @@
+use super::*;
+use FakeEvent::{Power, Priority};
+
+pub(crate) struct BlockedHandoffFixture(PriorityEfficiencyController<FakePlatform>);
+
+impl BlockedHandoffFixture {
+    pub(crate) fn new() -> Self {
+        let mut platform = platform_with(7, 1, NORMAL_PRIORITY_CLASS);
+        let mut sibling = platform.processes[&7].clone();
+        sibling.identity.id = 8;
+        sibling.identity.creation_time = 2;
+        platform.processes.insert(8, sibling);
+        Self(PriorityEfficiencyController::with_platform(platform))
+    }
+
+    pub(crate) fn controller(
+        &mut self,
+    ) -> &mut PriorityEfficiencyController<impl PriorityEfficiencyPlatform> {
+        &mut self.0
+    }
+
+    pub(crate) fn block(&mut self) {
+        self.0.platform.events.clear();
+        self.0.platform.recovery_blocked = true;
+    }
+
+    pub(crate) fn assert_pending(&self) -> Instant {
+        let c = &self.0;
+        assert!(c.platform.events.is_empty());
+        assert!(c.effective_priority_claim(&target(7, 1).key()).is_none());
+        let sibling = &c.platform.processes[&8].identity;
+        assert_eq!(
+            c.effective_priority_claim(&sibling.key()).unwrap().priority,
+            PriorityClassValue::BelowNormal
+        );
+        assert_eq!(c.efficiency_mode_release_failures().count(), 4);
+        assert!(c
+            .efficiency_mode_release_failures()
+            .all(|failure| failure.error.is_mutation_recovery_blocked()));
+        assert!(c.process_priority_release_failures().next().is_none());
+        c.release_retry_at.unwrap()
+    }
+
+    pub(crate) fn confirm_helper_exit(&mut self) {
+        self.0.platform.recovery_helper_exited = true;
+    }
+
+    pub(crate) fn assert_only_unclaimed_priority_restored(&self) {
+        assert_eq!(self.0.platform.events, [Priority(7, NORMAL_PRIORITY_CLASS)]);
+        assert_eq!(self.0.platform.processes[&8].priority, IDLE_PRIORITY_CLASS);
+        assert_eq!(self.0.managed_power.len(), 2);
+        assert_eq!(self.0.efficiency_mode_release_failures().count(), 3);
+    }
+
+    pub(crate) fn resume_journal(&mut self) {
+        self.0.platform.recovery_blocked = false;
+    }
+
+    pub(crate) fn assert_resumed(&self) {
+        let c = &self.0;
+        assert_eq!(
+            c.platform.events,
+            [
+                Priority(8, ABOVE_NORMAL_PRIORITY_CLASS),
+                Priority(7, NORMAL_PRIORITY_CLASS),
+                Power(7, baseline_power()),
+                Power(8, baseline_power()),
+            ]
+        );
+        let owned = &c.managed_priorities[&c.platform.processes[&8].identity];
+        assert_eq!(owned.owner, ControlOwner::ProcessPriority);
+        assert_eq!(owned.baseline, NORMAL_PRIORITY_CLASS);
+        assert_eq!(owned.expected, ABOVE_NORMAL_PRIORITY_CLASS);
+        assert_eq!(c.managed_priorities.len(), 1);
+        assert!(c.managed_power.is_empty());
+        assert_eq!(c.release_retry_delay(Instant::now()), None);
+    }
+}
