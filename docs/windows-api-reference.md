@@ -59,7 +59,8 @@ The [feature map](features.md) links each page to its implementation and API evi
 
 - [Process acquisition](windows-priority.md#process-access-apis) through `src/platform/windows/process.rs`.
   `src/platform/windows/verified_process.rs` checks identity and access for both the
-  [property readers](../src/platform/windows/process_properties.rs) and `src/control/process.rs`.
+  [property readers](../src/platform/windows/process_properties.rs) and commands from `src/control/process.rs`
+  via the [Control adapter](../src/platform/windows/process_command.rs).
 - [Stop Process and Stop Process Tree](runtime-contracts.md#cross-session-access-and-process-commands) through
   `src/foreground/process_list.rs`, `src/control/process_termination.rs` and
   `src/platform/windows/process_termination.rs`.

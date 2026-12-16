@@ -407,6 +407,13 @@ kinds and targets. It rejects package cycles, including reverse development depe
 [offline fixtures](../scripts/architecture/src/packages/tests.rs) use disposable workspaces and
 verify that an undocumented unsafe block fails Clippy in an inheriting member.
 
+Before extracting a member, register its manifest under `crates/`, logical owner and every target root
+in `PRODUCTS`. Match the logical module to the library import name. The scanner walks member sources
+and resolves member-local `crate::` paths. The native writer check covers the entire `crates/` tree.
+Add an allowed use and forbidden imports, aliases and native calls **inside the member**. Test the
+member alone and the full workspace with normal and combined features. Shared dependency features
+can change what compiles. See [compiler trials](physical-architecture.md#desktop-compiler-trials).
+
 The artifact also includes the checker test log. Run `.\scripts\architecture\observations.ps1` to
 capture the session recovery, visibility and parking diagnostics in `observation-traces.txt`.
 These tests log disputed outcomes so the traces can be compared after a separately reviewed correction.

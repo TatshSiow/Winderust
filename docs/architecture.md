@@ -106,6 +106,9 @@ The model exposes [power-plan values](../src/power/plan.rs) through `power`. Kee
 [`power::powercfg`](../src/power/powercfg.rs) under Control. [Action Log](../src/action_log.rs) entries
 and levels are values. Runtime owns the bounded history and its [stateful tests](../src/runtime/action_log_tests.rs).
 
+See the [physical boundary evaluation](physical-architecture.md) for the Process List compiler trials,
+proposed placement and conditions for extraction.
+
 ### Executable identity
 
 The model checks [selector syntax](../src/config/executable_selector.rs), [path structure](../src/config/executable_validation.rs)
@@ -293,8 +296,10 @@ and limits of source analysis.
   The controller owns live state and recovery.
 - `src/control/power_plan.rs`: sole automatic power-plan mutation owner, including ordinary and temporary Adaptive
   plan baselines, verification, recovery sequencing, compensation, and release.
-- `src/control/process.rs` selects command rights and uses
-  `src/platform/windows/verified_process.rs` to check identity and access on the acquired handle.
+- `src/control/process.rs` constructs the operation-specific `ProcessCommand`.
+  Its Control adapter in `src/platform/windows/process_command.rs` enters the same
+  `src/platform/windows/verified_process.rs` verifier used for reads. It checks identity and access
+  on the acquired handle.
   [Priority controllers](windows-priority.md) own claims, baselines, rollback and release.
   Each file below pairs a controller in `src/control/` with a writer in
   `src/platform/windows/` and a reader in `src/platform/windows/process_properties/`.
