@@ -13,6 +13,8 @@ use crate::{
     memory_units::MEBIBYTE,
 };
 
+#[cfg(test)]
+mod ordering;
 mod priorities;
 #[cfg(test)]
 mod profile;
@@ -260,12 +262,25 @@ mod tests {
     #[test]
     #[ignore = "profiles live Process List reads with both GPU columns enabled"]
     fn profile_live_process_list_refresh() {
+        use crate::config::ProcessListColumn as Column;
+        profile_priorities("hidden", &[]);
+        for column in Column::PRIORITY {
+            profile_priorities(&format!("{column:?}"), &[column]);
+        }
+        profile_priorities("all", &Column::PRIORITY);
+    }
+
+    fn profile_priorities(mode: &str, columns: &[crate::config::ProcessListColumn]) {
+        let mut settings = crate::config::Settings::default();
+        settings.process_list.priority_columns = columns.to_vec();
         let mut sampler = LiveSampler::default();
         for round in 0..=24 {
+            let request = PriorityRequest::from_settings(&settings);
             let start = std::time::Instant::now();
-            let (snapshot, timings) = profile::sample(&mut sampler);
+            let (snapshot, timings) = profile::sample(&mut sampler, request);
             let elapsed = start.elapsed();
             let snapshot = snapshot.expect("Process List refresh");
+            assert!(snapshot.priorities.keys().all(|(_, c)| columns.contains(c)));
             let population = snapshot.population;
             let usage = &population.gpu_usage;
             let memory = &population.gpu_memory;
@@ -288,12 +303,13 @@ mod tests {
                     + timings.gpu_usage
                     + timings.gpu_memory
                     + timings.resources
-                    + timings.cpu_delta,
+                    + timings.cpu_delta
+                    + timings.priorities,
             );
             println!(
                 "refresh={round} us={} processes={} samples={} cpu={} gpu_pids={gpu_pids} \
                  catalog_us={} gpu_usage_us={} gpu_memory_us={} resources_us={} cpu_delta_us={} residual_us={} \
-                 gpu_usage_pids={} gpu_memory_pids={}",
+                 gpu_usage_pids={} gpu_memory_pids={} priorities={mode} priority_us={} readings={}",
                 elapsed.as_micros(),
                 population.processes.len(),
                 population.samples.len(),
@@ -305,7 +321,9 @@ mod tests {
                 timings.cpu_delta.as_micros(),
                 residual.as_micros(),
                 usage.len(),
-                memory.len()
+                memory.len(),
+                timings.priorities.as_micros(),
+                snapshot.priorities.len()
             );
         }
     }
