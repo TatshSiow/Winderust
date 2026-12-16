@@ -1,7 +1,7 @@
 //! Eligibility for bulk Memory Trim. No process handles, Windows calls or command dispatch.
 use crate::{
     config::{MemoryTrimSettings, ProcessGuardSettings},
-    memory_trim_values::MemoryTrimProcessSample,
+    memory_trim_values::{MemoryTrimProcessSample, SavedExclusionMatch},
     process_values::{ProcessCpuSample, ProcessInfo},
 };
 use std::{
@@ -90,6 +90,34 @@ pub(crate) fn eligible_generation(
         return None;
     }
     process.creation_time
+}
+
+/// A path that cannot be compared with a saved selector still requires exact
+/// native identity verification. Never substitute a lossy display name.
+pub(crate) fn eligible_executable(evidence: SavedExclusionMatch) -> bool {
+    match evidence {
+        SavedExclusionMatch::Matched => false,
+        SavedExclusionMatch::Unmatched | SavedExclusionMatch::Unrepresentable => true,
+    }
+}
+
+/// The same switches govern which facts are required and which matches block a trim.
+pub(crate) struct WindowExclusions {
+    pub(crate) focused: bool,
+    pub(crate) visible: bool,
+}
+
+impl WindowExclusions {
+    pub(crate) fn from_settings(settings: &MemoryTrimSettings) -> Self {
+        Self {
+            focused: settings.exclude_foreground,
+            visible: settings.exclude_visible_windows,
+        }
+    }
+
+    pub(crate) fn allows(&self, focused: bool, visible: bool) -> bool {
+        !(self.focused && focused || self.visible && visible)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -207,6 +207,12 @@
 
 ## Memory Trim
 
+- Bulk Memory Trim and Resource Thresholds use the same saved exclusion decision.
+  Only enabled selectors are compared, in order, until the first match. Paths that cannot be
+  represented as text bypass saved selectors and retain their native identity for verification.
+  Bulk Trim retains failure history for apps temporarily excluded by focus or visibility.
+  A saved exclusion skips window matching and drops the path from failure tracking.
+  Losing eligibility interrupts idle qualification without rearming a trimmed episode.
 - Trim now runs with the Winderust master switch or the Memory Trim switch off. It uses saved exclusions and
   protected-process checks. Once the worker processes a bulk Trim now command, it skips any automatic
   trim due in that pass, even if the command reports an error.

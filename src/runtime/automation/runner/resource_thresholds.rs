@@ -1,4 +1,5 @@
 use super::*;
+use crate::features::watchdog::memory_trim::eligible_executable;
 use crate::runtime::observations::ExecutableObservations;
 use std::collections::btree_map::Entry;
 
@@ -372,12 +373,10 @@ impl RuntimeCore {
             ));
         };
         let path = &first.executable_path;
-        let excluded = path.to_str().is_some_and(|path| {
-            settings
-                .memory_trim
-                .exclusion_enabled_for(path, &ExecutableObservations)
-        });
-        if excluded {
+        let saved = settings
+            .memory_trim
+            .exclusion_match(path, &ExecutableObservations);
+        if !eligible_executable(saved) {
             return Ok((
                 ActionLogResult::Skipped,
                 t!("resource_thresholds.trim_excluded"),

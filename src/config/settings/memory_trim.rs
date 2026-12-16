@@ -1,4 +1,4 @@
-use crate::config::ExecutableIdentity;
+use crate::{config::ExecutableIdentity, memory_trim_values::SavedExclusionMatch};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -64,17 +64,23 @@ impl MemoryTrimSettings {
 }
 
 impl MemoryTrimSettings {
-    pub fn exclusion_enabled_for(
+    pub(crate) fn exclusion_match(
         &self,
-        process_name: &str,
+        path: &Path,
         identity: &impl ExecutableIdentity,
-    ) -> bool {
-        self.exclusions.iter().any(|rule| {
-            rule.enabled
-                && rule
-                    .selector
-                    .matches_path(Path::new(process_name), identity)
-        })
+    ) -> SavedExclusionMatch {
+        if path.to_str().is_none() {
+            return SavedExclusionMatch::Unrepresentable;
+        }
+        if self
+            .exclusions
+            .iter()
+            .any(|rule| rule.enabled && rule.selector.matches_path(path, identity))
+        {
+            SavedExclusionMatch::Matched
+        } else {
+            SavedExclusionMatch::Unmatched
+        }
     }
 }
 
@@ -88,4 +94,46 @@ const fn default_memory_trim_process_working_set_threshold_mb() -> u64 {
 
 const fn default_memory_trim_process_idle_seconds() -> u64 {
     300
+}
+
+#[test]
+fn saved_exclusions_compare_only_enabled_selectors_up_to_the_first_match() {
+    use crate::config::{ExecutableSelector, ProcessExclusionRule};
+
+    struct NameMatch;
+    impl ExecutableIdentity for NameMatch {
+        fn same_name(&self, left: &str, right: &str) -> bool {
+            assert_eq!((left, right), ("worker.exe", "Worker.exe"));
+            true
+        }
+
+        fn same_path(&self, _: &Path, _: &Path) -> bool {
+            panic!("disabled and trailing selectors must not request path comparisons")
+        }
+    }
+
+    let path = ProcessExclusionRule {
+        selector: r"C:\Apps\worker.exe".into(),
+        ..Default::default()
+    };
+    let settings = MemoryTrimSettings {
+        exclusions: vec![
+            ProcessExclusionRule {
+                enabled: false,
+                ..path.clone()
+            },
+            ProcessExclusionRule {
+                selector: ExecutableSelector::ExactName {
+                    executable_name: "Worker.exe".into(),
+                },
+                ..Default::default()
+            },
+            path,
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        settings.exclusion_match(Path::new(r"C:\Apps\worker.exe"), &NameMatch),
+        SavedExclusionMatch::Matched
+    );
 }

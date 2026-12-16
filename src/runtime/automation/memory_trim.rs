@@ -16,8 +16,8 @@ use crate::{
     },
     cpu::process_cpu_usage_percent,
     features::watchdog::memory_trim::{
-        eligible_generation, unmet_load_threshold, Attempt, IdleQualification, MemoryTrimMode,
-        SampleDecision, TrimPass,
+        eligible_executable, eligible_generation, unmet_load_threshold, Attempt, IdleQualification,
+        MemoryTrimMode, SampleDecision, TrimPass, WindowExclusions,
     },
     foreground::{executable_grouping_key, process_executable_path, same_executable_path},
     memory_trim_values::{MemoryTrimReadback, MemoryTrimSnapshot, MemoryTrimStatus},
@@ -158,12 +158,13 @@ impl MemoryTrimManager {
             }
         }
 
-        let foreground_process_id = if settings.exclude_foreground {
+        let exclusions = WindowExclusions::from_settings(settings);
+        let foreground_process_id = if exclusions.focused {
             observations.foreground_process_id()
         } else {
             None
         };
-        if settings.exclude_foreground && foreground_process_id.is_none() {
+        if exclusions.focused && foreground_process_id.is_none() {
             self.break_idle_intervals();
             return MemoryTrimSnapshot {
                 enabled,
@@ -218,7 +219,7 @@ impl MemoryTrimManager {
         let scanned_processes = processes.len();
         let foreground_executable_path =
             foreground_process_id.and_then(|id| observations.foreground_path_in(&processes, id));
-        if settings.exclude_foreground && foreground_executable_path.is_none() {
+        if exclusions.focused && foreground_executable_path.is_none() {
             self.break_idle_intervals();
             return MemoryTrimSnapshot {
                 enabled,
@@ -227,7 +228,7 @@ impl MemoryTrimManager {
                 ..Default::default()
             };
         }
-        let visible_processes = if settings.exclude_visible_windows {
+        let visible_processes = if exclusions.visible {
             let Ok(process_ids) = observations.visible_window_process_ids() else {
                 self.break_idle_intervals();
                 return MemoryTrimSnapshot {
@@ -275,10 +276,9 @@ impl MemoryTrimManager {
             let Some(executable_path) = process_executable_path(process) else {
                 continue;
             };
-            if executable_path
-                .to_str()
-                .is_some_and(|path| settings.exclusion_enabled_for(path, &ExecutableObservations))
-            {
+            if !eligible_executable(
+                settings.exclusion_match(&executable_path, &ExecutableObservations),
+            ) {
                 continue;
             }
             // Window state can change between passes. Preserve failures for running apps.
@@ -291,7 +291,7 @@ impl MemoryTrimManager {
                 foreground_executable_path.as_deref(),
                 visible_processes.as_deref(),
             );
-            if focused || visible {
+            if !exclusions.allows(focused, visible) {
                 continue;
             }
 

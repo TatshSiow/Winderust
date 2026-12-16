@@ -2,6 +2,13 @@
 use crate::process_values::ProcessCpuSample;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SavedExclusionMatch {
+    Matched,
+    Unmatched,
+    Unrepresentable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MemoryTrimProcessSample {
     pub(crate) working_set_bytes: u64,
     pub(crate) cpu: Option<ProcessCpuSample>,
