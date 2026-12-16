@@ -367,9 +367,16 @@ pub(crate) struct PowerPlanController<P: PowerPlanPlatform = WindowsPowerPlanPla
     switch_failures: BTreeMap<String, u8>,
 }
 
+impl PowerPlanController {
+    pub(crate) fn new(report_read_error: fn(&str)) -> Self {
+        Self::with_platform_and_reporter(WindowsPowerPlanPlatform, report_read_error)
+    }
+}
+
+#[cfg(test)]
 impl Default for PowerPlanController {
     fn default() -> Self {
-        Self::with_platform(WindowsPowerPlanPlatform)
+        Self::new(|_| {})
     }
 }
 
@@ -397,14 +404,15 @@ impl PowerPlanController {
 }
 
 impl<P: PowerPlanPlatform> PowerPlanController<P> {
+    #[cfg(test)]
     fn with_platform(platform: P) -> Self {
+        Self::with_platform_and_reporter(platform, |_| {})
+    }
+
+    fn with_platform_and_reporter(platform: P, report_read_error: fn(&str)) -> Self {
         Self {
             platform,
-            // Runtime installs the Host reporter before a worker can read a plan.
-            #[cfg(not(test))]
-            report_read_error: |_| unreachable!("Missing active power plan read error reporter"),
-            #[cfg(test)]
-            report_read_error: |_| {},
+            report_read_error,
             active_plan_read_error: None,
             current_guid: None,
             last_verified_application: None,
@@ -422,10 +430,6 @@ impl<P: PowerPlanPlatform> PowerPlanController<P> {
             last_switch_attempt: None,
             switch_failures: BTreeMap::new(),
         }
-    }
-
-    pub(crate) fn set_read_error_reporter(&mut self, report: fn(&str)) {
-        self.report_read_error = report;
     }
 
     pub(crate) fn adaptive_active(&self) -> bool {

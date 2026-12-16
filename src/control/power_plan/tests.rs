@@ -2138,11 +2138,11 @@ fn active_read_errors_report_once_until_a_successful_observation() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static REPORTS: AtomicUsize = AtomicUsize::new(0);
-    let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
-    controller.set_read_error_reporter(|error| {
-        assert_eq!(error, "injected active query failure");
-        REPORTS.fetch_add(1, Ordering::Relaxed);
-    });
+    let mut controller =
+        PowerPlanController::with_platform_and_reporter(FakePlatform::new("original"), |error| {
+            assert_eq!(error, "injected active query failure");
+            REPORTS.fetch_add(1, Ordering::Relaxed);
+        });
     controller.platform.query_failures.extend([1, 2, 4]);
     for (failed, reports) in [(true, 1), (true, 1), (false, 1), (true, 2)] {
         let result = controller.refresh_active_plan_for_status(Instant::now(), true);
