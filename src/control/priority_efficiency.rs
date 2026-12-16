@@ -27,15 +27,7 @@ use super::process::{
     ProcessPropertyOwnership as PropertyOwnership, ProcessTargetKey, ShutdownFailures,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PriorityClassValue {
-    Idle,
-    BelowNormal,
-    Normal,
-    AboveNormal,
-    High,
-    Realtime,
-}
+pub(crate) use crate::process_values::{PriorityClassPreservation, PriorityClassValue};
 
 impl PriorityClassValue {
     pub(crate) const fn raw(self) -> u32 {
@@ -57,50 +49,6 @@ impl PriorityClassValue {
             None => None,
         }
     }
-
-    pub(crate) const fn from_setting(setting: ProcessPrioritySetting) -> Option<Self> {
-        match setting {
-            ProcessPrioritySetting::Idle => Some(Self::Idle),
-            ProcessPrioritySetting::BelowNormal => Some(Self::BelowNormal),
-            ProcessPrioritySetting::Normal => Some(Self::Normal),
-            ProcessPrioritySetting::AboveNormal => Some(Self::AboveNormal),
-            ProcessPrioritySetting::High => Some(Self::High),
-            ProcessPrioritySetting::Realtime => Some(Self::Realtime),
-            ProcessPrioritySetting::Default => None,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn setting(self) -> ProcessPrioritySetting {
-        match self {
-            Self::Idle => ProcessPrioritySetting::Idle,
-            Self::BelowNormal => ProcessPrioritySetting::BelowNormal,
-            Self::Normal => ProcessPrioritySetting::Normal,
-            Self::AboveNormal => ProcessPrioritySetting::AboveNormal,
-            Self::High => ProcessPrioritySetting::High,
-            Self::Realtime => ProcessPrioritySetting::Realtime,
-        }
-    }
-
-    const fn rank(self) -> i32 {
-        match self {
-            Self::Idle => 0,
-            Self::BelowNormal => 1,
-            Self::Normal => 2,
-            Self::AboveNormal => 3,
-            Self::High => 4,
-            Self::Realtime => 5,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PriorityClassPreservation {
-    Exact,
-    OnlyNormal,
-    LowerKnownClass,
-    PreserveHigher,
-    PreserveLower,
 }
 
 #[derive(Debug, Clone)]
@@ -2997,3 +2945,8 @@ pub(crate) fn current_process_priority(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::blocked_handoff::BlockedHandoffFixture;
+#[cfg(test)]
+pub(crate) use tests::{with_disposable_priority_process, with_guarded_efficiency_process};

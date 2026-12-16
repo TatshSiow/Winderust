@@ -7,7 +7,7 @@ use super::{
     ProcessPriorityManager, ProcessPrioritySnapshot, RuntimeCore, Settings, ThreadPriorityManager,
     ThreadPrioritySnapshot,
 };
-use crate::features::priority_control::process_priority::{
+use crate::runtime::automation::priority_compound::process_priority::{
     ProcessPriorityHandoff, ProcessPriorityPlan,
 };
 use crate::runtime::automation::PriorityPlan;
@@ -61,7 +61,7 @@ impl RuntimeCore {
             observations.foreground_process_id()
         };
         let plan = if process_waiting {
-            ProcessPriorityPlan::WaitingForPowerSource
+            ProcessPriorityPlan::waiting_for_power_source()
         } else {
             ProcessPriorityManager::plan(
                 &settings.process_priority,
@@ -71,14 +71,14 @@ impl RuntimeCore {
                 foreground,
                 observations,
             )
-        };
+        }
+        .scheduled(priority.process_priority.active);
         let mut results = Default::default();
-        let handoff = ProcessPriorityHandoff {
+        let handoff = Some(ProcessPriorityHandoff {
             manager: &self.priority_control.process_priority,
             plan: &plan,
             results: &mut results,
-        }
-        .for_scheduled_update(priority.process_priority.active);
+        });
         let efficiency = if efficiency_waiting {
             self.priority_control
                 .efficiency_mode
@@ -102,7 +102,7 @@ impl RuntimeCore {
                     handoff,
                 )
         };
-        let process = self.priority_control.process_priority.apply_plan(
+        let mut process = self.priority_control.process_priority.apply_plan(
             &mut self.priority_efficiency_controller,
             plan,
             guard,
@@ -110,6 +110,7 @@ impl RuntimeCore {
             &mut self.action_log,
             results,
         );
+        process.waiting_for_power_source = process_waiting;
         (efficiency, process)
     }
 

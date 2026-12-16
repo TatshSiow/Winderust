@@ -1,4 +1,5 @@
 //! Shared catalog and sample values. A row alone never authorizes a process operation.
+use crate::config::ProcessPrioritySetting;
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,4 +64,60 @@ pub struct ProcessCpuSample {
 
 pub fn same_process_name(left: &str, right: &str) -> bool {
     left.trim().eq_ignore_ascii_case(right.trim())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PriorityClassValue {
+    Idle,
+    BelowNormal,
+    Normal,
+    AboveNormal,
+    High,
+    Realtime,
+}
+
+impl PriorityClassValue {
+    pub(crate) const fn from_setting(setting: ProcessPrioritySetting) -> Option<Self> {
+        match setting {
+            ProcessPrioritySetting::Idle => Some(Self::Idle),
+            ProcessPrioritySetting::BelowNormal => Some(Self::BelowNormal),
+            ProcessPrioritySetting::Normal => Some(Self::Normal),
+            ProcessPrioritySetting::AboveNormal => Some(Self::AboveNormal),
+            ProcessPrioritySetting::High => Some(Self::High),
+            ProcessPrioritySetting::Realtime => Some(Self::Realtime),
+            ProcessPrioritySetting::Default => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn setting(self) -> ProcessPrioritySetting {
+        match self {
+            Self::Idle => ProcessPrioritySetting::Idle,
+            Self::BelowNormal => ProcessPrioritySetting::BelowNormal,
+            Self::Normal => ProcessPrioritySetting::Normal,
+            Self::AboveNormal => ProcessPrioritySetting::AboveNormal,
+            Self::High => ProcessPrioritySetting::High,
+            Self::Realtime => ProcessPrioritySetting::Realtime,
+        }
+    }
+
+    pub(crate) const fn rank(self) -> i32 {
+        match self {
+            Self::Idle => 0,
+            Self::BelowNormal => 1,
+            Self::Normal => 2,
+            Self::AboveNormal => 3,
+            Self::High => 4,
+            Self::Realtime => 5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PriorityClassPreservation {
+    Exact,
+    OnlyNormal,
+    LowerKnownClass,
+    PreserveHigher,
+    PreserveLower,
 }
