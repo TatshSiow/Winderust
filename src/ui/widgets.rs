@@ -459,24 +459,101 @@ pub(super) fn selection_surface(theme: Theme) -> Color {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TabLayout {
+    Compact,
+    Wide,
+    BehindSearch,
+}
+
+impl TabLayout {
+    pub(super) fn new(compact: bool, search_open: bool) -> Self {
+        if compact {
+            Self::Compact
+        } else if search_open {
+            Self::BehindSearch
+        } else {
+            Self::Wide
+        }
+    }
+
+    pub(super) fn show_tabs<T: Clone + PartialEq>(
+        self,
+        ui: &mut Ui<'_>,
+        selected: &mut T,
+        tabs: &[(T, impl Display)],
+        line: bool,
+    ) -> Response {
+        let covered = self == Self::BehindSearch;
+        ui.add(TabStrip {
+            selected,
+            tabs,
+            line,
+            covered,
+        })
+        .when(covered, |strip| {
+            strip.disabled(true).aria_role(Role::TabList)
+        })
+        .response()
+    }
+}
+
+struct TabStrip<'a, T, L> {
+    selected: &'a mut T,
+    tabs: &'a [(T, L)],
+    line: bool,
+    covered: bool,
+}
+
+impl<T: Clone + PartialEq, L: Display> cpui::Widget for TabStrip<'_, T, L> {
+    fn show(self, ui: &mut Ui<'_>) -> Response {
+        let draw = |ui: &mut Ui<'_>| {
+            ui.tabs(self.selected, self.tabs)
+                .when(self.line, |tabs| tabs.line())
+                .when(self.covered, |tabs| {
+                    // CPUI 0.3.0 drops disabled bar bounds, so revealing the selected
+                    // tab never settles. A tooltip keeps the bounds as decoration.
+                    let label = if self.line {
+                        "nav.workspace"
+                    } else {
+                        "nav.feature_view"
+                    };
+                    tabs.aria_role(Role::GenericContainer).tooltip(t!(label))
+                })
+                .response()
+        };
+        // The native list still accepts AccessKit Focus when disabled. Give the
+        // disabled row the TabList role instead, keeping the same tab IDs in both states.
+        if self.covered {
+            ui.row().children_with_response(draw).1
+        } else {
+            ui.row().children(draw)
+        }
+    }
+}
+
 pub(super) fn tab_bar<T: Clone + PartialEq>(
     ui: &mut Ui<'_>,
     selected: &mut T,
     tabs: &[(T, impl Display)],
 ) -> Response {
-    ui.with_theme(tab_theme(ui), |ui| ui.tabs(selected, tabs).response())
+    editor_tabs(ui, selected, tabs, TabLayout::Wide)
 }
 
 pub(super) fn editor_tabs<T: Clone + PartialEq>(
     ui: &mut Ui<'_>,
     selected: &mut T,
     tabs: &[(T, impl std::fmt::Display)],
-    compact: bool,
-) {
-    if compact {
-        ui.select(selected, tabs).aria_label(t!("nav.feature_view"));
+    layout: TabLayout,
+) -> Response {
+    if layout == TabLayout::Compact {
+        ui.select(selected, tabs)
+            .aria_label(t!("nav.feature_view"))
+            .response()
     } else {
-        tab_bar(ui, selected, tabs);
+        ui.with_theme(tab_theme(ui), |ui| {
+            layout.show_tabs(ui, selected, tabs, false)
+        })
     }
 }
 
@@ -492,7 +569,7 @@ pub(super) fn editor_tabs_with_errors<T: Clone + PartialEq>(
     ui: &mut Ui<'_>,
     selected: &mut T,
     tabs: &[(T, impl std::fmt::Display)],
-    compact: bool,
+    layout: TabLayout,
     invalid: impl Fn(&T) -> bool,
 ) {
     if tabs.iter().any(|(tab, _)| invalid(tab)) {
@@ -501,9 +578,9 @@ pub(super) fn editor_tabs_with_errors<T: Clone + PartialEq>(
             .iter()
             .map(|(tab, label)| (tab.clone(), tab_label(label, invalid(tab))))
             .collect();
-        editor_tabs(ui, selected, &labels, compact);
+        editor_tabs(ui, selected, &labels, layout);
     } else {
-        editor_tabs(ui, selected, tabs, compact);
+        editor_tabs(ui, selected, tabs, layout);
     }
 }
 
@@ -516,7 +593,7 @@ pub(super) fn rule_editor_tabs<T: Copy + PartialEq, R>(
     body: impl FnOnce(&mut Ui<'_>, T) -> R,
 ) -> R {
     if tabs.len() > 1 {
-        editor_tabs_with_errors(ui, selected, tabs, false, invalid);
+        editor_tabs_with_errors(ui, selected, tabs, TabLayout::Wide, invalid);
     }
     let key = tabs.iter().position(|(tab, _)| tab == selected);
     ui.key(key, |ui| {
