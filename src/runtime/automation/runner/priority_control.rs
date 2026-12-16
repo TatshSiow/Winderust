@@ -7,7 +7,7 @@ use super::{
     ProcessPriorityManager, ProcessPrioritySnapshot, RuntimeCore, Settings, ThreadPriorityManager,
     ThreadPrioritySnapshot,
 };
-use crate::features::priority_control::process_priority::ProcessPriorityHandoff;
+use crate::runtime::automation::priority_compound::process_priority::ProcessPriorityHandoff;
 use std::time::Instant;
 
 mod release;

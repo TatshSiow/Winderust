@@ -468,6 +468,47 @@ fn stored_priority_shadows_restraint_and_hands_back_to_it_when_released() {
 }
 
 #[test]
+fn withdrawing_one_compound_owner_never_restores_over_the_other() {
+    use FakeEvent::{Power, Priority};
+    for efficiency_first in [false, true] {
+        let mut controller = shadowed_priority(PriorityClassValue::AboveNormal);
+        let writes = |controller: &PriorityEfficiencyController<FakePlatform>| {
+            controller
+                .platform
+                .events
+                .iter()
+                .copied()
+                .filter(|event| matches!(event, Priority(..) | Power(..)))
+                .collect::<Vec<_>>()
+        };
+        let restore_priority = Priority(7, NORMAL_PRIORITY_CLASS);
+        let restore_power = Power(7, baseline_power());
+        if efficiency_first {
+            let summary = controller.release_all_efficiency_policy(ControlOwner::EfficiencyMode);
+            assert!(summary.failures.is_empty());
+            let reveal = Priority(7, ABOVE_NORMAL_PRIORITY_CLASS);
+            assert_eq!(writes(&controller), [reveal, restore_power]);
+            let summary = controller.release_all_priority_policy(ControlOwner::ProcessPriority);
+            assert!(summary.failures.is_empty());
+            assert_eq!(
+                writes(&controller),
+                [reveal, restore_power, restore_priority]
+            );
+        } else {
+            let summary = controller.release_all_priority_policy(ControlOwner::ProcessPriority);
+            assert!(summary.failures.is_empty());
+            assert!(writes(&controller).is_empty());
+            let summary = controller.release_all_efficiency_policy(ControlOwner::EfficiencyMode);
+            assert!(summary.failures.is_empty());
+            assert_eq!(writes(&controller), [restore_priority, restore_power]);
+        }
+        let process = &controller.platform.processes[&7];
+        assert_eq!(process.priority, NORMAL_PRIORITY_CLASS);
+        assert_eq!(process.power, baseline_power());
+    }
+}
+
+#[test]
 fn joint_release_uses_the_current_priority_once_and_keeps_the_baseline() {
     use PriorityClassValue::{AboveNormal, BelowNormal, Idle};
     for (old, next, separate_writes, joint_writes) in [
@@ -2206,9 +2247,13 @@ fn shutdown_restores_priority_and_power_in_reverse_application_order() {
     );
 }
 
-#[test]
-#[ignore = "modifies and restores a disposable Windows process; run in explicit integration QA"]
-fn priority_efficiency_live_apply_and_clean_release() -> Result<(), String> {
+pub(crate) fn with_disposable_priority_process(
+    verify_service_guard: impl FnOnce(
+        &mut PriorityEfficiencyController,
+        &ProcessActionTarget,
+        ProcessPrioritySetting,
+    ) -> Result<(), String>,
+) -> Result<(), String> {
     struct DisposableProcess(Child);
 
     impl Drop for DisposableProcess {
@@ -2249,7 +2294,7 @@ fn priority_efficiency_live_apply_and_clean_release() -> Result<(), String> {
     let mut controller = PriorityEfficiencyController::default();
     let guard = Default::default();
 
-    verify_live_process_priority_service_guard(&mut controller, &target, baseline_priority)?;
+    verify_service_guard(&mut controller, &target, baseline_priority)?;
     verify_live_adaptive_restraint_power(&mut controller, &target)?;
 
     let process =
@@ -2314,217 +2359,60 @@ fn priority_efficiency_live_apply_and_clean_release() -> Result<(), String> {
     Ok(())
 }
 
-fn verify_live_process_priority_service_guard(
-    controller: &mut PriorityEfficiencyController,
-    target: &ProcessActionTarget,
-    baseline: ProcessPrioritySetting,
-) -> Result<(), String> {
-    use crate::{
-        action_log::ActionLog,
-        config::{ProcessExclusionRule, ProcessGuardSettings, ProcessPrioritySettings},
-        features::priority_control::process_priority::ProcessPriorityManager,
-        foreground::{process_list::observe_policy_process_metadata, ProcessInfo},
-        runtime::observations::CycleObservations,
-    };
-
-    let mut observed = ProcessInfo {
-        id: target.id,
-        creation_time: None,
-        parent_id: Some(std::process::id()),
-        session_id: None,
-        user_name: None,
-        is_service_account: None,
-        is_critical: None,
-        can_set_information: false,
-        name: target.name.clone(),
-        image_path: None,
-    };
-    observe_policy_process_metadata(&mut observed, true);
-    let priority = if baseline == ProcessPrioritySetting::Idle {
-        ProcessPrioritySetting::BelowNormal
-    } else {
-        ProcessPrioritySetting::Idle
-    };
-    let mut settings = ProcessPrioritySettings {
-        enabled: true,
-        foreground_detection_enabled: false,
-        visible_window_detection_enabled: false,
-        background_priority: priority,
-        preserve_background_priority: false,
-        ..Default::default()
-    };
-    let mut manager = ProcessPriorityManager::default();
-    let mut action_log = ActionLog::default();
-    let mut reconcile = |settings: &ProcessPrioritySettings, service_ids| {
-        let mut observations = CycleObservations::with_processes(vec![observed.clone()])
-            .with_service_process_ids(service_ids);
-        manager.update(
-            controller,
-            settings,
-            &ProcessGuardSettings::default(),
-            true,
-            false,
-            None,
-            &mut observations,
-            &mut action_log,
-        )
-    };
-    let read_priority =
-        || current_process_priority(target, false).map_err(|error| error.to_string());
-    let service_ids = BTreeSet::from([target.id]);
-
-    assert_eq!(
-        reconcile(&settings, service_ids.clone()).adjusted_processes,
-        0
-    );
-    assert_eq!(read_priority()?, baseline);
-
-    assert_eq!(reconcile(&settings, BTreeSet::new()).adjusted_processes, 1);
-    assert_eq!(read_priority()?, priority);
-    assert_eq!(
-        reconcile(&settings, service_ids.clone()).adjusted_processes,
-        0
-    );
-    assert_eq!(read_priority()?, baseline);
-
-    settings.exclusions.push(ProcessExclusionRule {
-        selector: target.executable_path.to_string_lossy().into_owned().into(),
-        process_background_priority: Some(priority),
-        ..Default::default()
-    });
-    assert_eq!(
-        reconcile(&settings, service_ids.clone()).adjusted_processes,
-        1
-    );
-    assert_eq!(read_priority()?, priority);
-    settings.exclusions.clear();
-    assert_eq!(reconcile(&settings, service_ids).adjusted_processes, 0);
-    assert_eq!(read_priority()?, baseline);
-    assert_eq!(
-        controller.policy_managed_process_count(ControlOwner::ProcessPriority),
-        0
-    );
-    Ok(())
-}
-
-#[test]
-#[ignore = "modifies and restores a disposable Windows process; run in explicit integration QA"]
-fn native_guarded_efficiency_mode_applies_and_restores_an_owned_process() {
+pub(crate) fn with_guarded_efficiency_process(
+    verify: impl FnOnce(
+        crate::foreground::ProcessInfo,
+        &ProcessActionTarget,
+        (u32, PowerThrottlingState),
+        &dyn Fn() -> (u32, PowerThrottlingState),
+    ),
+) {
     crate::control::process_guard_fixture::with_guarded_process(
         "efficiency",
-        |process, path, _| verify_guarded_efficiency(process, path),
-    );
-}
+        |observed, image, _| {
+            let name = observed.name.as_str();
+            let readback =
+                crate::platform::windows::process::open_safety_only(observed.id).unwrap();
+            let read_state = || {
+                (
+                    windows_priority_efficiency::query_priority(&readback).unwrap(),
+                    windows_priority_efficiency::query_power(&readback).unwrap(),
+                )
+            };
 
-fn verify_guarded_efficiency(observed: crate::foreground::ProcessInfo, image: &Path) {
-    use crate::{
-        action_log::ActionLog,
-        config::{
-            EfficiencyModeRule, EfficiencyModeSettings, ProcessGuardSettings, ProcessRuleMode,
+            let baseline = read_state();
+            let mut target = ProcessActionTarget {
+                id: observed.id,
+                name: name.to_owned(),
+                executable_path: image.to_path_buf(),
+                creation_time: observed.creation_time.unwrap(),
+                session_id: observed.session_id,
+                is_service_account: observed.is_service_account,
+            };
+            assert_eq!(
+                current_process_priority(&target, true).unwrap(),
+                PriorityClassValue::from_raw(baseline.0).unwrap().setting()
+            );
+            let affinity =
+                crate::platform::windows::cpu_allocation::validate_group_zero_affinity(&readback)
+                    .and_then(|()| {
+                        crate::platform::windows::cpu_allocation::query_affinity(&readback)
+                    })
+                    .map(|(mask, _)| mask);
+            assert_eq!(
+                crate::control::cpu_allocation::current_process_affinity(&target, true).ok(),
+                affinity.ok()
+            );
+            target.creation_time ^= 1;
+            assert!(matches!(
+                current_process_priority(&target, true),
+                Err(ProcessControlError::ProcessExited)
+            ));
+
+            target.creation_time = observed.creation_time.unwrap();
+            verify(observed, &target, baseline, &read_state);
         },
-        features::priority_control::efficiency_mode::EfficiencyModeManager,
-        platform::windows::process,
-        runtime::observations::CycleObservations,
-    };
-
-    let name = observed.name.as_str();
-    let path = image.to_str().unwrap();
-    let readback = process::open_safety_only(observed.id).unwrap();
-    let read_state = || {
-        (
-            windows_priority_efficiency::query_priority(&readback).unwrap(),
-            windows_priority_efficiency::query_power(&readback).unwrap(),
-        )
-    };
-    let baseline = read_state();
-
-    let mut target = ProcessActionTarget {
-        id: observed.id,
-        name: name.to_owned(),
-        executable_path: image.to_path_buf(),
-        creation_time: observed.creation_time.unwrap(),
-        session_id: observed.session_id,
-        is_service_account: observed.is_service_account,
-    };
-    assert_eq!(
-        current_process_priority(&target, true).unwrap(),
-        PriorityClassValue::from_raw(baseline.0).unwrap().setting()
     );
-    let affinity =
-        crate::platform::windows::cpu_allocation::validate_group_zero_affinity(&readback)
-            .and_then(|()| crate::platform::windows::cpu_allocation::query_affinity(&readback))
-            .map(|(mask, _)| mask);
-    assert_eq!(
-        crate::control::cpu_allocation::current_process_affinity(&target, true).ok(),
-        affinity.ok()
-    );
-    target.creation_time ^= 1;
-    assert!(matches!(
-        current_process_priority(&target, true),
-        Err(ProcessControlError::ProcessExited)
-    ));
-
-    let mut settings = EfficiencyModeSettings {
-        enabled: true,
-        foreground_detection_enabled: false,
-        visible_window_detection_enabled: false,
-        background_efficiency_mode: true,
-        custom_rules: vec![EfficiencyModeRule {
-            enabled: true,
-            selector: path.to_owned().into(),
-            focus_efficiency_mode: ProcessRuleMode::Default,
-            visible_window_efficiency_mode: ProcessRuleMode::Default,
-            background_efficiency_mode: ProcessRuleMode::Enabled,
-        }],
-        ..Default::default()
-    };
-    let mut guard = ProcessGuardSettings::default();
-    let mut manager = EfficiencyModeManager::default();
-    let mut controller = PriorityEfficiencyController::default();
-    let mut action_log = ActionLog::default();
-    let mut update = |settings: &EfficiencyModeSettings, guard: &ProcessGuardSettings| {
-        manager.update(
-            &mut controller,
-            settings,
-            guard,
-            true,
-            false,
-            None,
-            &mut CycleObservations::with_processes(vec![observed.clone()]),
-            &mut action_log,
-        )
-    };
-
-    assert_eq!(update(&settings, &guard).throttled_processes, 0);
-    assert_eq!(read_state(), baseline);
-
-    guard.set_enabled(name, false);
-    settings.custom_rules[0].background_efficiency_mode = ProcessRuleMode::Disabled;
-    assert_eq!(update(&settings, &guard).throttled_processes, 0);
-    assert_eq!(read_state(), baseline);
-
-    settings.custom_rules[0].background_efficiency_mode = ProcessRuleMode::Default;
-    let active = update(&settings, &guard);
-    assert_eq!(active.throttled_processes, 1, "{active:?}");
-    let (priority, power) = read_state();
-    assert_eq!(priority, IDLE_PRIORITY_CLASS);
-    assert!(power.execution_speed_enabled());
-
-    guard.set_enabled(name, true);
-    let restored = update(&settings, &guard);
-    assert_eq!(restored.throttled_processes, 0, "{restored:?}");
-    assert_eq!(read_state(), baseline);
-
-    target.creation_time = observed.creation_time.unwrap();
-    guard.set_enabled(name, false);
-    controller
-        .apply_process_list_efficiency_mode(&target, true, true, &guard)
-        .unwrap();
-    assert_eq!(read_state().0, IDLE_PRIORITY_CLASS);
-    guard.set_enabled(name, true);
-    let release = controller.release_guarded_process_list(&guard);
-    assert!(release.failures.is_empty(), "{release:?}");
-    assert_eq!(read_state(), baseline);
 }
 
 fn verify_live_adaptive_restraint_power(

@@ -2,20 +2,20 @@ use std::{collections::BTreeSet, fmt::Display};
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    foreground::process_failure_key,
+    config::normalize_path_slashes,
     rules::{
         execution_failure_suppression_threshold, ExecutionFailureTracker, ExecutionSuppression,
     },
 };
 
-pub(super) fn retain_active_paths<'a>(
+pub(crate) fn retain_active_paths<'a>(
     tracker: &mut ExecutionFailureTracker,
     paths: impl IntoIterator<Item = &'a str>,
 ) {
     if !tracker.is_empty() {
         let keys = paths
             .into_iter()
-            .map(process_failure_key)
+            .map(|path| normalize_path_slashes(path).into_owned())
             .collect::<BTreeSet<_>>();
         tracker.retain_keys(&keys);
     }
@@ -23,7 +23,7 @@ pub(super) fn retain_active_paths<'a>(
 
 /// Emit the warning once per suppressed executable. Callers still decide how
 /// to count skipped targets and which failures count toward suppression.
-pub(super) fn check_process_suppression(
+pub(crate) fn check_process_suppression(
     tracker: &mut ExecutionFailureTracker,
     feature: ActionLogFeature,
     feature_name: &str,
@@ -50,13 +50,13 @@ pub(super) fn check_process_suppression(
 
 /// Keep the first failure for status while counting every failure in the pass.
 #[derive(Default)]
-pub(super) struct PriorityFailures {
-    pub(super) count: usize,
-    pub(super) last_error: Option<String>,
+pub(crate) struct PriorityFailures {
+    pub(crate) count: usize,
+    pub(crate) last_error: Option<String>,
 }
 
 impl PriorityFailures {
-    pub(super) fn record(
+    pub(crate) fn record(
         &mut self,
         feature: ActionLogFeature,
         action: &str,
@@ -84,7 +84,7 @@ impl PriorityFailures {
     }
 }
 
-pub(super) fn process_failure_message(
+pub(crate) fn process_failure_message(
     action: &str,
     process_id: u32,
     process_name: &str,
