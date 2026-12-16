@@ -1,7 +1,10 @@
 use super::*;
 use crate::{
-    action_log::MUTATION_RECOVERY_BLOCKED, config::MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
-    control::priority_efficiency::PriorityEfficiencyReleaseFailure,
+    action_log::MUTATION_RECOVERY_BLOCKED,
+    config::MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
+    control::priority_efficiency::{
+        EfficiencyVerificationFixture, PriorityEfficiencyReleaseFailure,
+    },
 };
 
 #[test]
@@ -185,4 +188,97 @@ fn first_suppression_reports_once() {
     assert!(first.newly_suppressed);
     assert!(second.suppressed);
     assert!(!second.newly_suppressed);
+}
+
+fn update_eligible_process(
+    manager: &mut EfficiencyModeManager,
+    fixture: &mut EfficiencyVerificationFixture,
+) -> EfficiencyModeSnapshot {
+    use crate::{process_values::ProcessInfo, runtime::observations::ObservationSources};
+
+    let mut observations = CycleObservations::with_sources(ObservationSources {
+        process_entries: || {
+            Ok(vec![ProcessInfo {
+                id: 7,
+                name: "app7.exe".into(),
+                image_path: Some(r"C:\Apps\app7.exe".into()),
+                creation_time: Some(1),
+                parent_id: None,
+                session_id: Some(1),
+                user_name: None,
+                is_service_account: Some(false),
+                is_critical: Some(false),
+                can_set_information: true,
+            }])
+        },
+        process_metadata: |_, _| {},
+        current_process_id: || 1,
+        current_session_id: || Some(1),
+        is_helper_process: |_| false,
+        verified_path: |process| {
+            process
+                .image_path
+                .as_deref()
+                .map(std::borrow::Cow::Borrowed)
+        },
+        service_process_ids: || Ok(BTreeSet::new()),
+        active_audio_process_ids: || Ok(BTreeSet::new()),
+        ..Default::default()
+    });
+    manager.update(
+        fixture.controller(),
+        &EfficiencyModeSettings {
+            enabled: true,
+            foreground_detection_enabled: false,
+            visible_window_detection_enabled: false,
+            background_efficiency_mode: true,
+            ..Default::default()
+        },
+        &ProcessGuardSettings::default(),
+        true,
+        true,
+        None,
+        &mut observations,
+        &mut ActionLog::default(),
+    )
+}
+
+#[test]
+fn uncertain_identity_prevents_both_writes_and_retries_without_losing_eligibility() {
+    let attempts = usize::from(MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD) + 1;
+    let mut fixture = EfficiencyVerificationFixture::new(7, attempts, false);
+    let mut manager = EfficiencyModeManager::default();
+    for attempt in 1..=attempts {
+        let status = update_eligible_process(&mut manager, &mut fixture);
+        assert_eq!(status.scanned_processes, 1);
+        assert_eq!(status.failed_processes, 1);
+        assert!(status
+            .last_error
+            .as_deref()
+            .unwrap()
+            .contains("identity comparison"));
+        assert!(!status.unsupported);
+        assert_eq!(status.throttled_processes, 0);
+        assert!(manager.failure_suppression.is_empty());
+        fixture.assert_activity(attempt, 0);
+    }
+
+    let recovered = update_eligible_process(&mut manager, &mut fixture);
+    assert_eq!(recovered.failed_processes, 0);
+    assert!(!recovered.unsupported);
+    assert_eq!(recovered.throttled_processes, 1);
+    fixture.assert_activity(attempts + 1, 2);
+}
+
+#[test]
+fn unsupported_power_throttling_still_suppresses_the_path() {
+    let mut fixture = EfficiencyVerificationFixture::new(7, 0, true);
+    let mut manager = EfficiencyModeManager::default();
+    let unsupported = update_eligible_process(&mut manager, &mut fixture);
+    assert!(unsupported.unsupported);
+    assert_eq!(unsupported.skipped_processes, 1);
+    assert_eq!(unsupported.throttled_processes, 0);
+    let suppressed = update_eligible_process(&mut manager, &mut fixture);
+    assert_eq!(suppressed.skipped_processes, 1);
+    fixture.assert_activity(1, 0);
 }

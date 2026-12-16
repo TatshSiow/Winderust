@@ -27,6 +27,9 @@ use super::process::{
     ProcessPropertyOwnership as PropertyOwnership, ProcessTargetKey, ShutdownFailures,
 };
 
+#[cfg(test)]
+pub(crate) use tests::EfficiencyVerificationFixture;
+
 pub(crate) use crate::process_values::{PriorityClassPreservation, PriorityClassValue};
 
 impl PriorityClassValue {

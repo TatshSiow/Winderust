@@ -102,14 +102,14 @@ struct Comparisons {
 }
 
 impl ExecutableIdentity for Comparisons {
-    fn same_path(&self, left: &Path, right: &Path) -> bool {
+    fn try_same_path(&self, left: &Path, right: &Path) -> Option<bool> {
         self.paths.set(self.paths.get() + 1);
-        TestIdentity.same_path(left, right)
+        TestIdentity.try_same_path(left, right)
     }
 
-    fn same_name(&self, left: &str, right: &str) -> bool {
+    fn try_same_name(&self, left: &str, right: &str) -> Option<bool> {
         self.names.set(self.names.get() + 1);
-        TestIdentity.same_name(left, right)
+        TestIdentity.try_same_name(left, right)
     }
 }
 

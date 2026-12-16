@@ -7,6 +7,58 @@ use crate::{
 use crate::features::priority_control::process_priority::prepared_target;
 
 #[test]
+fn uncertain_handoff_and_direct_priority_checks_retry_without_auto_exclusion() {
+    use crate::{
+        config::MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
+        control::priority_efficiency::EfficiencyVerificationFixture,
+    };
+    let attempts = usize::from(MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD) + 1;
+    let mut fixture = EfficiencyVerificationFixture::new(7, attempts, false);
+    let mut manager = ProcessPriorityManager::default();
+    let mut log = ActionLog::default();
+    for attempt in 0..=attempts + 1 {
+        let mut target = prepared_target(7, r"C:\Apps\app7.exe");
+        target.process_name = "app7.exe".into();
+        target.creation_time = 1;
+        // First consume a failed handoff without a second acquisition. Subsequent
+        // eligible passes use the ordinary apply path against the same instance.
+        let mut results = ProcessPriorityResults::new();
+        if attempt == 0 {
+            results.insert(
+                process_priority_target_key(&target),
+                Err(ProcessControlError::IdentityUnavailable(
+                    "unverified".into(),
+                )),
+            );
+        }
+        let status = manager.apply_plan(
+            fixture.controller(),
+            ProcessPriorityPlan::new(Selection::Ready {
+                targets: vec![target],
+                scanned_processes: 1,
+            }),
+            &ProcessGuardSettings::default(),
+            true,
+            &mut log,
+            results,
+        );
+        assert!(manager.failure_suppression.is_empty());
+        assert!(status.auto_excluded_processes.is_empty());
+        assert_eq!(status.skipped_processes, 0);
+        if attempt <= attempts {
+            assert_eq!(status.failed_processes, 1);
+            assert_eq!(status.adjusted_processes, 0);
+            fixture.assert_activity(attempt, 0);
+        } else {
+            assert_eq!(status.failed_processes, 0);
+            assert_eq!(status.adjusted_processes, 1);
+            assert!(status.last_error.is_none());
+            fixture.assert_activity(attempt, 1);
+        }
+    }
+}
+
+#[test]
 fn completed_handoff_is_reported_even_if_subsequent_suppression_is_present() {
     let path = r"C:\Apps\test.exe";
     let target = prepared_target(8, path);

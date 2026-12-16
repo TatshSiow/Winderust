@@ -72,15 +72,14 @@ impl MemoryTrimSettings {
         if path.to_str().is_none() {
             return SavedExclusionMatch::Unrepresentable;
         }
-        if self
-            .exclusions
-            .iter()
-            .any(|rule| rule.enabled && rule.selector.matches_path(path, identity))
-        {
-            SavedExclusionMatch::Matched
-        } else {
-            SavedExclusionMatch::Unmatched
+        for rule in self.exclusions.iter().filter(|rule| rule.enabled) {
+            match rule.selector.try_matches_path(path, identity) {
+                Some(true) => return SavedExclusionMatch::Matched,
+                Some(false) => {}
+                None => return SavedExclusionMatch::Unavailable,
+            }
         }
+        SavedExclusionMatch::Unmatched
     }
 }
 
@@ -102,12 +101,12 @@ fn saved_exclusions_compare_only_enabled_selectors_up_to_the_first_match() {
 
     struct NameMatch;
     impl ExecutableIdentity for NameMatch {
-        fn same_name(&self, left: &str, right: &str) -> bool {
+        fn try_same_name(&self, left: &str, right: &str) -> Option<bool> {
             assert_eq!((left, right), ("worker.exe", "Worker.exe"));
-            true
+            Some(true)
         }
 
-        fn same_path(&self, _: &Path, _: &Path) -> bool {
+        fn try_same_path(&self, _: &Path, _: &Path) -> Option<bool> {
             panic!("disabled and trailing selectors must not request path comparisons")
         }
     }
@@ -136,4 +135,35 @@ fn saved_exclusions_compare_only_enabled_selectors_up_to_the_first_match() {
         settings.exclusion_match(Path::new(r"C:\Apps\worker.exe"), &NameMatch),
         SavedExclusionMatch::Matched
     );
+}
+
+#[test]
+fn saved_exclusions_retry_uncertain_names_patterns_and_paths() {
+    use crate::config::{executable_identity::ComparisonFixture, ExecutableSelector};
+
+    let path = Path::new("C:\\Apps\\\u{e9}.exe");
+    for selector in [
+        ExecutableSelector::from("C:\\Apps\\\u{c9}.exe"),
+        ExecutableSelector::from_name("\u{c9}.exe").unwrap(),
+        ExecutableSelector::from_name("\u{c9}*.exe").unwrap(),
+    ] {
+        let settings = MemoryTrimSettings {
+            exclusions: vec![ProcessExclusionRule {
+                selector,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for (answer, expected) in [
+            (None, SavedExclusionMatch::Unavailable),
+            (Some(false), SavedExclusionMatch::Unmatched),
+            (Some(true), SavedExclusionMatch::Matched),
+        ] {
+            let identity = ComparisonFixture {
+                path: answer,
+                name: answer,
+            };
+            assert_eq!(settings.exclusion_match(path, &identity), expected);
+        }
+    }
 }

@@ -92,11 +92,16 @@ pub(crate) fn eligible_generation(
     process.creation_time
 }
 
+/// Only a confirmed saved exclusion retires a running app's failure history.
+pub(crate) fn retain_failure_history(evidence: SavedExclusionMatch) -> bool {
+    evidence != SavedExclusionMatch::Matched
+}
+
 /// A path that cannot be compared with a saved selector still requires exact
 /// native identity verification. Never substitute a lossy display name.
 pub(crate) fn eligible_executable(evidence: SavedExclusionMatch) -> bool {
     match evidence {
-        SavedExclusionMatch::Matched => false,
+        SavedExclusionMatch::Matched | SavedExclusionMatch::Unavailable => false,
         SavedExclusionMatch::Unmatched | SavedExclusionMatch::Unrepresentable => true,
     }
 }

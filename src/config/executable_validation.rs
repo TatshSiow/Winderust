@@ -122,16 +122,22 @@ mod tests {
     struct Probe {
         reads: Cell<usize>,
         unavailable: bool,
+        uncertain_self: bool,
+        uncertain_duplicate: bool,
     }
 
     impl ExecutableIdentity for Probe {
-        fn same_name(&self, left: &str, right: &str) -> bool {
-            TestIdentity.same_name(left, right)
+        fn try_same_name(&self, left: &str, right: &str) -> Option<bool> {
+            if self.uncertain_duplicate {
+                None
+            } else {
+                TestIdentity.try_same_name(left, right)
+            }
         }
 
-        fn same_path(&self, left: &Path, right: &Path) -> bool {
+        fn try_same_path(&self, left: &Path, right: &Path) -> Option<bool> {
             assert_eq!(right, Path::new(OWN));
-            left == right
+            (!self.uncertain_self).then_some(left == right)
         }
     }
 
@@ -233,6 +239,13 @@ mod tests {
         launch.rules.push(rule);
         assert!(launch.validate(&probe).is_ok());
         assert_eq!(probe.reads.get(), 2);
+        probe.uncertain_self = true;
+        assert!(launch.validate(&probe).is_err());
+        probe.uncertain_self = false;
+        probe.uncertain_duplicate = true;
+        assert!(launch.validate(&probe).is_err());
+        probe.uncertain_duplicate = false;
+        assert!(launch.validate(&probe).is_ok());
         launch.rules[1].executable_path = OWN.into();
         assert!(launch.validate(&probe).is_err());
     }

@@ -31,9 +31,10 @@ use crate::{
         process::ProcessTargetKey,
         suspension::{
             self as suspension_control, suspension_error_message, SuspensionController,
-            SuspensionError, SuspensionFreezeOutcome, SuspensionTarget,
+            SuspensionFreezeOutcome, SuspensionTarget,
         },
     },
+    process_values::SuspensionError,
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::CycleObservations,
 };
@@ -814,6 +815,7 @@ impl AppSuspensionManager {
                 }
                 Err(
                     error @ (SuspensionError::Failed(_)
+                    | SuspensionError::IdentityUnavailable(_)
                     | SuspensionError::Recovery(_)
                     | SuspensionError::RetryPending(_)),
                 ) => {
@@ -1699,7 +1701,10 @@ impl AppSuspensionManager {
         error: SuspensionError,
         action_log: &mut ActionLog,
     ) -> String {
-        if !matches!(error, SuspensionError::Recovery(_)) {
+        if !matches!(
+            error,
+            SuspensionError::Recovery(_) | SuspensionError::IdentityUnavailable(_)
+        ) {
             self.failure_suppression
                 .record_process_failure(&process.key());
         }

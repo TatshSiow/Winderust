@@ -780,6 +780,13 @@ fn blocked_suspension_is_reported_without_auto_excluding_the_app() {
     );
     assert!(!manager.failure_suppression.is_empty());
     assert_eq!(log.entries()[1].reason, "freeze failed");
+
+    let history = manager.failure_suppression.clone();
+    let unavailable = SuspensionError::IdentityUnavailable("identity unreadable".into());
+    assert!(unavailable.should_report());
+    manager.record_freeze_failure(42, target_process("app.exe", path), unavailable, &mut log);
+    assert_eq!(manager.failure_suppression, history);
+    assert_eq!(log.entries()[2].reason, "identity unreadable");
 }
 
 #[test]

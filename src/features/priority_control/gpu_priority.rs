@@ -12,10 +12,11 @@ use crate::{
             GpuPriorityApplyOutcome, GpuPriorityClaim, GpuPriorityController, GpuPriorityPlatform,
             GpuPriorityPreservation, GpuPriorityReleaseSummary,
         },
-        process::{ControlOwner, ProcessControlError, ProcessTargetKey},
+        process::{ControlOwner, ProcessTargetKey},
     },
     features::record_process_mutation_failure,
     foreground::process_count_label,
+    process_values::ProcessControlError,
     rules::ExecutionFailureTracker,
     runtime::observations::CycleObservations,
 };
@@ -218,7 +219,10 @@ impl GpuPriorityManager {
                     skipped_processes += 1;
                     denied_processes += 1;
                 }
-                Err(ProcessControlError::Unavailable(_)) => {
+                Err(
+                    ProcessControlError::Unavailable(_)
+                    | ProcessControlError::IdentityUnavailable(_),
+                ) => {
                     skipped_processes += 1;
                 }
                 Err(error) => {
@@ -372,7 +376,8 @@ impl GpuPriorityManager {
                 );
             }
             if let ProcessControlError::AccessDenied(cause)
-            | ProcessControlError::Unavailable(cause) = &failure.error
+            | ProcessControlError::Unavailable(cause)
+            | ProcessControlError::IdentityUnavailable(cause) = &failure.error
             {
                 if report_failures {
                     action_log.record(

@@ -978,6 +978,7 @@ process_priority:
   at_launch_path_placeholder: "輸入完整的 .exe 路徑，或搜尋執行中的應用程式"
   at_launch_reconcile_failed: "設定已儲存，但 Windows 無法套用所有啟動時規則的變更。%{error}"
   at_launch_invalid: "啟動時規則需要完整的 .exe 路徑與至少一項支援的優先順序。請檢查「%{path}」。"
+  at_launch_identity_unavailable: "Windows 無法確認「%{path}」的執行檔身分。請稍後再試。"
   at_launch_duplicate: "「%{path}」已有啟動時規則。"
   enable: "處理程序優先順序"
   enable_help: "設定 Windows 為應用程式分配 CPU 時間時的優先順序。"

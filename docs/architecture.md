@@ -73,6 +73,11 @@ owners and tray callback alive. Restore readers on return. The
   and creation time.
 - Cross-session settings govern new acquisition, never release of state Winderust already owns.
 - Critical, protected, inaccessible, or unverifiable targets fail closed.
+- If Windows cannot verify creation time, the executable path or a required Windows session,
+  the shared acquisition step withholds the handle. The [process errors](../src/process_values.rs)
+  preserve that uncertainty through cleanup and reporting. Missing evidence leaves the failure count unchanged.
+  No automatic exclusion may be saved from that evidence. A confirmed mismatch, an access denial,
+  an unsupported operation and a recovery failure each retain their own handling.
 - Temporary externally persistent writes follow Begin, apply, verify, then Commit. Clean release runs in reverse
   application order; the watchdog independently replays committed state after a crash or forced termination.
 - External changes break Winderust ownership instead of being overwritten during restoration.

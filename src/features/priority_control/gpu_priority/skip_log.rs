@@ -46,7 +46,10 @@ impl GpuPriorityManager {
                 );
                 return;
             }
-            Err(ProcessControlError::Unavailable(cause)) => (GpuPrioritySkip::Unavailable, cause),
+            Err(
+                ProcessControlError::Unavailable(cause)
+                | ProcessControlError::IdentityUnavailable(cause),
+            ) => (GpuPrioritySkip::Unavailable, cause),
             Err(ProcessControlError::AccessDenied(cause)) => {
                 self.failure_suppression
                     .suppress_process_failure(executable_path);

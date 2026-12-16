@@ -41,7 +41,7 @@ fn fixture_process(target: &ProcessIdentity) -> Result<WinHandle, String> {
     let executable = Path::new(&system_root).join("System32").join("ping.exe");
     if target.id <= 4
         || target.creation_time == 0
-        || !same_executable_path(Path::new(&target.executable_path), &executable)
+        || !crate::foreground::same_executable_path(Path::new(&target.executable_path), &executable)
     {
         return Err("Smoke target must be the exact disposable System32 ping process.".to_owned());
     }

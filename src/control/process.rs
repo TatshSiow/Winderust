@@ -11,7 +11,9 @@ use crate::{
     foreground::{process_session_id, ProcessActionTarget},
     platform::windows::{
         process as windows_process, process_command,
-        verified_process::{classify_identity_failure, ProcessAction, VerificationError},
+        verified_process::{
+            classify_identity_failure, require_same_session, ProcessAction, VerificationError,
+        },
         ProcessOperationError,
     },
     win_util::WinHandle,
@@ -235,20 +237,7 @@ impl ProcessIdentity {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum ProcessControlError {
-    #[error("{0}")]
-    AccessDenied(String),
-    #[error("Process exited.")]
-    ProcessExited,
-    #[error("{0}")]
-    Unavailable(String),
-    /// A journal failure must never count against the target application's rules.
-    #[error("{0}")]
-    Recovery(String),
-    #[error("{0}")]
-    Failed(String),
-}
+pub(crate) use crate::process_values::ProcessControlError;
 
 impl ProcessControlError {
     pub(crate) fn is_mutation_recovery_blocked(&self) -> bool {
@@ -474,6 +463,7 @@ impl From<VerificationError> for ProcessControlError {
         match error {
             VerificationError::AccessDenied(reason) => Self::AccessDenied(reason),
             VerificationError::ProcessExited => Self::ProcessExited,
+            VerificationError::IdentityUnavailable(reason) => Self::IdentityUnavailable(reason),
             VerificationError::Unavailable(reason) => Self::Unavailable(reason),
             VerificationError::Failed(reason) => Self::Failed(reason),
         }
@@ -571,12 +561,8 @@ pub(super) fn open_process_for_restart(
         allow_cross_session_process_control,
         ProcessAction::Restart,
     )?;
-    let current_session = process_session_id(std::process::id()).ok_or_else(|| {
-        ProcessControlError::Unavailable("Winderust's Windows session is unavailable.".to_owned())
-    })?;
-    if identity.session_id != Some(current_session)
-        || crate::foreground::process_runs_as_service_account_from_handle(&process) != Some(false)
-    {
+    require_same_session(identity.session_id, process_session_id(std::process::id()))?;
+    if crate::foreground::process_runs_as_service_account_from_handle(&process) != Some(false) {
         return Err(ProcessControlError::AccessDenied(
             "Restart requires a non-service app in Winderust's Windows session.".to_owned(),
         ));
@@ -683,8 +669,17 @@ mod tests {
 
     #[test]
     fn identity_query_failures_require_positive_exit_evidence_for_cleanup() {
-        let unavailable =
-            ProcessControlError::Unavailable("path query failed with error 31".into());
+        let unavailable = ProcessControlError::from(VerificationError::IdentityUnavailable(
+            "path query failed with error 31".into(),
+        ));
+        assert!(matches!(
+            unavailable,
+            ProcessControlError::IdentityUnavailable(_)
+        ));
+        assert!(matches!(
+            ProcessControlError::from(VerificationError::Unavailable("no capability".into())),
+            ProcessControlError::Unavailable(_)
+        ));
         assert_eq!(
             classify_identity_failure(unavailable.clone(), Ok(true)),
             ProcessControlError::ProcessExited

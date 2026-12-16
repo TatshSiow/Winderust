@@ -65,6 +65,10 @@
   rules use the shared app selectors. A Disabled Focus App policy releases Winderust's automatic claim
   and preserves any pre-existing app-owned state.
   Dashboard and Status distinguish missing observations from a confirmed zero.
+  If Windows cannot verify the target, all Priority Control policies skip that write
+  and retry on the next eligible pass. This check cannot trigger an automatic exclusion.
+  Pending restorations keep their retry deadlines. Confirmed unsupported power throttling
+  still suppresses Efficiency Mode for that path.
   Inventory and pending restoration failures surface as errors, with the restoration failure taking precedence
   until retry succeeds. When Windows cannot verify the power source, differing saved Efficiency Mode settings pause
   automatic claims if either profile can apply them. The comparison includes settings that may not affect the

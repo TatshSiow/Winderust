@@ -7,11 +7,11 @@ use super::{
 };
 use crate::{
     backend::{crash_recovery::is_watchdog_process, interrupt_timing::is_worker_process},
-    config::ProcessGuardSettings,
+    config::{ExecutableIdentity, ProcessGuardSettings},
     foreground::{
         ensure_process_action_target_access_on_handle, process_session_id,
-        query_process_image_path, same_executable_path, same_process_name, ProcessActionAccess,
-        ProcessActionTarget, ProcessActionTargetError,
+        query_process_image_path, same_process_name, ProcessActionAccess, ProcessActionTarget,
+        ProcessActionTargetError,
     },
     win_util::WinHandle,
 };
@@ -22,6 +22,8 @@ pub(crate) enum VerificationError {
     AccessDenied(String),
     #[error("Process exited.")]
     ProcessExited,
+    #[error("{0}")]
+    IdentityUnavailable(String),
     #[error("{0}")]
     Unavailable(String),
     #[error("{0}")]
@@ -130,6 +132,21 @@ pub(super) fn open_for_action(
     Ok((target, handle))
 }
 
+pub(crate) fn require_same_session(
+    target: Option<u32>,
+    current: Option<u32>,
+) -> Result<(), VerificationError> {
+    match (target, current) {
+        (Some(a), Some(b)) if a == b => Ok(()),
+        (Some(_), Some(_)) => Err(VerificationError::AccessDenied(
+            "Processes in another Windows session cannot be modified.".to_owned(),
+        )),
+        _ => Err(VerificationError::IdentityUnavailable(
+            "Could not verify that both processes are in the same Windows session.".to_owned(),
+        )),
+    }
+}
+
 fn open_identified_process(
     mut target: ProcessActionTarget,
     allow_cross_session_process_control: bool,
@@ -156,16 +173,7 @@ fn open_identified_process(
 
     let session_id = process_session_id(target.id);
     if !allow_cross_session_process_control {
-        let current_session_id = process_session_id(current_process_id).ok_or_else(|| {
-            VerificationError::Failed(
-                "Could not determine Winderust's current Windows session.".to_owned(),
-            )
-        })?;
-        if session_id != Some(current_session_id) {
-            return Err(VerificationError::AccessDenied(
-                "Processes in another Windows session cannot be modified.".to_owned(),
-            ));
-        }
+        require_same_session(session_id, process_session_id(current_process_id))?;
     }
 
     let name = target
@@ -185,13 +193,32 @@ fn open_identified_process(
     Ok((target, handle))
 }
 
+// The live regression may withhold positive evidence for its own child on the
+// current test thread. It cannot turn a mismatch or a failed lookup into success.
+#[cfg(test)]
+thread_local! {
+    static UNVERIFIED_CHILD: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_unavailable_identity<R>(id: u32, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<u32>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            UNVERIFIED_CHILD.set(self.0);
+        }
+    }
+    let _reset = Reset(UNVERIFIED_CHILD.replace(Some(id)));
+    f()
+}
+
 fn validate_identity_observation(
     target: &ProcessActionTarget,
     creation: Result<u64, u32>,
     path: impl FnOnce() -> Result<PathBuf, u32>,
 ) -> Result<u64, VerificationError> {
     let unavailable = |operation: &str, code| {
-        VerificationError::Unavailable(format!(
+        VerificationError::IdentityUnavailable(format!(
             "{operation}({}) failed with error {code}.",
             target.id
         ))
@@ -201,10 +228,25 @@ fn validate_identity_observation(
         return Err(VerificationError::ProcessExited);
     }
     let path = path().map_err(|code| unavailable("QueryFullProcessImageNameW", code))?;
-    if !same_executable_path(&path, &target.executable_path) {
-        return Err(VerificationError::ProcessExited);
+    let same =
+        super::executable_identity::WindowsIdentity.try_same_path(&path, &target.executable_path);
+    #[cfg(test)]
+    let same = same.filter(|matched| !matched || UNVERIFIED_CHILD.get() != Some(target.id));
+    verified_generation(target.id, creation, same)
+}
+
+fn verified_generation(
+    id: u32,
+    creation: u64,
+    same_path: Option<bool>,
+) -> Result<u64, VerificationError> {
+    match same_path {
+        Some(true) => Ok(creation),
+        Some(false) => Err(VerificationError::ProcessExited),
+        None => Err(VerificationError::IdentityUnavailable(format!(
+            "Could not compare executable paths for process {id}."
+        ))),
     }
-    Ok(creation)
 }
 
 pub(super) fn retained_process_error(
@@ -245,6 +287,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn local_only_access_distinguishes_missing_session_evidence_from_a_denial() {
+        for (target, current) in [(None, None), (Some(1), None), (None, Some(1))] {
+            assert!(matches!(
+                require_same_session(target, current),
+                Err(VerificationError::IdentityUnavailable(_))
+            ));
+        }
+        assert!(matches!(
+            require_same_session(Some(2), Some(1)),
+            Err(VerificationError::AccessDenied(_))
+        ));
+        assert_eq!(require_same_session(Some(1), Some(1)), Ok(()));
+    }
+
+    #[test]
     fn commands_keep_their_exact_rights_and_access_checks() {
         use ProcessAccess as Native;
         use ProcessAction as Action;
@@ -281,6 +338,24 @@ mod tests {
     }
 
     #[test]
+    fn uncertain_path_preserves_the_claim_unless_the_handle_confirms_exit() {
+        let unavailable = verified_generation(42, 7, None).unwrap_err();
+        assert!(matches!(
+            unavailable,
+            VerificationError::IdentityUnavailable(_)
+        ));
+        assert_eq!(
+            classify_identity_failure(unavailable.clone(), Ok(false)),
+            unavailable
+        );
+        assert_eq!(
+            classify_identity_failure(unavailable, Ok(true)),
+            VerificationError::ProcessExited
+        );
+        assert_eq!(verified_generation(42, 7, Some(true)), Ok(7));
+    }
+
+    #[test]
     fn unavailable_identity_is_not_an_exit_but_verified_mismatch_is() {
         let target = ProcessActionTarget {
             id: 42,
@@ -291,11 +366,11 @@ mod tests {
             is_service_account: None,
         };
         assert!(
-            matches!(validate_identity_observation(&target, Err(5), || panic!("no path query after timing failure")), Err(VerificationError::Unavailable(message)) if message.contains("5"))
+            matches!(validate_identity_observation(&target, Err(5), || panic!("no path query after timing failure")), Err(VerificationError::IdentityUnavailable(message)) if message.contains("5"))
         );
         assert!(matches!(
             validate_identity_observation(&target, Ok(7), || Err(5)),
-            Err(VerificationError::Unavailable(_))
+            Err(VerificationError::IdentityUnavailable(_))
         ));
         assert_eq!(
             validate_identity_observation(&target, Ok(8), || panic!("known replacement")),

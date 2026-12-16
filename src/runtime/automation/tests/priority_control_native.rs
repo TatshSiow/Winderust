@@ -23,6 +23,8 @@ use std::{
 };
 use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, NORMAL_PRIORITY_CLASS};
 
+mod identity;
+
 struct OwnedChild(Child);
 
 impl Drop for OwnedChild {

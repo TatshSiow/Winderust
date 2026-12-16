@@ -2,8 +2,18 @@ use std::{borrow::Cow, path::Path};
 
 /// Compare executable identities only after the selector's cheap checks pass.
 pub(crate) trait ExecutableIdentity {
-    fn same_name(&self, left: &str, right: &str) -> bool;
-    fn same_path(&self, left: &Path, right: &Path) -> bool;
+    /// None means comparison failed. A negative answer requires evidence of a mismatch.
+    fn try_same_name(&self, left: &str, right: &str) -> Option<bool>;
+    fn try_same_path(&self, left: &Path, right: &Path) -> Option<bool>;
+
+    // Use these only when the caller needs a positive match.
+    fn same_name(&self, left: &str, right: &str) -> bool {
+        self.try_same_name(left, right) == Some(true)
+    }
+
+    fn same_path(&self, left: &Path, right: &Path) -> bool {
+        self.try_same_path(left, right) == Some(true)
+    }
 }
 
 pub(crate) fn path_has_executable_name(
@@ -23,7 +33,15 @@ pub(crate) fn executable_basename_may_match(
     basename: &str,
     identity: &impl ExecutableIdentity,
 ) -> bool {
-    identity.same_name(process_name.trim(), basename.trim())
+    try_executable_basename_match(process_name, basename, identity) == Some(true)
+}
+
+pub(crate) fn try_executable_basename_match(
+    process_name: &str,
+    basename: &str,
+    identity: &impl ExecutableIdentity,
+) -> Option<bool> {
+    identity.try_same_name(process_name.trim(), basename.trim())
 }
 
 pub(crate) fn normalize_path_slashes(path: &str) -> Cow<'_, str> {
@@ -114,18 +132,38 @@ pub(crate) struct TestIdentity;
 
 #[cfg(test)]
 impl ExecutableIdentity for TestIdentity {
-    fn same_name(&self, left: &str, right: &str) -> bool {
-        left.to_lowercase() == right.to_lowercase()
+    fn try_same_name(&self, left: &str, right: &str) -> Option<bool> {
+        Some(left.to_lowercase() == right.to_lowercase())
     }
 
-    fn same_path(&self, left: &Path, right: &Path) -> bool {
-        left.as_os_str() == right.as_os_str()
-            || left
-                .to_str()
-                .zip(right.to_str())
-                .is_some_and(|(left, right)| {
-                    normalize_path_slashes(left)
-                        .eq_ignore_ascii_case(&normalize_path_slashes(right))
-                })
+    fn try_same_path(&self, left: &Path, right: &Path) -> Option<bool> {
+        Some(
+            left.as_os_str() == right.as_os_str()
+                || left
+                    .to_str()
+                    .zip(right.to_str())
+                    .is_some_and(|(left, right)| {
+                        normalize_path_slashes(left)
+                            .eq_ignore_ascii_case(&normalize_path_slashes(right))
+                    }),
+        )
+    }
+}
+
+/// Deterministic comparison evidence for tests of uncertain reads and subsequent recovery.
+#[cfg(test)]
+pub(crate) struct ComparisonFixture {
+    pub(crate) name: Option<bool>,
+    pub(crate) path: Option<bool>,
+}
+
+#[cfg(test)]
+impl ExecutableIdentity for ComparisonFixture {
+    fn try_same_name(&self, _: &str, _: &str) -> Option<bool> {
+        self.name
+    }
+
+    fn try_same_path(&self, _: &Path, _: &Path) -> Option<bool> {
+        self.path
     }
 }

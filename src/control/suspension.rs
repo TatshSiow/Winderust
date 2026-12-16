@@ -19,29 +19,7 @@ use super::process::{
     ProcessControlTarget, ProcessIdentity, ProcessTargetKey,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum SuspensionError {
-    #[error("Access denied.")]
-    AccessDenied,
-    #[error("Process exited.")]
-    ProcessExited,
-    #[error("Operation not supported for this process.")]
-    NotSupported,
-    #[error("Windows Job Object freeze is unsupported.")]
-    Unsupported,
-    #[error("{0}")]
-    RetryPending(String),
-    #[error("{0}")]
-    Recovery(String),
-    #[error("{0}")]
-    Failed(String),
-}
-
-impl SuspensionError {
-    pub(crate) fn should_report(&self) -> bool {
-        !matches!(self, Self::RetryPending(_))
-    }
-}
+pub(crate) use crate::process_values::SuspensionError;
 
 pub(crate) fn suspension_error_message(error: &SuspensionError) -> String {
     error.to_string()
@@ -94,6 +72,16 @@ pub(crate) fn process_is_suspendable(target: &ProcessActionTarget) -> bool {
         && target.is_service_account == Some(false)
 }
 
+fn require_interactive_session(session_id: Option<u32>) -> Result<(), SuspensionError> {
+    match session_id {
+        None => Err(SuspensionError::IdentityUnavailable(
+            "Could not verify the target Windows session.".to_owned(),
+        )),
+        Some(0) => Err(SuspensionError::AccessDenied),
+        Some(_) => Ok(()),
+    }
+}
+
 pub(crate) fn verify_unmanaged_resume_target(
     target: &SuspensionTarget,
     allow_cross_session_process_control: bool,
@@ -104,9 +92,8 @@ pub(crate) fn verify_unmanaged_resume_target(
     let (identity, process) =
         open_process_for_observation(&target.process, allow_cross_session_process_control)
             .map_err(map_process_control_error)?;
-    if identity.session_id.is_none_or(|session_id| session_id == 0)
-        || process_runs_as_service_account_from_handle(&process) != Some(false)
-    {
+    require_interactive_session(identity.session_id)?;
+    if process_runs_as_service_account_from_handle(&process) != Some(false) {
         return Err(SuspensionError::AccessDenied);
     }
     if windows_process::poll_exit(&process)
@@ -977,9 +964,7 @@ impl SuspensionPlatform for WindowsSuspensionPlatform {
         let (identity, process_handle) =
             open_process_for_job_assignment(&target.process, allow_cross_session_process_control)
                 .map_err(map_process_control_error)?;
-        if identity.session_id.is_none_or(|session_id| session_id == 0) {
-            return Err(SuspensionError::AccessDenied);
-        }
+        require_interactive_session(identity.session_id)?;
         if process_runs_as_service_account_from_handle(&process_handle) != Some(false) {
             return Err(SuspensionError::AccessDenied);
         }
@@ -1030,9 +1015,8 @@ impl SuspensionPlatform for WindowsSuspensionPlatform {
         let (identity, process_handle) =
             open_process_for_job_assignment(&target.process, allow_cross_session_process_control)
                 .map_err(map_process_control_error)?;
-        if identity.session_id.is_none_or(|session_id| session_id == 0)
-            || process_runs_as_service_account_from_handle(&process_handle) != Some(false)
-        {
+        require_interactive_session(identity.session_id)?;
+        if process_runs_as_service_account_from_handle(&process_handle) != Some(false) {
             return Err(SuspensionError::AccessDenied);
         }
         let job_handle = handle
@@ -1144,8 +1128,11 @@ fn map_process_control_error(error: ProcessControlError) -> SuspensionError {
         ProcessControlError::AccessDenied(_) => SuspensionError::AccessDenied,
         ProcessControlError::ProcessExited => SuspensionError::ProcessExited,
         ProcessControlError::Recovery(message) => SuspensionError::Recovery(message),
-        ProcessControlError::Unavailable(_) | ProcessControlError::Failed(_) => {
-            SuspensionError::Failed(error.to_string())
+        ProcessControlError::IdentityUnavailable(reason) => {
+            SuspensionError::IdentityUnavailable(reason)
+        }
+        ProcessControlError::Unavailable(reason) | ProcessControlError::Failed(reason) => {
+            SuspensionError::Failed(reason)
         }
     }
 }
@@ -1170,6 +1157,32 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn suspension_defers_an_unknown_session_but_denies_session_zero() {
+        assert!(matches!(
+            require_interactive_session(None),
+            Err(SuspensionError::IdentityUnavailable(_))
+        ));
+        assert_eq!(
+            require_interactive_session(Some(0)),
+            Err(SuspensionError::AccessDenied)
+        );
+        assert_eq!(require_interactive_session(Some(1)), Ok(()));
+    }
+
+    #[test]
+    fn suspension_distinguishes_unverified_identity_from_unavailable_operations() {
+        let reason = "query failed";
+        assert_eq!(
+            map_process_control_error(ProcessControlError::IdentityUnavailable(reason.into())),
+            SuspensionError::IdentityUnavailable(reason.into())
+        );
+        assert_eq!(
+            map_process_control_error(ProcessControlError::Unavailable(reason.into())),
+            SuspensionError::Failed(reason.into())
+        );
+    }
 
     #[derive(Default)]
     struct FakeState {

@@ -1,6 +1,8 @@
 use std::{
+    cell::Cell,
     collections::VecDeque,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use crate::{control::memory_trim::MemoryTrimPlatform, foreground::ProcessInfo};
@@ -30,6 +32,8 @@ struct BatchTestPlatform {
     sampled_at: Instant,
     fail_before_pid: u32,
     working_set_samples: VecDeque<Option<u64>>,
+    verified_opens_remaining: Option<usize>,
+    trim_calls: Rc<Cell<usize>>,
 }
 
 impl BatchTestPlatform {
@@ -38,6 +42,8 @@ impl BatchTestPlatform {
             sampled_at,
             fail_before_pid,
             working_set_samples: VecDeque::new(),
+            verified_opens_remaining: None,
+            trim_calls: Rc::default(),
         }
     }
 }
@@ -50,6 +56,14 @@ impl MemoryTrimPlatform for BatchTestPlatform {
         target: &ProcessControlTarget,
         _allow_cross_session_process_control: bool,
     ) -> Result<Self::Process, ProcessControlError> {
+        if let Some(remaining) = &mut self.verified_opens_remaining {
+            if *remaining == 0 {
+                return Err(ProcessControlError::IdentityUnavailable(
+                    "identity check unavailable".into(),
+                ));
+            }
+            *remaining -= 1;
+        }
         Ok(target.id)
     }
 
@@ -68,6 +82,7 @@ impl MemoryTrimPlatform for BatchTestPlatform {
     }
 
     fn trim(&mut self, process: &Self::Process) -> Result<(), ProcessControlError> {
+        self.trim_calls.set(self.trim_calls.get() + 1);
         if *process < self.fail_before_pid {
             return Err(ProcessControlError::Failed("trim failed".to_owned()));
         }
@@ -677,6 +692,55 @@ fn automatic_trim_defers_after_failed_attempts_and_rechecks_pressure() {
     let pressure_returned = run(&mut manager, 4, 90);
     assert_eq!(pressure_returned.trimmed_processes, 0);
     assert_eq!(pressure_returned.failed_processes, 0);
+}
+
+#[test]
+fn uncertain_trim_identity_never_auto_excludes_a_continuously_eligible_process() {
+    let processes = batch_processes(1);
+    let start = Instant::now();
+    for mode in [MemoryTrimMode::Automatic, MemoryTrimMode::Manual] {
+        let mut manager = MemoryTrimManager::default();
+        let calls = Rc::new(Cell::new(0));
+        let run = |manager: &mut MemoryTrimManager, elapsed, verified_opens_remaining| {
+            let platform = BatchTestPlatform {
+                verified_opens_remaining,
+                trim_calls: Rc::clone(&calls),
+                ..BatchTestPlatform::new(start + elapsed, 0)
+            };
+            run_batch_pass(manager, &processes, mode, platform, 90)
+        };
+        let mut elapsed = Duration::ZERO;
+        for _ in 0..=execution_failure_suppression_threshold() {
+            for successful_opens in [0, 1] {
+                if successful_opens == 1 && mode == MemoryTrimMode::Automatic {
+                    // Losing the sample interrupts idle qualification. Supply a fresh baseline.
+                    let baseline = run(&mut manager, elapsed, None);
+                    assert_eq!(baseline.trimmed_processes, 0);
+                    elapsed += Duration::from_secs(1);
+                }
+                let failed = run(&mut manager, elapsed, Some(successful_opens));
+                assert_eq!(failed.failed_processes, 1);
+                assert!(failed
+                    .last_error
+                    .unwrap()
+                    .contains("identity check unavailable"));
+                assert!(failed.auto_excluded_processes.is_empty());
+                assert!(manager.failure_suppression.is_empty());
+                assert_eq!(calls.get(), 0);
+                elapsed += AUTOMATIC_TRIM_ATTEMPT_COOLDOWN;
+            }
+        }
+        if mode == MemoryTrimMode::Automatic {
+            let cooling = run(&mut manager, elapsed - Duration::from_secs(1), None);
+            assert_eq!(cooling.trimmed_processes, 0);
+            assert_eq!(calls.get(), 0);
+        }
+        let restored = run(&mut manager, elapsed, None);
+        assert_eq!(restored.failed_processes, 0);
+        assert!(restored.auto_excluded_processes.is_empty());
+        assert_eq!(restored.trimmed_processes, 1);
+        assert_eq!(calls.get(), 1);
+    }
 }
 
 #[test]
