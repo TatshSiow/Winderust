@@ -12,7 +12,6 @@ use crate::{
         ByCpuLoadRule, ByCpuLoadSettings, ByCpuLoadStability, CpuLoadPercent, CpuUsageComparison,
     },
     features::power_plan_control::{ByCpuLoadDecision, ByCpuLoadScheduler},
-    rules::DecisionState,
 };
 
 fn switch_active_verified<P: PowerPlanPlatform>(
@@ -530,11 +529,9 @@ fn decision(target: Option<&str>) -> DecisionOutcome {
         power_plan_guid: target.map(str::to_owned),
         state: DecisionState::NoPowerPlanSelected,
         reason: "test decision".to_owned(),
-        focus: Default::default(),
+        focus_process_id: None,
         restore_previous_plan: false,
-        running_app_known: true,
-        cpu_load_known: true,
-        activity_known: true,
+        observation_hold: ObservationHold::None,
         cpu_load_match: None,
         competing_modes: Vec::new(),
     }
@@ -549,9 +546,7 @@ fn restoration_observation() -> DecisionOutcome {
 fn focus_decision(target: &str, process_id: u32) -> DecisionOutcome {
     let mut decision = decision(Some(target));
     decision.state = DecisionState::ByFocus;
-    decision.focus.enabled = true;
-    decision.focus.known = true;
-    decision.focus.process_id = Some(process_id);
+    decision.focus_process_id = Some(process_id);
     decision.restore_previous_plan = true;
     decision
 }
@@ -567,12 +562,10 @@ fn competing_focus_decision(target: &str) -> DecisionOutcome {
     decision
 }
 
-fn focus_observation(known: bool, process_id: Option<u32>) -> DecisionOutcome {
+fn focus_observation(hold: ObservationHold, process_id: Option<u32>) -> DecisionOutcome {
     let mut decision = restoration_observation();
-    decision.focus.enabled = true;
-    decision.focus.known = known;
-    decision.focus.process_id = process_id;
-    decision.restore_previous_plan = true;
+    decision.observation_hold = hold;
+    decision.focus_process_id = process_id;
     decision
 }
 
@@ -581,6 +574,60 @@ fn temporary_decision(target: &str, state: DecisionState) -> DecisionOutcome {
     decision.state = state;
     decision.restore_previous_plan = true;
     decision
+}
+
+#[test]
+fn every_temporary_handoff_keeps_one_baseline_and_restores_only_after_yield() {
+    use DecisionState::{
+        ByActivityActive, ByActivityIdle, ByCpuLoad, ByFocus, ByRunningApp, ByTime,
+    };
+    let sources = [
+        ByFocus,
+        ByRunningApp,
+        ByCpuLoad,
+        ByActivityIdle,
+        ByActivityActive,
+        ByTime,
+    ];
+    let now = Instant::now();
+    for first in sources {
+        for next in sources {
+            for target in ["first", "second"] {
+                let mut controller =
+                    PowerPlanController::with_platform(FakePlatform::new("original"));
+                let mut acquire = temporary_decision("first", first);
+                acquire.focus_process_id = Some(10);
+                assert!(controller.reconcile_ordinary(acquire, now).unwrap());
+                let mut handoff = temporary_decision(target, next);
+                handoff.focus_process_id = Some(20);
+                let switched = controller.reconcile_ordinary(handoff, now).unwrap();
+                assert_eq!(switched, target != "first", "{first:?} to {next:?}");
+                let plan = controller.temporary_plan.as_ref().unwrap();
+                assert_eq!(plan.original_guid, "original");
+                assert_eq!(plan.expected_guid, target);
+                assert_eq!(plan.owner.state(), next);
+                if next == ByFocus {
+                    assert_eq!(plan.owner, TemporaryOwner::Focus(Some(20)));
+                }
+                assert!(controller
+                    .reconcile_ordinary(restoration_observation(), now)
+                    .unwrap());
+                assert!(!controller.has_temporary_plan());
+                assert_eq!(controller.platform.active, "original");
+                let events = controller.platform.events.borrow();
+                let writes: Vec<_> = events
+                    .iter()
+                    .filter_map(|event| event.strip_prefix("apply:"))
+                    .collect();
+                let expected: &[&str] = if target == "first" {
+                    &["first", "original"]
+                } else {
+                    &["first", "second", "original"]
+                };
+                assert_eq!(writes, expected, "{first:?} to {next:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -623,7 +670,7 @@ fn unavailable_app_observations_defer_release_even_after_focus_preemption() {
         )
         .unwrap();
     let mut unknown = restoration_observation();
-    unknown.running_app_known = false;
+    unknown.observation_hold = ObservationHold::AnyOwner;
     assert!(!controller.reconcile_ordinary(unknown.clone(), now).unwrap());
     assert_eq!(controller.platform.active, "running");
     assert!(controller.temporary_release_retry_delay().is_some());
@@ -689,11 +736,7 @@ fn cpu_and_activity_restore_only_after_known_release() {
             .reconcile_ordinary(temporary_decision("temporary", state), now)
             .unwrap();
         let mut unknown = restoration_observation();
-        unknown.cpu_load_known = state != DecisionState::ByCpuLoad;
-        unknown.activity_known = !matches!(
-            state,
-            DecisionState::ByActivityIdle | DecisionState::ByActivityActive
-        );
+        unknown.observation_hold = ObservationHold::AnyOwner;
         assert!(!controller.reconcile_ordinary(unknown, now).unwrap());
         assert_eq!(controller.platform.active, "temporary");
         assert!(controller.temporary_release_retry_delay().is_some());
@@ -716,7 +759,7 @@ fn ended_cpu_condition_under_focus_does_not_restore_the_stale_cpu_target() {
         .reconcile_ordinary(focus_decision("focused", 10), now)
         .unwrap();
     let mut unknown = restoration_observation();
-    unknown.cpu_load_known = false;
+    unknown.observation_hold = ObservationHold::AnyOwner;
     assert!(!controller.reconcile_ordinary(unknown, now).unwrap());
     assert_eq!(controller.platform.active, "focused");
     assert!(controller
@@ -854,11 +897,8 @@ fn disabling_restoration_after_no_match_or_unknown_data_does_not_restore() {
             );
             let mut disabled = decision(None);
             if unknown {
-                disabled.focus.enabled = true;
-                disabled.focus.process_id = Some(10);
-                disabled.running_app_known = false;
-                disabled.cpu_load_known = false;
-                disabled.activity_known = false;
+                disabled.focus_process_id = Some(10);
+                disabled.observation_hold = ObservationHold::AnyOwner;
             }
             if pending_commit {
                 *controller.platform.resolution_failure.borrow_mut() = true;
@@ -967,6 +1007,41 @@ fn an_already_selected_focus_plan_does_not_claim_a_restoration_baseline() {
 }
 
 #[test]
+fn focus_hold_uses_the_owner_confirmed_by_pending_switch_readback() {
+    use DecisionState::{ByFocus, ByTime};
+
+    for (first, next) in [(ByTime, ByFocus), (ByFocus, ByTime)] {
+        let now = Instant::now();
+        let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
+        let mut acquire = temporary_decision("first", first);
+        acquire.focus_process_id = Some(10);
+        controller.reconcile_ordinary(acquire, now).unwrap();
+        controller.platform.failure = Some(FailurePoint::Commit);
+        let mut pending = temporary_decision("next", next);
+        pending.focus_process_id = Some(10);
+        assert!(controller.reconcile_ordinary(pending, now).is_err());
+        assert_eq!(
+            controller.temporary_plan.as_ref().unwrap().owner.state(),
+            first
+        );
+
+        controller.platform.failure = None;
+        let unknown = focus_observation(ObservationHold::FocusUnlessChanged, Some(10));
+        let restored = controller.reconcile_ordinary(unknown, now).unwrap();
+        assert_eq!(restored, next == ByTime);
+        assert_eq!(
+            controller.platform.active,
+            if restored { "original" } else { "next" }
+        );
+        assert_eq!(
+            controller.temporary_release_retry_delay().is_some(),
+            !restored
+        );
+        assert!(controller.platform.pending.borrow().is_empty());
+    }
+}
+
+#[test]
 fn unreadable_focus_defers_a_lower_priority_target_and_schedules_another_observation() {
     let now = Instant::now();
     let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
@@ -974,7 +1049,7 @@ fn unreadable_focus_defers_a_lower_priority_target_and_schedules_another_observa
         .reconcile_ordinary(focus_decision("focused", 10), now)
         .unwrap();
     assert!(controller.temporary_release_retry_delay().is_none());
-    let mut unknown = focus_observation(false, Some(10));
+    let mut unknown = focus_observation(ObservationHold::FocusUnlessChanged, Some(10));
     unknown.power_plan_guid = Some("scheduled".into());
     unknown.state = DecisionState::ByTime;
     assert!(!controller.reconcile_ordinary(unknown, now).unwrap());
@@ -1059,47 +1134,27 @@ fn selected_else_and_active_plans_preempt_restoration_until_they_yield() {
 
 #[test]
 fn uncertain_focus_samples_defer_but_known_nonmatches_and_stop_conditions_release() {
-    for (known, process_id, enabled, state, restore) in [
-        (false, None, true, DecisionState::NoPowerPlanSelected, false),
-        (
-            false,
-            Some(10),
-            true,
-            DecisionState::NoPowerPlanSelected,
-            false,
-        ),
-        (
-            false,
-            Some(20),
-            true,
-            DecisionState::NoPowerPlanSelected,
-            true,
-        ),
-        (
-            true,
-            Some(10),
-            true,
-            DecisionState::NoPowerPlanSelected,
-            true,
-        ),
-        (
-            false,
-            Some(10),
-            false,
-            DecisionState::NoPowerPlanSelected,
-            true,
-        ),
-        (false, None, true, DecisionState::Disabled, true),
-        (false, None, true, DecisionState::PausedWhilePluggedIn, true),
+    let no_plan = DecisionState::NoPowerPlanSelected;
+    let focus = ObservationHold::FocusUnlessChanged;
+    let same = Some(10);
+    let changed = Some(20);
+    for (previous, current, hold, state, restore) in [
+        (same, None, focus, no_plan, false),
+        (None, changed, focus, no_plan, false),
+        (same, same, focus, no_plan, false),
+        (same, changed, focus, no_plan, true),
+        (same, changed, ObservationHold::AnyOwner, no_plan, false),
+        (same, same, ObservationHold::None, no_plan, true),
+        (same, None, focus, DecisionState::Disabled, true),
+        (same, None, focus, DecisionState::PausedWhilePluggedIn, true),
     ] {
         let now = Instant::now();
         let mut controller = PowerPlanController::with_platform(FakePlatform::new("original"));
-        controller
-            .reconcile_ordinary(focus_decision("focused", 10), now)
-            .unwrap();
-        let mut observation = focus_observation(known, process_id);
+        let mut acquired = temporary_decision("focused", DecisionState::ByFocus);
+        acquired.focus_process_id = previous;
+        controller.reconcile_ordinary(acquired, now).unwrap();
+        let mut observation = focus_observation(hold, current);
         observation.state = state;
-        observation.focus.enabled = enabled;
         assert_eq!(
             controller.reconcile_ordinary(observation, now).unwrap(),
             restore
@@ -1336,11 +1391,9 @@ fn cpu_load_decision(candidate: &ByCpuLoadDecision) -> DecisionOutcome {
         power_plan_guid: Some(candidate.power_plan_guid.clone()),
         state: DecisionState::ByCpuLoad,
         reason: "test CPU load decision".into(),
-        focus: Default::default(),
+        focus_process_id: None,
         restore_previous_plan: false,
-        running_app_known: true,
-        cpu_load_known: true,
-        activity_known: true,
+        observation_hold: ObservationHold::None,
         cpu_load_match: Some(candidate.selection),
         competing_modes: Vec::new(),
     }

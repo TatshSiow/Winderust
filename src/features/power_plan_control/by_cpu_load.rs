@@ -1,14 +1,7 @@
 use std::time::Instant;
 
 use crate::config::{ByCpuLoadRule, ByCpuLoadSettings, ByCpuLoadStability, CpuUsageComparison};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ByCpuLoadMatch {
-    Condition,
-    MinimumHold,
-    ReleaseThreshold,
-    Else,
-}
+use crate::power::decision::ByCpuLoadMatch;
 
 #[derive(Debug, Clone)]
 pub struct ByCpuLoadDecision {

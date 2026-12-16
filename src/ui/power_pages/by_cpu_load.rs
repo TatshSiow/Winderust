@@ -4,8 +4,8 @@ use rust_i18n::t;
 use crate::{
     application::SettingsEditor,
     config::{ByCpuLoadRule, ByCpuLoadStability, CpuLoadPercent, CpuUsageComparison},
+    power::decision::DecisionState,
     power::PowerPlan,
-    rules::DecisionState,
     runtime::automation::RuntimeStatusSnapshot,
     ui::{
         inputs::{restrict_unsigned, slider_stepper},

@@ -4,8 +4,8 @@ use rust_i18n::t;
 use crate::{
     application::SettingsEditor,
     config::{ByTimeRule, RuleTime, WeekdaySetting},
+    power::decision::DecisionState,
     power::PowerPlan,
-    rules::DecisionState,
     runtime::automation::RuntimeStatusSnapshot,
     ui::widgets::{rule_editor_tabs, setting_row, settings_card, toggle_card},
 };
