@@ -27,6 +27,9 @@ use super::process::{
     ProcessPropertyOwnership as PropertyOwnership, ProcessTargetKey, ShutdownFailures,
 };
 
+#[cfg(test)]
+pub(crate) use tests::EfficiencyVerificationFixture;
+
 pub(crate) use crate::process_values::{PriorityClassPreservation, PriorityClassValue};
 
 impl PriorityClassValue {
@@ -2945,7 +2948,4 @@ pub(crate) fn current_process_priority(
 mod tests;
 
 #[cfg(test)]
-pub(crate) use tests::{
-    with_disposable_priority_process, with_guarded_efficiency_process,
-    EfficiencyVerificationFixture,
-};
+pub(crate) use tests::{with_disposable_priority_process, with_guarded_efficiency_process};
