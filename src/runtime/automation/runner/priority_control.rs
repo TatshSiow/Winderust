@@ -7,7 +7,10 @@ use super::{
     ProcessPriorityManager, ProcessPrioritySnapshot, RuntimeCore, Settings, ThreadPriorityManager,
     ThreadPrioritySnapshot,
 };
-use crate::runtime::automation::priority_compound::process_priority::ProcessPriorityHandoff;
+use crate::runtime::automation::priority_compound::process_priority::{
+    ProcessPriorityHandoff, ProcessPriorityPlan,
+};
+use crate::runtime::automation::PriorityPlan;
 use std::time::Instant;
 
 mod release;
@@ -45,39 +48,61 @@ impl RuntimeCore {
     pub(in crate::runtime::automation) fn run_priority_and_efficiency_update(
         &mut self,
         settings: &Settings,
+        priority: &PriorityPlan,
         observations: &mut CycleObservations,
     ) -> (EfficiencyModeSnapshot, ProcessPrioritySnapshot) {
         let guard = &settings.advanced.process_guard;
         let cross_session = settings.general.allow_cross_session_process_control;
-        let foreground = observations.foreground_process_id();
-        let plan = ProcessPriorityManager::plan(
-            &settings.process_priority,
-            guard,
-            settings.general.enabled,
-            cross_session,
-            foreground,
-            observations,
-        );
-        let mut results = Default::default();
-        let efficiency = self
-            .priority_control
-            .efficiency_mode
-            .update_with_process_priority(
-                &mut self.priority_efficiency_controller,
-                &settings.efficiency_mode,
+        let efficiency_waiting = priority.efficiency_mode.waiting_for_source;
+        let process_waiting = priority.process_priority.waiting_for_source;
+        let foreground = if efficiency_waiting && process_waiting {
+            None
+        } else {
+            observations.foreground_process_id()
+        };
+        let plan = if process_waiting {
+            ProcessPriorityPlan::waiting_for_power_source()
+        } else {
+            ProcessPriorityManager::plan(
+                &settings.process_priority,
                 guard,
                 settings.general.enabled,
                 cross_session,
                 foreground,
                 observations,
-                &mut self.action_log,
-                Some(ProcessPriorityHandoff {
-                    manager: &self.priority_control.process_priority,
-                    plan: &plan,
-                    results: &mut results,
-                }),
-            );
-        let process = self.priority_control.process_priority.apply_plan(
+            )
+        }
+        .scheduled(priority.process_priority.active);
+        let mut results = Default::default();
+        let handoff = Some(ProcessPriorityHandoff {
+            manager: &self.priority_control.process_priority,
+            plan: &plan,
+            results: &mut results,
+        });
+        let efficiency = if efficiency_waiting {
+            self.priority_control
+                .efficiency_mode
+                .pause_for_power_source(
+                    &mut self.priority_efficiency_controller,
+                    &mut self.action_log,
+                    handoff,
+                )
+        } else {
+            self.priority_control
+                .efficiency_mode
+                .update_with_process_priority(
+                    &mut self.priority_efficiency_controller,
+                    &settings.efficiency_mode,
+                    guard,
+                    settings.general.enabled,
+                    cross_session,
+                    foreground,
+                    observations,
+                    &mut self.action_log,
+                    handoff,
+                )
+        };
+        let mut process = self.priority_control.process_priority.apply_plan(
             &mut self.priority_efficiency_controller,
             plan,
             guard,
@@ -85,6 +110,7 @@ impl RuntimeCore {
             &mut self.action_log,
             results,
         );
+        process.waiting_for_power_source = process_waiting;
         (efficiency, process)
     }
 
@@ -101,6 +127,7 @@ impl RuntimeCore {
                 .pause_for_power_source(
                     &mut self.priority_efficiency_controller,
                     &mut self.action_log,
+                    None,
                 );
         }
         let foreground_process_id = observations.foreground_process_id();

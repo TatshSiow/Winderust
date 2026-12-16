@@ -29,7 +29,7 @@ use super::{
     table::{preset_table, PresetAction},
     widgets::{
         dialog_footer, preset_select, rule_editor_body_height, rule_editor_tabs, setting_row,
-        settings_card, settings_heading, settings_section, stateful_dialog,
+        settings_card, settings_heading, settings_section, stateful_dialog, TabLayout,
     },
 };
 
@@ -139,7 +139,7 @@ impl Editor {
         }
     }
 
-    pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, compact: bool) {
+    pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, layout: TabLayout) {
         super::widgets::editor_tabs(
             ui,
             &mut self.tab,
@@ -147,7 +147,7 @@ impl Editor {
                 (Tab::Setup, t!("common.setup")),
                 (Tab::Presets, t!("common.presets")),
             ],
-            compact,
+            layout,
         );
     }
 

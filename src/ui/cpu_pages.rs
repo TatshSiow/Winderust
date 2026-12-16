@@ -28,7 +28,7 @@ use super::{
     inputs::{bounded_number_input, draft_stepper, percentage_number_input},
     notifications::{self, Observed},
     rule_picker::PathField,
-    widgets::{setting_row, with_switch_theme},
+    widgets::{setting_row, with_switch_theme, TabLayout},
 };
 
 use self::cpu_allocation::{
@@ -121,7 +121,7 @@ impl Editor {
         drafts.each_ref().map(|drafts| !drafts.is_empty())
     }
 
-    pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, page: Page, compact: bool) {
+    pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, page: Page, layout: TabLayout) {
         let tabs = match page {
             Page::AdaptiveEngine => &[
                 (Tab::Setup, t!("common.setup")),
@@ -147,7 +147,7 @@ impl Editor {
             ui,
             self.tabs.entry(page).or_default(),
             tabs,
-            compact,
+            layout,
             |tab| *tab == Tab::Setup && setup_invalid,
         );
     }

@@ -28,13 +28,9 @@ impl PriorityDispatch<'_> {
         let now = self.now;
         let efficiency_due = schedule.is_due(scheduler, RefreshDomain::EfficiencyMode, now);
         let process_due = schedule.is_due(scheduler, RefreshDomain::ProcessPriority, now);
-        if efficiency_due
-            && process_due
-            && priority.efficiency_mode.active
-            && priority.process_priority.active
-        {
+        if efficiency_due && process_due {
             let (efficiency, process) =
-                runner.run_priority_and_efficiency_update(self.settings, observations);
+                runner.run_priority_and_efficiency_update(self.settings, priority, observations);
             update_efficiency_mode_status(self.shared, efficiency);
             update_process_priority_status(self.shared, process);
             schedule.schedule_next(scheduler, RefreshDomain::EfficiencyMode, now);

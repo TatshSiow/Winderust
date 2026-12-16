@@ -11,6 +11,8 @@ use std::{
 use super::*;
 
 mod adaptive_power;
+pub(super) mod blocked_handoff;
+mod joint_release;
 
 use crate::platform::windows::priority_efficiency::{
     POWER_CURRENT_VERSION as PROCESS_POWER_THROTTLING_CURRENT_VERSION,
@@ -42,6 +44,7 @@ struct FakePlatform {
     exit_on_apply: bool,
     exit_on_priority_apply: bool,
     deny_open: bool,
+    deny_open_for: Option<u32>,
     processes: BTreeMap<u32, FakeProcess>,
     events: Vec<FakeEvent>,
     open_sessions: Vec<bool>,
@@ -51,6 +54,7 @@ struct FakePlatform {
     priority_drift_on_begin_failure: Option<u32>,
     priority_drift_on_begin: Option<u32>,
     recovery_helper_exited: bool,
+    recovery_blocked: bool,
     fail_next_power_begin: bool,
     fail_next_priority_apply: bool,
     priority_after_apply: Option<u32>,
@@ -108,7 +112,7 @@ impl PriorityEfficiencyPlatform for FakePlatform {
         allow_cross_session_process_control: bool,
     ) -> Result<(ProcessIdentity, Self::Process), ProcessControlError> {
         self.open_sessions.push(allow_cross_session_process_control);
-        if self.deny_open {
+        if self.deny_open || self.deny_open_for == Some(target.id) {
             return Err(ProcessControlError::AccessDenied("open denied".into()));
         }
         let process = self
@@ -162,6 +166,11 @@ impl PriorityEfficiencyPlatform for FakePlatform {
         _expected: u32,
     ) -> Result<Self::RecoveryIntent, ProcessControlError> {
         self.priority_begins += 1;
+        if self.recovery_blocked {
+            return Err(ProcessControlError::Recovery(
+                crate::action_log::MUTATION_RECOVERY_BLOCKED.to_owned(),
+            ));
+        }
         if std::mem::take(&mut self.fail_next_priority_begin) || self.recovery_helper_exited {
             if let Some(priority) = self.priority_drift_on_begin_failure.take() {
                 self.processes.get_mut(process).unwrap().priority = priority;
@@ -191,6 +200,11 @@ impl PriorityEfficiencyPlatform for FakePlatform {
         _original: PowerThrottlingState,
         _expected: PowerThrottlingState,
     ) -> Result<Self::RecoveryIntent, ProcessControlError> {
+        if self.recovery_blocked {
+            return Err(ProcessControlError::Recovery(
+                crate::action_log::MUTATION_RECOVERY_BLOCKED.to_owned(),
+            ));
+        }
         if std::mem::take(&mut self.fail_next_power_begin) || self.recovery_helper_exited {
             return Err(ProcessControlError::Recovery(
                 "injected power begin failure".to_owned(),
@@ -623,6 +637,80 @@ fn shadowed_priority(old: PriorityClassValue) -> PriorityEfficiencyController<Fa
     controller.platform.open_sessions.clear();
     controller.platform.priority_begins = 0;
     controller
+}
+
+fn withdraw_both(
+    controller: &mut PriorityEfficiencyController<FakePlatform>,
+    active_priority: &BTreeSet<ProcessTargetKey>,
+) -> PriorityEfficiencyReleaseSummary {
+    let mut results = ProcessPriorityResults::new();
+    let release = controller.release_efficiency_policy_except_with_process_priority(
+        &BTreeSet::new(),
+        active_priority,
+        |_, _| panic!("a withdrawn priority cannot supply a replacement"),
+        &mut results,
+        false,
+    );
+    assert!(results.is_empty());
+    let priority =
+        controller.release_priority_policy_except(ControlOwner::ProcessPriority, active_priority);
+    assert_eq!(priority.restored_processes, 0);
+    assert!(priority.failures.is_empty());
+    release
+}
+
+#[test]
+fn joint_withdrawal_restores_directly_even_after_an_open_failure_or_pid_reuse() {
+    for active in [BTreeSet::new(), BTreeSet::from([target(7, 2).key()])] {
+        for denied in [false, true] {
+            let mut controller = shadowed_priority(PriorityClassValue::BelowNormal);
+            controller.platform.deny_open = denied;
+            let release = withdraw_both(&mut controller, &active);
+            assert!(controller
+                .effective_priority_claim(&target(7, 1).key())
+                .is_none());
+            if denied {
+                assert!(controller.platform.events.is_empty());
+                assert_eq!(release.failures.len(), 2);
+                assert_eq!(controller.efficiency_mode_release_failures().count(), 2);
+                controller.platform.deny_open = false;
+                controller.retry_pending_releases(controller.release_retry_at.unwrap());
+            } else {
+                assert_eq!(release.restored_processes, 1);
+                assert!(release.failures.is_empty());
+            }
+            assert_eq!(
+                controller.platform.events,
+                [
+                    FakeEvent::Priority(7, NORMAL_PRIORITY_CLASS),
+                    FakeEvent::Power(7, baseline_power()),
+                ]
+            );
+            assert!(controller.managed_priorities.is_empty());
+            assert!(controller.managed_power.is_empty());
+            assert_eq!(controller.release_retry_delay(Instant::now()), None);
+        }
+    }
+}
+
+#[test]
+fn joint_withdrawal_respects_an_external_priority_change() {
+    let mut controller = shadowed_priority(PriorityClassValue::BelowNormal);
+    controller.platform.processes.get_mut(&7).unwrap().priority = HIGH_PRIORITY_CLASS;
+    assert!(withdraw_both(&mut controller, &BTreeSet::new())
+        .failures
+        .is_empty());
+    assert_eq!(
+        controller.platform.processes[&7].priority,
+        HIGH_PRIORITY_CLASS
+    );
+    assert_eq!(
+        controller.platform.events,
+        [
+            FakeEvent::RelinquishPriority(7, 1),
+            FakeEvent::Power(7, baseline_power()),
+        ]
+    );
 }
 
 #[test]

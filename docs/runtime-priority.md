@@ -51,11 +51,12 @@
 - The Process Priority Status panel counts processes whose automatic priority claims yielded to Efficiency Mode in
   the latest observed policy pass. The count describes claim precedence. Windows priority readback remains
   separate.
-- When both features are active and due together, the worker selects Process Priority targets before releasing
-  Efficiency Mode. For a verified handoff on the same process instance, the controller can apply the new choice
-  directly and report its result once to Process Priority. Power throttling still restores separately.
-  A single-feature withdrawal, paused selection, uncertain ownership or pending release keeps the ordinary
-  reconciliation order. A stale Process Priority release can suppress another target on the same path, so it
+- When both features are due together, the worker selects Process Priority targets before releasing Efficiency
+  Mode. If both withdraw the same process instance, including when disabled or paused, the controller removes
+  the shadowed claim before restoring the baseline or yielding to a remaining owner. Power throttling restores
+  separately. For a verified handoff between active features, the controller can apply the new priority directly
+  and report its result once to Process Priority. Single-feature updates, uncertain ownership and pending
+  releases retain their usual checks. A stale Process Priority release can suppress another target on the same path, so it
   also disables early handoff. Later targets on a shared executable path keep their normal suppression checks.
 - Efficiency Mode uses the same explicit Foreground Detection and Visible Window Detection layers as Priority
   Control. Foreground Detection defaults on, Visible Window Detection defaults off, and each layer owns an

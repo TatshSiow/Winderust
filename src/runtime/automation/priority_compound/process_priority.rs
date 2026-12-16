@@ -64,12 +64,26 @@ fn priority_claim(
     }
 }
 
+const POWER_SOURCE_UNKNOWN: &str = "power source is unknown";
+
 pub(crate) struct ProcessPriorityPlan {
     selection: Selection<ProcessPriorityTarget>,
     active_targets: BTreeSet<ProcessTargetKey>,
+    allow_replacement: bool,
 }
 
 impl ProcessPriorityPlan {
+    pub(crate) fn waiting_for_power_source() -> Self {
+        Self::new(Selection::Paused(POWER_SOURCE_UNKNOWN, None))
+    }
+
+    pub(crate) fn scheduled(mut self, active: bool) -> Self {
+        // A blocked pass still supplies the withdrawal set. It cannot introduce
+        // a new claim through an early Efficiency Mode handoff.
+        self.allow_replacement = active;
+        self
+    }
+
     fn new(selection: Selection<ProcessPriorityTarget>) -> Self {
         let active_targets = match &selection {
             Selection::Ready { targets, .. } => {
@@ -80,6 +94,7 @@ impl ProcessPriorityPlan {
         Self {
             selection,
             active_targets,
+            allow_replacement: true,
         }
     }
 }
@@ -95,23 +110,23 @@ impl ProcessPriorityHandoff<'_> {
         self,
         controller: &mut PriorityEfficiencyController<impl PriorityEfficiencyPlatform>,
         active_targets: &BTreeSet<ProcessTargetKey>,
-        process_guard: &ProcessGuardSettings,
-        allow_cross_session_process_control: bool,
+        replacement: Option<(&ProcessGuardSettings, bool)>,
     ) -> PriorityEfficiencyReleaseSummary {
         let Self {
             manager,
             plan,
             results,
         } = self;
-        let Selection::Ready { targets, .. } = &plan.selection else {
-            return controller
-                .release_efficiency_policy_except(ControlOwner::EfficiencyMode, active_targets);
-        };
+        let replacement = replacement.filter(|_| plan.allow_replacement);
         let mut candidates = None;
         controller.release_efficiency_policy_except_with_process_priority(
             active_targets,
             &plan.active_targets,
             |key, _| {
+                let (process_guard, _) = replacement?;
+                let Selection::Ready { targets, .. } = &plan.selection else {
+                    return None;
+                };
                 let target = candidates
                     .get_or_insert_with(|| handoff_candidates(targets))
                     .get(&key.id)?;
@@ -124,7 +139,7 @@ impl ProcessPriorityHandoff<'_> {
                 Some(priority_claim(target, process_guard))
             },
             results,
-            allow_cross_session_process_control,
+            replacement.is_some_and(|(_, cross_session)| cross_session),
         )
     }
 }
@@ -194,6 +209,7 @@ impl ProcessPriorityManager {
         let ProcessPriorityPlan {
             selection,
             active_targets,
+            ..
         } = plan;
         let (targets, scanned_processes) = match selection {
             Selection::Ready {
@@ -426,7 +442,7 @@ impl ProcessPriorityManager {
         self.non_release_failures = PriorityFailures::default();
         ProcessPrioritySnapshot {
             waiting_for_power_source: true,
-            ..self.paused_snapshot(controller, action_log, "power source is unknown", None)
+            ..self.paused_snapshot(controller, action_log, POWER_SOURCE_UNKNOWN, None)
         }
     }
 

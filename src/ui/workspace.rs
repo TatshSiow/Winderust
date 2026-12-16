@@ -2,7 +2,7 @@
 
 use super::colors::{contrast_ratio, relative_luminance};
 use super::widgets::{
-    power_profile_control, reveal_progress_with_exit, selection_surface, CARD_RADIUS,
+    power_profile_control, reveal_progress_with_exit, selection_surface, TabLayout, CARD_RADIUS,
 };
 use super::{
     action_log, adaptive_processor_power, advanced_controls, advanced_power_plan, cpu_pages,
@@ -637,7 +637,11 @@ impl Workspace {
             self.navigate(Page::Dashboard);
             section = Page::Dashboard;
         }
-        if ui.window_size().0 < WORKSPACE_TABS_MIN_WIDTH {
+        let layout = TabLayout::new(
+            ui.window_size().0 < WORKSPACE_TABS_MIN_WIDTH,
+            self.search.is_open(),
+        );
+        if layout == TabLayout::Compact {
             ui.select(&mut section, &sections)
                 .w_fill()
                 .aria_label(t!("nav.workspace"));
@@ -648,7 +652,7 @@ impl Workspace {
                 theme.foreground = theme.foreground.mix(theme.accent, 0.75);
             }
             ui.with_theme(theme, |ui| {
-                ui.tabs(&mut section, &sections).line();
+                layout.show_tabs(ui, &mut section, &sections, true);
             });
         }
         if section != self.page.section_landing_page() {
@@ -746,6 +750,7 @@ impl Workspace {
     }
 
     fn page_header(&mut self, ui: &mut Ui<'_>, compact: bool) {
+        let layout = TabLayout::new(compact, self.search.is_open());
         ui.row()
             .w_fill()
             .h(PAGE_HEADER_HEIGHT)
@@ -764,20 +769,20 @@ impl Workspace {
                     .when(may_clip, |title| title.tooltip(&label));
                 match self.page.section_landing_page() {
                     Page::Watchdog if self.page != Page::Watchdog => {
-                        self.watchdog.tabs(ui, self.page, compact)
+                        self.watchdog.tabs(ui, self.page, layout)
                     }
                     Page::CpuControl if self.page != Page::CpuControl => {
-                        self.cpu.tabs(ui, self.page, compact)
+                        self.cpu.tabs(ui, self.page, layout)
                     }
                     Page::PriorityControl if self.page != Page::PriorityControl => {
-                        self.priority.tabs(ui, self.page, compact)
+                        self.priority.tabs(ui, self.page, layout)
                     }
                     _ => match self.page {
                         Page::AdaptiveProcessorPower => {
-                            self.adaptive_processor_power.tabs(ui, compact)
+                            self.adaptive_processor_power.tabs(ui, layout)
                         }
-                        Page::AdvancedPowerPlanTuning => self.advanced_power_plan.tabs(ui, compact),
-                        Page::KeyboardShortcuts => self.settings_pages.shortcut_tabs(ui, compact),
+                        Page::AdvancedPowerPlanTuning => self.advanced_power_plan.tabs(ui, layout),
+                        Page::KeyboardShortcuts => self.settings_pages.shortcut_tabs(ui, layout),
                         Page::PowerPlanControl => {
                             let invalid = self.power_pages.invalid_setup();
                             super::widgets::editor_tabs_with_errors(
@@ -791,7 +796,7 @@ impl Workspace {
                                     ),
                                     (PowerPlanTab::Advanced, t!("settings.advanced")),
                                 ],
-                                compact,
+                                layout,
                                 |tab| *tab == PowerPlanTab::Setup && invalid,
                             )
                         }
@@ -1814,6 +1819,154 @@ mod tests {
         test.shortcut(Shortcut::new('0'));
         assert_eq!(test.app.3, "0");
         assert_eq!(test.app.0.page, Page::KeepRunning);
+
+        check_search_tab_layout(test.app.0);
+    }
+
+    fn check_search_tab_layout(mut workspace: Workspace) {
+        use cpui::accesskit::{Action, ActionRequest, TreeId};
+        use std::time::Duration;
+
+        struct Fixture(Workspace, usize);
+        impl App for Fixture {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.1 += 1;
+                self.0.handle_shortcuts(ui, false);
+                self.0.workspace(ui);
+            }
+        }
+
+        crate::ui::test_both_languages(|language| {
+            workspace.settings.edit_global(|settings| {
+                settings.general.language = language;
+                settings.general.show_enabled_feature_counts = false;
+            });
+            let mut app = Fixture(workspace, 0);
+            // At 1024 the workspace is a Select but the editor still uses tabs.
+            for (width, tab_lists) in [(1120.0, 2), (1024.0, 1), (560.0, 0)] {
+                app.0.navigate(Page::ProcessPriority);
+                let mut surface = cpui::Offscreen::new(width, 760.0, 1.0).unwrap();
+                let mut theme = cpui::Theme::light();
+                theme.motion = 0.0;
+                let mut ctx = cpui::Context::new(theme);
+                ctx.set_locale(crate::ui::locale(language));
+                ctx.set_window_focused(true);
+                ctx.frame(&mut surface, &mut app);
+                ctx.input.push_shortcut(Shortcut::new('k').ctrl());
+                ctx.frame(&mut surface, &mut app);
+                assert!(app.0.search.is_open());
+                ctx.input.pointer = Some((60.0, 60.0));
+                ctx.input.push_shortcut(Shortcut::new('2'));
+                ctx.frame(&mut surface, &mut app);
+                let start = Instant::now();
+                for ms in [1000, 2000, 3000] {
+                    ctx.input.time = Some(start + Duration::from_millis(ms));
+                    app.1 = 0;
+                    let frame = ctx.frame(&mut surface, &mut app);
+                    assert!(
+                        !frame.repaint,
+                        "idle Search requested a redraw at {width}px"
+                    );
+                    assert_eq!(app.1, 1, "unsettled Search layout at {width}px");
+                }
+                assert_eq!(app.0.page, Page::ProcessPriority);
+                let tree = ctx.accessibility();
+                assert!(tree.nodes.iter().any(|(id, node)| {
+                    *id == tree.focus && node.label() == Some(&t!("dashboard.search_placeholder"))
+                }));
+                assert!(!tree
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.role() == Role::Tooltip));
+                assert_eq!(
+                    tree.nodes
+                        .iter()
+                        .filter(|(_, node)| node.role() == Role::TabList)
+                        .count(),
+                    tab_lists
+                );
+                let mut selected = Vec::new();
+                for (id, tab) in tree
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| node.role() == Role::Tab)
+                {
+                    assert!(tab.is_disabled());
+                    assert!(!ctx.accessibility_action(ActionRequest {
+                        action: Action::Click,
+                        target_tree: TreeId::ROOT,
+                        target_node: *id,
+                        data: None,
+                    }));
+                    if tab.is_selected() == Some(true) {
+                        let bounds = tab.bounds().unwrap();
+                        assert!(
+                            bounds.x1 > bounds.x0
+                                && bounds.x0 >= 0.0
+                                && bounds.x1 <= f64::from(width)
+                        );
+                        selected.push(tab.label().unwrap());
+                    }
+                }
+                assert_eq!(selected.len(), tab_lists);
+                assert_eq!(
+                    selected.contains(&Page::PriorityControl.label().as_str()),
+                    tab_lists == 2
+                );
+                assert_eq!(
+                    selected.contains(&t!("common.setup").as_ref()),
+                    tab_lists > 0
+                );
+
+                for (id, _) in tree
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| node.role() == Role::TabList)
+                {
+                    let accepted = ctx.accessibility_action(ActionRequest {
+                        action: Action::Focus,
+                        target_tree: TreeId::ROOT,
+                        target_node: *id,
+                        data: None,
+                    });
+                    ctx.frame(&mut surface, &mut app);
+                    let after = ctx.accessibility();
+                    let tooltip = after
+                        .nodes
+                        .iter()
+                        .any(|(_, node)| node.role() == Role::Tooltip);
+                    assert!(
+                        after.focus == tree.focus && !tooltip,
+                        "covered TabList at {width}px: accepted={accepted}, focused={}, tooltip={tooltip}",
+                        after.focus == *id
+                    );
+                }
+
+                ctx.input.push_key(Key::Escape);
+                ctx.frame(&mut surface, &mut app);
+                assert!(!app.0.search.is_open());
+                ctx.frame(&mut surface, &mut app);
+                if tab_lists == 2 {
+                    let watchdog = Page::Watchdog.label();
+                    let target_node = tree
+                        .nodes
+                        .iter()
+                        .find(|(_, node)| {
+                            node.role() == Role::Tab && node.label() == Some(&watchdog)
+                        })
+                        .unwrap()
+                        .0;
+                    assert!(ctx.accessibility_action(ActionRequest {
+                        action: Action::Click,
+                        target_tree: TreeId::ROOT,
+                        target_node,
+                        data: None,
+                    }));
+                    ctx.frame(&mut surface, &mut app);
+                    assert_eq!(app.0.page, Page::Watchdog);
+                }
+            }
+        });
     }
 
     #[test]

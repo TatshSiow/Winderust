@@ -10,7 +10,7 @@ use crate::config::{
     KeyboardShortcut, ShortcutAction, ShortcutAssignmentError, SystemWideShortcut,
     WorkspaceShortcut,
 };
-use crate::ui::widgets::{dialog_footer, editor_tabs};
+use crate::ui::widgets::{dialog_footer, editor_tabs, TabLayout};
 
 pub(super) const ASSIGN_SHORTCUT_DIALOG: &str = "assign_shortcut";
 
@@ -36,7 +36,7 @@ impl Editor {
         self.shortcut_scope
     }
 
-    pub(in crate::ui) fn shortcut_tabs(&mut self, ui: &mut Ui<'_>, compact: bool) {
+    pub(in crate::ui) fn shortcut_tabs(&mut self, ui: &mut Ui<'_>, layout: TabLayout) {
         editor_tabs(
             ui,
             &mut self.shortcut_scope,
@@ -47,7 +47,7 @@ impl Editor {
                     t!("settings.shortcuts_system_wide"),
                 ),
             ],
-            compact,
+            layout,
         );
     }
 
