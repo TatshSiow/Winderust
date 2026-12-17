@@ -20,15 +20,68 @@ py -3 benchmark/catalog.py $base $candidate --rounds 4 --passes 100
 py -3 benchmark/catalog.py $base $candidate --heap --rounds 2 --passes 10
 ```
 
-The default uses the release profile. To shorten profiling builds, use the same
-`CARGO_PROFILE_RELEASE_LTO=off` and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` overrides
-on both sides and report them. Keep shipping-profile controls separate. `--debug`
-is for testing the fixture. `--build-only` prints each build directory. Use
-`--built` with those directories in place of revisions to separate compilation
-and measurement. Each output directory supports one run. Use
-`py -3 benchmark/catalog.py --summary <directory> <directory>` to emit per-round CSV
-including the median, range and nearest-rank P95/P99 for at least 100 samples.
-Keep the raw rows and build metadata in ignored `target/catalog/`.
+The default uses the release profile. For a shorter diagnostic build set
+`CARGO_PROFILE_RELEASE_LTO=off` and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`
+identically for both revisions and record the overrides. Keep shipping-profile
+controls separate. Use `--debug` for fixture checks only.
+
+### Repeating a catalog workload
+
+Run `py -3 benchmark/catalog.py $base $candidate --build-only` once. Set
+`$a` and `$b` to the printed build directories under `target/catalog/`. The
+runner verifies executable hashes, profile, fixture, instrumentation and power
+plan before each comparison. Each invocation creates fresh revision directories
+under `target/catalog-results/`. Only a complete replay writes `run.json`.
+Keep it with `build.json` and the raw round directories. The former records
+the selected order, warmup and window settings. The latter identifies the
+binary, source, harness, compiler, machine and power plan.
+
+```powershell
+py -3 benchmark/catalog.py --built $a $b --order shuffle --seed 72 --passes 400
+py -3 benchmark/catalog.py --built $a $b --order descending --mode limiter
+py -3 benchmark/catalog.py --built $a --mode thread --size 1000 --rules 16 --warmups 0 --passes 2000 --window 50 --telemetry
+```
+
+Each round starts a new process per revision. Alternate revision order and
+give each revision the same case order within that round. The default follows
+100, 500 and 1,000 rows. `descending` reverses counts only, `reverse` reverses
+the entire matrix, `alternate` reverses every other round and `shuffle` uses the
+seed plus round index. Repeat `--mode` or `--size` to combine subsets. Isolate
+a single case with mode, size and rule count. For a cold selection use zero
+warmups in a fresh process. Focus-only still needs one full primer. This is
+independent of application startup.
+
+Compare the first and last windows on the same binary. Repeat with
+`--pause-ms 250` between windows to separate passive elapsed time from active
+work. Use `py -3 benchmark/catalog.py --summary $result --window 100` on a
+**result** directory to get non-overlapping windows of passes. Omit the window
+for whole rounds. Each row includes sums, median, range and nearest-rank
+P95/P99 for at least 100 samples. Compare summed CPU ticks and thread cycles
+with summed pass times and the elapsed clock in `passes.csv`. Sum only additive
+fields. Peak live bytes are a high-water mark.
+
+### Instrumentation limits
+
+`--telemetry` records `boundaries.csv` outside each measured interval. Match
+rows by case and completed pass count. Subtract cumulative dispatch switches
+on the same thread and process page faults between boundaries. Check process
+private bytes, working set, handle count and AC state. Missing counters stay
+blank. Processor group and number are point samples, so transitions give partial
+evidence of placement. [Windows clock estimates](https://learn.microsoft.com/en-us/windows/win32/power/processor-power-information-str)
+reflect throttling information. Neither provides a continuous residency trace or
+an energy measurement. [Thread profiling](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-enablethreadprofiling)
+starts on the test thread only if available. Repeat without telemetry to check
+observer effects.
+
+For attribution on the post-#83 Thread Priority implementation, run
+`py -3 benchmark/catalog.py $base --heap --profile-selection --mode thread --mode focus --passes 20`.
+The profiler requires exact source markers and writes `stages.csv` with
+exclusive counts per measured pass. Compare with an ordinary `--heap` build.
+Sum the three `key_*` rows with `target_key` to include nested key construction.
+Map construction excludes key work. Vector growth excludes name and path copies.
+Compare the two cache insert stages and claim conversions across full and
+focus-only passes. Unattributed work remains in `other`. Counts include concurrent
+Rust allocator activity. Stage probes and heap builds are unsuitable for timing.
 
 Each archive intercepts both controller entries before native acquisition. The
 test supplies 100, 500 and 1,000 synthetic process generations with Unicode paths.
@@ -45,7 +98,7 @@ excludes duty cycling.
 Run the [live comparison](../docs/development.md#cpu-limiter-mechanism-comparison)
 for verified effects and release.
 
-Ten passes warm each case. The runner reverses revision order on alternate rounds.
+By default ten passes warm each case. The runner reverses revision order on alternate rounds.
 The interval includes selection, coordination and status generation, excludes input
 construction and uses a simulated clock for focus deadlines. Report elapsed ns,
 test-thread cycles and summed process CPU ticks (100 ns units) separately. CPU
@@ -55,6 +108,11 @@ or production mutation cost can be inferred. The heap build counts process-wide 
 allocation and resize requests, cumulative requested bytes and maximum live requested
 bytes during each pass, including retained Rust state. It excludes allocator overhead
 and native heaps. Compare only allocation fields from this build.
+
+Run `py -3 -B benchmark/test_catalog.py` to check ordering, evidence validation
+and rejection of a changed executable without starting a workload. Use the same
+runner revision to build and replay a study. Retain the original runner with
+earlier studies that wrote their results directly in the build directory.
 
 ## CPU, allocation and I/O comparisons
 
