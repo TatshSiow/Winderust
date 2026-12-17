@@ -1,9 +1,10 @@
 use super::SettingsEditor;
 use crate::{
-    adaptive_engine_process::{AdaptiveEngineProcessSnapshot, RestraintIdlePause, ZoneStatus},
+    adaptive_engine_process::{RestraintIdlePause, ZoneStatus},
     bottleneck_classifier::BottleneckState,
     config::{PowerSourceProfile, Settings},
     control::priority_efficiency::AdaptiveRestraintState,
+    runtime::automation::adaptive_engine::AdaptiveEngineProcessSnapshot,
     runtime::automation::RuntimeStatusSnapshot,
 };
 use rust_i18n::t;

@@ -353,8 +353,12 @@ and limits of source analysis.
   Affinity (Hard) with separate owner state. [Selection](../src/features/cpu_control/cpu_allocation/selection.rs)
   chooses targets from the current observations. Runtime requests topology only for selected targets or
   outstanding work. [CPU Allocation](../src/features/cpu_control/cpu_allocation.rs) filters Hard rules
-  against Soft reservations and identifies explicit rules across power profiles. Its shared manager
-  still reconciles generations for static placement and Adaptive Engine.
+  against Soft reservations and identifies explicit rules across power profiles.
+- [Generation policy](../src/features/cpu_control/cpu_allocation/generation.rs) orders background, foreground
+  and fallback targets. It computes the exact keys to retain from confirmed results, pending cleanup and
+  inventory failures. Each owner has separate retry history. [Runtime](../src/runtime/automation/placement_generation.rs)
+  supplies the clock, shares one CPU Set inventory across the generation and sends claims and withdrawals
+  to the same coordinator. A changed zone generation or explicit invalidation cancels the three-second backoff.
 - `src/control/cpu_allocation.rs` arbitrates all [placement claims](#safety-invariants).
   [`instance_balancing.rs`](../src/control/cpu_allocation/instance_balancing.rs) and `eligibility.rs` guard
   [Instance Balancing](runtime-cpu.md#instance-balancing-eligibility-and-pools).
@@ -423,13 +427,11 @@ and limits of source analysis.
   checks. Preview uses a separate pass. Never substitute a cached image for a fresh read.
 - Keep CPU Sets (Soft) and Processor Affinity (Hard) distinct throughout settings, status and logging. CPU Limiter
   uses shared suspension for CPU time and allocation for load-triggered affinity.
-- `src/features/cpu_control/adaptive_engine_process.rs` coordinates restraint and placement.
-  Within `adaptive_engine_process/`, `observations.rs` gathers pressure and
-  foreground data. `eligibility.rs` filters process candidates for each role
-  and `sampling.rs` checks CPU samples against process identities.
-  `policy.rs` ranks eligible apps and `placement.rs` selects processor limits
-  and zones. `restraint.rs` coordinates preflight, release of previous claims
-  and verification of new restraint episodes through the shared controllers.
+- [Adaptive Engine policy](../src/features/cpu_control/adaptive_engine_process.rs) ranks candidates, applies
+  pressure thresholds and selects processor masks. [Episode decisions](../src/features/cpu_control/adaptive_engine_process/episodes.rs)
+  distinguish restarting qualification from discarding a verified hold. [Runtime](../src/runtime/automation/adaptive_engine.rs)
+  samples the current workload and coordinates priority and placement. Its `restraint.rs` checks pending cleanup
+  before replacement and returns the coordinator's exact-instance confirmation to Policy.
 
 ### Observations and Windows integration
 

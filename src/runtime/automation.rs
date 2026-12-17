@@ -20,9 +20,6 @@ use crate::{
         input_tracker::{InputActivityTracker, InputHookConfig, InputHookEvents},
         ControllerActivityDetector, CONTROLLER_ACTIVITY_POLL_INTERVAL,
     },
-    adaptive_engine_process::{
-        AdaptiveEngineProcessManager, AdaptiveEngineProcessSnapshot, AdaptiveEngineProcessUpdate,
-    },
     app_suspension::{self, AppSuspensionManager, AppSuspensionSnapshot, AppSuspensionStatus},
     application::settings::{AutoExclusionPatch, RuntimeSettingsSnapshot, SettingsRevision},
     bottleneck_classifier::{BottleneckClassifier, BottleneckSnapshot},
@@ -55,8 +52,7 @@ use crate::{
     cpu::{CpuUsageMonitor, PerProcessorUsageMonitor},
     cpu_allocation::{
         self, explicit_cpu_allocation_rules, processor_affinity_hard_settings,
-        record_cpu_allocation_reconciliation, CpuAllocationSnapshot, LogicalProcessorInfo,
-        LogicalProcessorKind,
+        CpuAllocationSnapshot, LogicalProcessorInfo, LogicalProcessorKind,
     },
     cpu_limiter::{CpuLimiterManager, CpuLimiterSnapshot},
     dashboard_metrics::IoUsageMonitor,
@@ -119,6 +115,8 @@ use priority_compound::{
     efficiency_mode::{EfficiencyModeManager, EfficiencyModeSnapshot},
     process_priority::{ProcessPriorityManager, ProcessPrioritySnapshot},
 };
+pub(crate) mod adaptive_engine;
+mod placement_generation;
 mod priority_dispatch;
 mod priority_failures;
 mod priority_plan;
@@ -133,6 +131,9 @@ pub(crate) mod thread_priority;
 mod wake;
 mod wake_schedule;
 
+use adaptive_engine::{
+    AdaptiveEngineProcessManager, AdaptiveEngineProcessSnapshot, AdaptiveEngineProcessUpdate,
+};
 use dynamic_priority_boost::{DynamicPriorityBoostManager, DynamicPriorityBoostSnapshot};
 #[cfg(test)]
 pub(crate) use gpu_priority::tests::{gpu_restriction_entries, gpu_skip_entries};
@@ -141,6 +142,7 @@ pub(crate) use instance_balancing::{InstanceBalancingDetail, InstanceBalancingSn
 use io_priority::{IoPriorityManager, IoPrioritySnapshot};
 use memory_priority::{MemoryPriorityManager, MemoryPrioritySnapshot};
 use memory_trim::MemoryTrimManager;
+use placement_generation::record_cpu_allocation_reconciliation;
 use priority_dispatch::PriorityDispatch;
 use priority_plan::PriorityPlan;
 use refresh_plan::{PassInputs, RefreshPlan, RunningAppRefresh};

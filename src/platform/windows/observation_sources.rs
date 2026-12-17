@@ -49,10 +49,7 @@ impl Default for ObservationSources {
             process_from_id,
             visible_window_process_ids,
             top_level_window_process_ids,
-            cpu_topology: || {
-                super::cpu_allocation::topology::query()
-                    .map_err(|error| format!("CPU topology discovery failed: {error:?}"))
-            },
+            cpu_topology: super::cpu_allocation::topology::processor_topology,
             service_process_ids: super::service_hosts::active_service_process_ids,
             active_audio_process_ids,
             current_process_id: std::process::id,

@@ -287,7 +287,7 @@ fn run(path: &Path, case: &str, report_active_plan_read_error: fn(&str)) -> Resu
     }
     let _guard = acquire_benchmark_session()?;
     let settings = Arc::new(export_settings(path, case)?);
-    let topology = crate::features::cpu_control::cpu_allocation::logical_processors();
+    let topology = crate::runtime::automation::adaptive_engine::logical_processors();
     let mut topology_csv = "index,core,kind,efficiency_class\n".to_owned();
     for cpu in topology {
         topology_csv.push_str(&format!(

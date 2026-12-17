@@ -1,7 +1,5 @@
 pub use crate::process_values::ProcessCpuSample;
-pub(crate) use crate::runtime::observations::{
-    process_cpu_demand_percent, process_cpu_time_percent,
-};
+pub(crate) use crate::runtime::observations::process_cpu_time_percent;
 use std::{
     ffi::c_void,
     ptr::{null, null_mut},

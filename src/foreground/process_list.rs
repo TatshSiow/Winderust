@@ -1087,6 +1087,28 @@ pub(crate) fn process_cpu_times(process_id: u32) -> Option<(u64, u64)> {
     open_process_for_query(process_id)?.process_times().ok()
 }
 
+pub(crate) fn process_age(
+    process_id: u32,
+    expected_creation_time: u64,
+) -> Option<std::time::Duration> {
+    use crate::win_util::filetime_to_u64;
+    use std::time::Duration;
+    use windows_sys::Win32::{
+        Foundation::FILETIME, System::SystemInformation::GetSystemTimeAsFileTime,
+    };
+    let (creation_time_100ns, _) = process_cpu_times(process_id)?;
+    if creation_time_100ns != expected_creation_time {
+        return None;
+    }
+    let mut now = FILETIME::default();
+    // SAFETY: now is writable FILETIME storage for the duration of the call.
+    unsafe {
+        GetSystemTimeAsFileTime(&mut now);
+    }
+    let age_100ns = filetime_to_u64(now).saturating_sub(creation_time_100ns);
+    Some(Duration::from_nanos(age_100ns.saturating_mul(100)))
+}
+
 fn process_has_access(process_id: u32, desired_access: u32) -> bool {
     // SAFETY: process_id came from a current snapshot and no inherited handle is requested.
     let process = unsafe { OpenProcess(desired_access, 0, process_id) };

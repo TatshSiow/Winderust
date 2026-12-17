@@ -272,7 +272,7 @@ fn cpu_dialog_body_height(ui: &Ui<'_>) -> f32 {
 }
 
 fn read_topology(ui: &mut Ui<'_>, message: &'static str) -> Result<CpuTopology, String> {
-    crate::cpu_allocation::processor_topology().inspect_err(|error| {
+    crate::application::cpu_placement_presets::processor_topology().inspect_err(|error| {
         notifications::warning(ui, t!(message, error = error));
     })
 }

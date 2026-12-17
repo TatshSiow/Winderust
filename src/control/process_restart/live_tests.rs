@@ -9,8 +9,8 @@ use crate::{
         process::ControlOwner,
     },
     cpu_topology::CpuSelection,
-    features::cpu_control::cpu_allocation::processor_topology,
     foreground::{capture_process_action_target, list_processes_with_paths},
+    platform::windows::cpu_allocation::topology::processor_topology,
 };
 use std::{
     fs,

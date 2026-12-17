@@ -95,7 +95,7 @@ impl AdaptiveEngineProcessManager {
                 .zip(state.last_usage_tenths)
                 .filter(|_| audio_process_ids.is_some_and(|playing| !playing.contains(process_id)));
             let Some(((sample, creation_time), usage)) = pressure_sample else {
-                state.pressure_restraint = PressureRestraintEpisode::default();
+                state.pressure_restraint.reset();
                 return true;
             };
             if priority_efficiency_controller.adaptive_restraint_restore_pending(
@@ -103,11 +103,11 @@ impl AdaptiveEngineProcessManager {
                 creation_time,
                 Path::new(executable_path),
             ) {
-                state.pressure_restraint = PressureRestraintEpisode::default();
+                state.pressure_restraint.reset();
                 return true;
             }
             if placement_only
-                && state.pressure_restraint.selected_since.is_some()
+                && state.pressure_restraint.is_selected()
                 && cpu_allocation_coordinator
                     .verified_adaptive_episode_placement(&ProcessTargetKey::new(
                         *process_id,
@@ -116,13 +116,13 @@ impl AdaptiveEngineProcessManager {
                     ))
                     .is_none()
             {
-                state.pressure_restraint = PressureRestraintEpisode::default();
+                state.pressure_restraint.reset();
             }
             if state
                 .pressure_restraint
                 .qualifies(settings, sample.sampled_at, usage)
             {
-                let selected = state.pressure_restraint.selected_since.is_some();
+                let selected = state.pressure_restraint.is_selected();
                 let score = candidate_score(usage, selected);
                 samples.restraint.push((
                     score,

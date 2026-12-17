@@ -40,7 +40,7 @@ fn power_only_reads_exact_native_cpu_counters_without_the_control_catalogue() {
 fn adaptive_engine_requests_the_process_list_only_after_foreground_pressure() {
     use crate::{
         config::AdaptiveEngineProcessSettings,
-        features::cpu_control::adaptive_engine_process::{
+        runtime::automation::adaptive_engine::{
             AdaptiveEngineProcessManager, AdaptiveEngineProcessUpdate,
         },
     };
@@ -117,7 +117,7 @@ fn adaptive_engine_skips_foreground_reads_only_during_known_quiet_system_pressur
             AdaptiveEngineProcessSettings,
             AdaptivePressureSource::{Either, System},
         },
-        features::cpu_control::adaptive_engine_process::{
+        runtime::automation::adaptive_engine::{
             AdaptiveEngineProcessManager, AdaptiveEngineProcessUpdate,
         },
     };
@@ -188,7 +188,7 @@ fn adaptive_engine_skips_foreground_reads_only_during_known_quiet_system_pressur
 fn adaptive_engine_reuses_the_catalogue_only_for_known_system_pressure() {
     use crate::{
         config::{AdaptiveEngineProcessSettings, AdaptivePressureSource},
-        features::cpu_control::adaptive_engine_process::{
+        runtime::automation::adaptive_engine::{
             AdaptiveEngineProcessManager, AdaptiveEngineProcessUpdate,
         },
     };
@@ -297,7 +297,7 @@ fn adaptive_engine_only_enriches_catalogue_for_an_enabled_path_exclusion() {
         config::{
             AdaptiveEngineExclusionRule, AdaptiveEngineProcessSettings, AdaptivePressureSource,
         },
-        features::cpu_control::adaptive_engine_process::{
+        runtime::automation::adaptive_engine::{
             AdaptiveEngineProcessManager, AdaptiveEngineProcessUpdate,
         },
     };
@@ -351,7 +351,7 @@ fn adaptive_engine_only_enriches_catalogue_for_an_enabled_path_exclusion() {
 fn adaptive_service_protection_reads_only_during_pressure_and_pauses_on_failure() {
     use crate::{
         config::{AdaptiveEngineProcessSettings, AdaptivePressureSource},
-        features::cpu_control::adaptive_engine_process::{
+        runtime::automation::adaptive_engine::{
             AdaptiveEngineProcessManager, AdaptiveEngineProcessUpdate,
         },
     };
@@ -406,9 +406,10 @@ fn adaptive_service_protection_reads_only_during_pressure_and_pauses_on_failure(
 #[test]
 fn idle_restraint_still_scans_for_independently_enabled_placement() {
     use crate::{
+        adaptive_engine_process::RestraintIdlePause,
         config::AdaptiveEngineProcessSettings,
-        features::cpu_control::adaptive_engine_process::{
-            AdaptiveEngineProcessManager, AdaptiveEngineProcessUpdate, RestraintIdlePause,
+        runtime::automation::adaptive_engine::{
+            AdaptiveEngineProcessManager, AdaptiveEngineProcessUpdate,
         },
     };
     use std::time::Duration;

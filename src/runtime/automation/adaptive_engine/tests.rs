@@ -1,5 +1,51 @@
+use super::restraint::select_restraint_candidates;
 use super::*;
-use crate::config::AdaptiveEngineProcessSettings;
+use crate::config::{AdaptiveEngineProcessSettings, AdaptivePressureSource};
+use crate::{
+    config::{BackgroundProcessorSelection, CpuAllocationMethod},
+    cpu_allocation::{LogicalProcessorInfo, LogicalProcessorKind},
+    runtime::observations::process_cpu_demand_percent,
+};
+
+#[test]
+fn demand_estimates_use_a_bounded_count_only_without_group_zero_evidence() {
+    use crate::cpu_topology::{CpuTopology, LogicalProcessor, ProcessorGroup, ProcessorId};
+    let mut reads = ObservationSources {
+        cpu_topology: || Ok(crate::cpu_topology::test_topology()),
+        logical_processor_count: || panic!("a verified layout must not request the estimate"),
+        ..Default::default()
+    };
+    assert_eq!(demand_processors(&reads).len(), 64);
+
+    reads.cpu_topology = || Err("unavailable".into());
+    reads.logical_processor_count = || 0;
+    assert_eq!(demand_processors(&reads).len(), 1);
+    reads.cpu_topology = || {
+        let id = ProcessorId {
+            group: 1,
+            number: 0,
+        };
+        Ok(CpuTopology::new(
+            vec![LogicalProcessor {
+                id,
+                core: id,
+                efficiency_class: 1,
+            }],
+            vec![ProcessorGroup {
+                number: 1,
+                active_mask: 1,
+            }],
+            vec![],
+            vec![],
+        )
+        .unwrap())
+    };
+    reads.logical_processor_count = || 128;
+    let estimate = demand_processors(&reads);
+    assert_eq!(estimate.len(), 64);
+    assert_eq!(estimate[63].index, 63);
+    assert_eq!(estimate[63].kind, LogicalProcessorKind::Standard);
+}
 
 fn observed_process(id: u32) -> ProcessInfo {
     ProcessInfo {
@@ -142,16 +188,14 @@ fn missing_placement_selection_cancels_the_hold_before_preflight() {
         ..Default::default()
     });
     assert!(samples.sample(0, 0).is_none());
-    samples
+    let episode = &mut samples
         .manager
         .tracked_processes
         .get_mut(&42)
         .unwrap()
-        .pressure_restraint = PressureRestraintEpisode {
-        hot_since: Some(samples.started_at),
-        selected_since: Some(samples.started_at),
-        below_since: None,
-    };
+        .pressure_restraint;
+    assert!(!episode.qualifies(&samples.settings, samples.started_at, 1000));
+    episode.mark_selected(samples.started_at);
     let candidate = ProcessControlTarget::automatic(
         42,
         "worker.exe".to_owned(),
@@ -179,34 +223,7 @@ fn missing_placement_selection_cancels_the_hold_before_preflight() {
     assert_eq!(result.skipped_processes, 0);
     assert_eq!(failures.count, 0);
     let episode = &samples.manager.tracked_processes[&42].pressure_restraint;
-    assert!(episode.hot_since.is_none() && episode.selected_since.is_none());
-}
-
-#[test]
-fn zone_status_distinguishes_fallback_from_failed_restoration() {
-    let mut generation = cpu_allocation::CpuAllocationGeneration {
-        snapshot: Default::default(),
-        zone_counts: None,
-        fallback_count: 3,
-        zone_failure: cpu_allocation::ZoneAllocationFailure::Overridden,
-    };
-    let mut zones = DynamicResourceZoneSnapshot {
-        foreground_processors: 4,
-        background_processors: 2,
-        ..Default::default()
-    };
-    zones.record_allocation(&generation, true, true);
-    assert_eq!(zones.status, ZoneStatus::Overridden);
-    assert_eq!(zones.reason, "zone_foreground_unavailable");
-    assert_eq!(zones.background_limit_targets, 3);
-    assert_eq!(
-        (zones.foreground_processors, zones.background_processors),
-        (0, 0)
-    );
-    generation.snapshot.failed_processes = 1;
-    zones.record_allocation(&generation, true, true);
-    assert_eq!(zones.status, ZoneStatus::Degraded);
-    assert_eq!(zones.reason, "zone_retry");
+    assert_eq!(episode, &PressureRestraintEpisode::default());
 }
 
 #[test]
@@ -330,41 +347,6 @@ fn sampling_forgets_excluded_visible_and_reused_processes() {
 }
 
 #[test]
-fn placement_skips_unused_load_and_reports_missing_zone_topology() {
-    let mut settings = AdaptiveEngineProcessSettings {
-        cpu_allocation_method: CpuAllocationMethod::ReduceAffinity,
-        background_processor_selection: BackgroundProcessorSelection::LeastUsed,
-        ..Default::default()
-    };
-    let limit_only = PlacementPolicies {
-        limit: true,
-        zones: false,
-    };
-    assert!(!limit_only.needs_load(&settings));
-    settings.cpu_allocation_method = CpuAllocationMethod::CpuSetsSoft;
-    assert!(limit_only.needs_load(&settings));
-    settings
-        .dynamic_resource_zone_settings
-        .background_processor_selection = BackgroundProcessorSelection::AllCoresNoSmt;
-    let zones_only = PlacementPolicies {
-        limit: false,
-        zones: true,
-    };
-    assert!(!zones_only.needs_load(&settings));
-    let mut status = DynamicResourceZoneSnapshot::default();
-    let selections = AdaptiveEngineProcessManager::default().placement_selections(
-        &settings,
-        Some(Err("topology missing")),
-        zones_only,
-        false,
-        &mut status,
-    );
-    assert!(selections.limit.is_none() && selections.zones.is_none());
-    assert_eq!(selections.error.as_deref(), Some("topology missing"));
-    assert_eq!(status.status, ZoneStatus::Unavailable);
-}
-
-#[test]
 fn repeated_failures_suppress_future_adaptive_engine_process_attempts_once() {
     let mut manager = AdaptiveEngineProcessManager::default();
     let mut log = ActionLog::new(8);
@@ -386,22 +368,6 @@ fn repeated_failures_suppress_future_adaptive_engine_process_attempts_once() {
 }
 
 #[test]
-fn focus_and_launch_profile_window_includes_new_processes_only() {
-    assert!(process_age_in_focus_and_launch_window(
-        Duration::from_secs(2),
-        FOCUS_AND_LAUNCH_PROFILE_WINDOW,
-    ));
-    assert!(process_age_in_focus_and_launch_window(
-        FOCUS_AND_LAUNCH_PROFILE_WINDOW,
-        FOCUS_AND_LAUNCH_PROFILE_WINDOW,
-    ));
-    assert!(!process_age_in_focus_and_launch_window(
-        FOCUS_AND_LAUNCH_PROFILE_WINDOW + Duration::from_millis(1),
-        FOCUS_AND_LAUNCH_PROFILE_WINDOW,
-    ));
-}
-
-#[test]
 fn process_guard_controls_background_restraint_independently_of_focus_protection() {
     let name = "audiodg.exe";
     let mut guard = ProcessGuardSettings::default();
@@ -413,26 +379,6 @@ fn process_guard_controls_background_restraint_independently_of_focus_protection
     assert!(skip(&guard, true));
     guard.set_enabled(name, true);
     assert!(skip(&guard, false));
-}
-
-#[test]
-fn foreground_skip_matches_pid_or_process_group() {
-    let foreground_group = BTreeSet::from([42, 43]);
-    assert!(should_skip_foreground_process(
-        42,
-        Some(42),
-        &foreground_group
-    ));
-    assert!(should_skip_foreground_process(
-        43,
-        Some(42),
-        &foreground_group
-    ));
-    assert!(!should_skip_foreground_process(
-        99,
-        Some(42),
-        &foreground_group
-    ));
 }
 
 #[test]
@@ -457,14 +403,14 @@ fn observed_window_owner_is_protected_without_an_executable_image() {
         process(45, Some(r"C:\Apps\Foreground\app.exe")),
         process(pathless_id, None),
     ];
-    let windows = Arc::new(BTreeSet::from([42, 45, pathless_id]));
+    let window_ids = Arc::new(BTreeSet::from([42, 45, pathless_id]));
     let mut executable_paths = BTreeMap::new();
     assert_eq!(
         visible_window_group_ids(
             &CycleObservations::default(),
             &processes,
             &BTreeSet::from([45]),
-            &windows,
+            &window_ids,
             &mut executable_paths,
         ),
         BTreeSet::from([42, 43, pathless_id])
@@ -722,60 +668,6 @@ fn unused_foreground_override_does_not_reset_system_pressure() {
 }
 
 #[test]
-fn adaptive_engine_process_selects_highest_scored_candidates() {
-    let max_targeted = 6;
-    let candidates = (0..=u32::from(max_targeted))
-        .map(|process_id| AdaptiveEngineProcessCandidate {
-            process_id,
-            decision: AdaptiveEngineProcessDecision::LimitProcessors,
-            usage_tenths: Some(process_id as u16),
-            score: process_id,
-        })
-        .collect::<Vec<_>>();
-
-    let selected = select_adaptive_engine_process_candidates(candidates, max_targeted, true, None);
-
-    assert_eq!(selected.len(), usize::from(max_targeted));
-    assert!(!selected.iter().any(|candidate| candidate.process_id == 0));
-}
-
-#[test]
-fn background_placement_ranking_matches_full_order_at_each_cap() {
-    for scores in [
-        vec![700; 64],
-        (0..64).collect(),
-        (0..64).rev().collect(),
-        (0..64).map(|id| (id * 19) % 7).collect(),
-        // A sorted prefix alone is insufficient when the last row outranks it.
-        [vec![200; 63], vec![900]].concat(),
-    ] {
-        let mut expected = (0..scores.len()).collect::<Vec<_>>();
-        expected.sort_by_key(|&id| (Reverse(scores[id]), id));
-        for cap in [0, 1, 4, 8, 31, 32, 33, 64, 80] {
-            let candidates = scores
-                .iter()
-                .enumerate()
-                .map(|(id, &score)| AdaptiveEngineProcessCandidate {
-                    process_id: id as u32,
-                    decision: AdaptiveEngineProcessDecision::LimitProcessors,
-                    score,
-                    usage_tenths: Some(score as u16),
-                })
-                .collect();
-            let selected = select_adaptive_engine_process_candidates(candidates, cap, true, None);
-            assert_eq!(
-                selected
-                    .iter()
-                    .map(|c| c.process_id as usize)
-                    .collect::<Vec<_>>(),
-                expected[..usize::from(cap.max(1)).min(expected.len())],
-                "cap {cap}, scores {scores:?}",
-            );
-        }
-    }
-}
-
-#[test]
 fn background_placement_uses_current_sample_identity_and_preserves_cooldown() {
     let mut samples = AdaptiveCpuObservations::new(AdaptiveEngineProcessSettings {
         limit_background_processors_enabled: true,
@@ -886,214 +778,6 @@ fn restraint_limit_counts_accepted_targets_and_preserves_exact_samples() {
 }
 
 #[test]
-fn independent_placement_cap_skips_candidates_that_would_take_no_action() {
-    for (limiter_available, decision) in [
-        (true, AdaptiveEngineProcessDecision::LowerPriority),
-        (false, AdaptiveEngineProcessDecision::LimitProcessors),
-    ] {
-        let candidates = vec![
-            AdaptiveEngineProcessCandidate {
-                process_id: 1,
-                decision,
-                usage_tenths: Some(790),
-                score: 1_200,
-            },
-            AdaptiveEngineProcessCandidate {
-                process_id: 2,
-                decision: AdaptiveEngineProcessDecision::LimitProcessors,
-                usage_tenths: Some(810),
-                score: 810,
-            },
-        ];
-        let selected =
-            select_adaptive_engine_process_candidates(candidates, 1, limiter_available, Some(80));
-        assert_eq!(selected.len(), 1);
-        assert_eq!(selected[0].process_id, 2);
-    }
-}
-
-#[test]
-fn adaptive_engine_process_selection_can_replace_cooler_selected_process() {
-    let now = Instant::now();
-    let selected = AdaptiveEngineProcessProcess {
-        executable_path: r"C:\Apps\selected.exe".to_owned(),
-        creation_time: 1,
-        tier: AdaptiveEngineProcessTier::Background,
-        previous_cpu_time: None,
-        last_usage_tenths: Some(100),
-        pressure_restraint: PressureRestraintEpisode::default(),
-        below_since: None,
-        active_since: Some(now - Duration::from_secs(60)),
-        selected: true,
-    };
-    let hotter = AdaptiveEngineProcessProcess {
-        executable_path: r"C:\Apps\hotter.exe".to_owned(),
-        creation_time: 2,
-        tier: AdaptiveEngineProcessTier::Background,
-        previous_cpu_time: None,
-        last_usage_tenths: Some(900),
-        pressure_restraint: PressureRestraintEpisode::default(),
-        below_since: None,
-        active_since: Some(now),
-        selected: false,
-    };
-
-    let selected = select_adaptive_engine_process_candidates(
-        vec![
-            adaptive_engine_process_candidate(
-                1,
-                &selected,
-                AdaptiveEngineProcessDecision::LimitProcessors,
-            ),
-            adaptive_engine_process_candidate(
-                2,
-                &hotter,
-                AdaptiveEngineProcessDecision::LimitProcessors,
-            ),
-        ],
-        1,
-        true,
-        None,
-    );
-
-    assert_eq!(selected[0].process_id, 2);
-}
-
-#[test]
-fn adaptive_engine_process_candidate_score_uses_only_cpu_and_selection_stickiness() {
-    let now = Instant::now();
-    let process = |selected| AdaptiveEngineProcessProcess {
-        executable_path: r"C:\Apps\worker.exe".to_owned(),
-        creation_time: 1,
-        tier: AdaptiveEngineProcessTier::Background,
-        previous_cpu_time: None,
-        last_usage_tenths: Some(100),
-        pressure_restraint: PressureRestraintEpisode::default(),
-        below_since: None,
-        active_since: Some(now),
-        selected,
-    };
-
-    let first = adaptive_engine_process_candidate(
-        1,
-        &process(false),
-        AdaptiveEngineProcessDecision::LowerPriority,
-    );
-    let repeated = adaptive_engine_process_candidate(
-        1,
-        &process(false),
-        AdaptiveEngineProcessDecision::LowerPriority,
-    );
-
-    assert_eq!(first.score, repeated.score);
-    let selected = adaptive_engine_process_candidate(
-        1,
-        &process(true),
-        AdaptiveEngineProcessDecision::LowerPriority,
-    );
-    assert_eq!(selected.score, first.score + SELECTION_STICKINESS_TENTHS);
-}
-
-#[test]
-fn limit_background_processors_is_immediate_for_background_only() {
-    let settings = AdaptiveEngineProcessSettings {
-        cpu_pressure_restraint_enabled: true,
-        limit_background_processors_enabled: true,
-        ..Default::default()
-    };
-
-    assert_eq!(
-        adaptive_engine_process_process_decision(
-            &settings,
-            AdaptiveEngineProcessTier::VisibleWindow
-        ),
-        AdaptiveEngineProcessDecision::LowerPriority
-    );
-    assert_eq!(
-        adaptive_engine_process_process_decision(&settings, AdaptiveEngineProcessTier::Background),
-        AdaptiveEngineProcessDecision::LimitProcessors
-    );
-
-    let priority_only = AdaptiveEngineProcessSettings {
-        limit_background_processors_enabled: false,
-        ..settings
-    };
-    assert_eq!(
-        adaptive_engine_process_process_decision(
-            &priority_only,
-            AdaptiveEngineProcessTier::Background
-        ),
-        AdaptiveEngineProcessDecision::LowerPriority
-    );
-}
-
-#[test]
-fn load_aware_core_mask_picks_low_load_standard_processors() {
-    let processors = vec![
-        LogicalProcessorInfo {
-            index: 0,
-            core_index: 0,
-            kind: LogicalProcessorKind::Standard,
-            efficiency_class: 0,
-        },
-        LogicalProcessorInfo {
-            index: 1,
-            core_index: 1,
-            kind: LogicalProcessorKind::Standard,
-            efficiency_class: 0,
-        },
-        LogicalProcessorInfo {
-            index: 2,
-            core_index: 2,
-            kind: LogicalProcessorKind::Standard,
-            efficiency_class: 0,
-        },
-        LogicalProcessorInfo {
-            index: 3,
-            core_index: 3,
-            kind: LogicalProcessorKind::Standard,
-            efficiency_class: 0,
-        },
-    ];
-    let usages = vec![80.0, 10.0, 70.0, 20.0];
-
-    let mask = load_aware_limited_core_mask(&processors, &usages, 50, None).unwrap();
-
-    assert_eq!(mask, 0b1010);
-}
-
-#[test]
-fn scoped_placement_waits_for_a_meaningful_load_improvement() {
-    let processors: [_; 4] = std::array::from_fn(|index| LogicalProcessorInfo {
-        index,
-        core_index: index,
-        kind: LogicalProcessorKind::Standard,
-        efficiency_class: 0,
-    });
-    let mut manager = AdaptiveEngineProcessManager::default();
-    let start = Instant::now();
-    let mut select = |percent, usages: [f32; 4], elapsed_ms| {
-        manager.load_aware_cpu_allocation_mask(
-            percent,
-            None,
-            CpuAllocationPolicy::ScopedRestraint,
-            &processors,
-            &usages,
-            start + Duration::from_millis(elapsed_ms),
-        )
-    };
-    let first_pair_is_cooler = [5.0, 5.0, 35.0, 35.0];
-    let second_pair_is_cooler = [35.0, 35.0, 5.0, 5.0];
-
-    assert_eq!(select(50, first_pair_is_cooler, 0), Some(0b0011));
-    assert_eq!(select(50, second_pair_is_cooler, 2_999), Some(0b0011));
-    assert_eq!(select(50, [10.0, 10.0, 5.0, 5.0], 3_000), Some(0b0011));
-    assert_eq!(select(50, second_pair_is_cooler, 3_001), Some(0b1100));
-    assert_eq!(select(50, first_pair_is_cooler, 3_002), Some(0b1100));
-    assert_eq!(select(25, first_pair_is_cooler, 3_003), Some(0b0001));
-}
-
-#[test]
 fn processor_limiting_detects_pressure_without_priority_restraint() {
     let settings = AdaptiveEngineProcessSettings {
         cpu_pressure_restraint_enabled: false,
@@ -1107,200 +791,6 @@ fn processor_limiting_detects_pressure_without_priority_restraint() {
         None,
         Some(70.0)
     ));
-}
-
-#[test]
-fn dynamic_resource_zones_keep_foreground_and_background_disjoint() {
-    assert_eq!(dynamic_background_zone_percent(75), 25);
-    assert_eq!(dynamic_background_zone_percent(100), 1);
-    assert_eq!(
-        dynamic_resource_zone_masks(0xFFFF, 0xF000),
-        Some((0x0FFF, 0xF000))
-    );
-    assert_eq!(dynamic_resource_zone_masks(0xFFFF, 0xFFFF), None);
-    assert_eq!(dynamic_resource_zone_masks(0xFFFF, 0), None);
-}
-
-#[test]
-fn load_aware_core_mask_respects_all_performance_and_efficiency_pools() {
-    let processors = vec![
-        LogicalProcessorInfo {
-            index: 0,
-            core_index: 0,
-            kind: LogicalProcessorKind::Performance,
-            efficiency_class: 1,
-        },
-        LogicalProcessorInfo {
-            index: 1,
-            core_index: 1,
-            kind: LogicalProcessorKind::Efficiency,
-            efficiency_class: 0,
-        },
-        LogicalProcessorInfo {
-            index: 2,
-            core_index: 2,
-            kind: LogicalProcessorKind::Efficiency,
-            efficiency_class: 0,
-        },
-        LogicalProcessorInfo {
-            index: 3,
-            core_index: 3,
-            kind: LogicalProcessorKind::Performance,
-            efficiency_class: 1,
-        },
-    ];
-    let usages = vec![1.0, 90.0, 10.0, 2.0];
-
-    assert_eq!(
-        load_aware_limited_core_mask(&processors, &usages, 50, None),
-        Some(0b1001)
-    );
-    assert_eq!(
-        load_aware_limited_core_mask(
-            &processors,
-            &usages,
-            50,
-            Some(LogicalProcessorKind::Performance),
-        ),
-        Some(0b0001)
-    );
-    assert_eq!(
-        load_aware_limited_core_mask(
-            &processors,
-            &usages,
-            50,
-            Some(LogicalProcessorKind::Efficiency),
-        ),
-        Some(0b0100)
-    );
-    assert_eq!(
-        load_aware_limited_core_mask(
-            &processors,
-            &usages,
-            100,
-            Some(LogicalProcessorKind::Performance),
-        ),
-        Some(0b1001)
-    );
-    assert_eq!(
-        load_aware_limited_core_mask(
-            &processors,
-            &usages,
-            100,
-            Some(LogicalProcessorKind::Efficiency),
-        ),
-        Some(0b0110)
-    );
-}
-
-#[test]
-fn processor_selection_resolves_topology_and_custom_masks() {
-    let processors = vec![
-        LogicalProcessorInfo {
-            index: 0,
-            core_index: 0,
-            kind: LogicalProcessorKind::Performance,
-            efficiency_class: 1,
-        },
-        LogicalProcessorInfo {
-            index: 1,
-            core_index: 0,
-            kind: LogicalProcessorKind::Performance,
-            efficiency_class: 1,
-        },
-        LogicalProcessorInfo {
-            index: 2,
-            core_index: 1,
-            kind: LogicalProcessorKind::Efficiency,
-            efficiency_class: 0,
-        },
-        LogicalProcessorInfo {
-            index: 3,
-            core_index: 2,
-            kind: LogicalProcessorKind::Efficiency,
-            efficiency_class: 0,
-        },
-    ];
-
-    assert_eq!(
-        selected_background_processor_mask(
-            &processors,
-            BackgroundProcessorSelection::EfficiencyCores,
-            &CpuSelection::default(),
-            &crate::cpu_topology::test_topology(),
-        ),
-        Some(0b1100)
-    );
-    assert_eq!(
-        selected_background_processor_mask(
-            &processors,
-            BackgroundProcessorSelection::AllCoresNoSmt,
-            &CpuSelection::default(),
-            &crate::cpu_topology::test_topology(),
-        ),
-        Some(0b1101)
-    );
-    assert_eq!(
-        selected_background_processor_mask(
-            &processors,
-            BackgroundProcessorSelection::Custom,
-            &crate::cpu_topology::test_selection(0b10010),
-            &crate::cpu_topology::test_topology(),
-        ),
-        None
-    );
-}
-
-#[test]
-fn saved_custom_processors_require_their_topology_while_current_topology_presets_remain_available()
-{
-    let original = crate::cpu_topology::test_topology();
-    let mut members = original.processors().to_vec();
-    members[0].efficiency_class = 1;
-    let changed =
-        CpuTopology::new(members, original.groups().to_vec(), Vec::new(), Vec::new()).unwrap();
-    let processors = cpu_allocation::logical_processors_for_group_zero(&changed);
-    let saved = CpuSelection::from_group_zero_mask(&original, 3).unwrap();
-    assert!(saved_processor_selection_error(
-        BackgroundProcessorSelection::Custom,
-        &saved,
-        Ok(&changed)
-    )
-    .is_some());
-    assert_eq!(
-        selected_background_processor_mask(
-            &processors,
-            BackgroundProcessorSelection::Custom,
-            &saved,
-            &changed
-        ),
-        None
-    );
-    assert_eq!(
-        selected_background_processor_mask(
-            &processors,
-            BackgroundProcessorSelection::PerformanceCores,
-            &saved,
-            &changed
-        ),
-        Some(1)
-    );
-    assert!(saved_processor_selection_error(
-        BackgroundProcessorSelection::PerformanceCores,
-        &saved,
-        Err("topology unavailable")
-    )
-    .is_some());
-    let reviewed = saved.rebind(&changed).unwrap();
-    assert_eq!(
-        selected_background_processor_mask(
-            &processors,
-            BackgroundProcessorSelection::Custom,
-            &reviewed,
-            &changed
-        ),
-        Some(3)
-    );
 }
 
 #[test]
@@ -1327,68 +817,6 @@ struct AdaptiveCpuObservations {
     path: &'static str,
     creation_time: u64,
     tier: AdaptiveEngineProcessTier,
-}
-
-#[test]
-fn pressure_restraint_requires_sustained_hot_samples_and_clears_after_cooling() {
-    let settings = AdaptiveEngineProcessSettings {
-        background_app_cpu_threshold_percent: 30,
-        cpu_recovery_threshold_percent: 10,
-        reaction_time_ms: 500,
-        restraint_trigger_time_ms: 1_500,
-        minimum_restraint_time_ms: 2_100,
-        cpu_recovery_time_seconds: 1,
-        ..Default::default()
-    };
-    let start = Instant::now();
-    let at = |millis| start + Duration::from_millis(millis);
-    let mut episode = PressureRestraintEpisode::default();
-
-    assert!(!episode.qualifies(&settings, at(0), 600));
-    assert!(!episode.qualifies(&settings, at(500), 0));
-    assert!(!episode.qualifies(&settings, at(1000), 600));
-    assert!(!episode.qualifies(&settings, at(1500), 600));
-    assert!(!episode.qualifies(&settings, at(2000), 600));
-    assert!(!episode.qualifies(&settings, at(2499), 600));
-    assert!(episode.qualifies(&settings, at(2500), 600));
-    episode.selected_since = Some(at(2500));
-
-    assert!(episode.qualifies(&settings, at(3000), 0));
-    assert!(episode.qualifies(&settings, at(3500), 0));
-    assert!(episode.qualifies(&settings, at(4000), 600));
-    assert!(episode.qualifies(&settings, at(4500), 0));
-    assert!(episode.qualifies(&settings, at(4599), 0));
-    assert!(episode.below_since.is_none());
-    assert!(episode.qualifies(&settings, at(4600), 0));
-    assert_eq!(episode.below_since, Some(at(4600)));
-    assert!(episode.qualifies(&settings, at(5599), 0));
-    assert!(!episode.qualifies(&settings, at(5600), 0));
-    assert!(!episode.qualifies(&settings, at(6000), 600));
-}
-
-#[test]
-fn elapsed_restraint_cap_releases_hot_process_and_requires_new_hot_interval() {
-    let mut settings = AdaptiveEngineProcessSettings {
-        minimum_restraint_time_ms: 1_000,
-        restraint_trigger_time_ms: 500,
-        ..Default::default()
-    };
-    let start = Instant::now();
-    let at = |millis| start + Duration::from_millis(millis);
-    let mut episode = PressureRestraintEpisode::default();
-
-    assert!(!episode.qualifies(&settings, at(0), 1000));
-    assert!(episode.qualifies(&settings, at(500), 1000));
-    episode.selected_since = Some(at(500));
-    assert!(episode.qualifies(&settings, at(2000), 1000));
-    // A live cap uses the elapsed time of the current claim.
-    settings.maximum_restraint_time_ms = 2_100;
-    assert!(episode.qualifies(&settings, at(2599), 1000));
-    assert!(!episode.qualifies(&settings, at(2600), 1000));
-    assert!(episode.selected_since.is_none());
-    assert!(!episode.qualifies(&settings, at(2700), 1000));
-    assert!(!episode.qualifies(&settings, at(3199), 1000));
-    assert!(episode.qualifies(&settings, at(3200), 1000));
 }
 
 #[test]
@@ -1446,33 +874,6 @@ fn scoped_placement_requires_current_verified_priority_on_the_exact_process() {
     assert_eq!(target.process_id, current.id);
     assert_eq!(target.creation_time, current.creation_time);
     assert_eq!(Path::new(&target.executable_path), current.executable_path);
-}
-
-#[test]
-fn restraint_idle_pause_distinguishes_inactivity_from_unavailable_input() {
-    let mut settings = AdaptiveEngineProcessSettings {
-        cpu_pressure_restraint_enabled: true,
-        pause_restraint_when_idle: true,
-        restraint_idle_timeout_seconds: 30,
-        ..Default::default()
-    };
-    assert_eq!(
-        RestraintIdlePause::detect(&settings, Some(Duration::from_millis(29_999))),
-        None
-    );
-    assert_eq!(
-        RestraintIdlePause::detect(&settings, Some(Duration::from_secs(30))),
-        Some(RestraintIdlePause::Idle)
-    );
-    assert_eq!(
-        RestraintIdlePause::detect(&settings, None),
-        Some(RestraintIdlePause::Unavailable)
-    );
-    settings.pause_restraint_when_idle = false;
-    assert_eq!(RestraintIdlePause::detect(&settings, None), None);
-    settings.pause_restraint_when_idle = true;
-    settings.cpu_pressure_restraint_enabled = false;
-    assert_eq!(RestraintIdlePause::detect(&settings, None), None);
 }
 
 impl AdaptiveCpuObservations {
@@ -1851,14 +1252,6 @@ fn zoning_alone_reads_pressure_and_masks_never_create_empty_partitions() {
 }
 
 #[test]
-fn foreground_capacity_is_not_held_by_stale_or_idle_background_demand() {
-    assert!(!fresh_background_competition(None, 4));
-    assert!(!fresh_background_competition(Some(0), 0));
-    assert!(!fresh_background_competition(Some(39), 4));
-    assert!(fresh_background_competition(Some(40), 4));
-}
-
-#[test]
 fn adaptive_engine_source_wait_clears_qualification_and_rearms_after_update() {
     let mut manager = AdaptiveEngineProcessManager::default();
     let mut allocation = CpuAllocationCoordinator::default();
@@ -1875,7 +1268,7 @@ fn adaptive_engine_source_wait_clears_qualification_and_rearms_after_update() {
     assert!(episode.qualifies(&settings, now + Duration::from_millis(250), 950));
     manager.tracked_processes.insert(
         42,
-        AdaptiveEngineProcessProcess {
+        TrackedProcess {
             executable_path: String::new(),
             creation_time: 1,
             tier: AdaptiveEngineProcessTier::Background,
@@ -2247,7 +1640,7 @@ fn native_restraint_placement_lifecycle(placement_only: bool) -> Result<(), Stri
         return Err("the affinity test needs at least two available processors".into());
     }
     let expected = 1_usize << baseline.trailing_zeros();
-    let topology = cpu_allocation::processor_topology()?;
+    let topology = (ObservationSources::default().cpu_topology)()?;
     let settings = AdaptiveEngineProcessSettings {
         cpu_pressure_restraint_enabled: true,
         restraint_priority: if placement_only {

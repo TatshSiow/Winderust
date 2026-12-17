@@ -203,7 +203,7 @@ fn await_assignment(
 #[test]
 #[ignore = "Changes only bounded private workers' CPU Sets; no scheduler, crash recovery, or performance proof"]
 fn native_producer_replans_complete_cohorts_and_restores_on_disable() {
-    let topology = cpu_allocation::processor_topology().unwrap();
+    let topology = (ObservationSources::default().cpu_topology)().unwrap();
     let cores: BTreeSet<_> = topology
         .processors()
         .iter()

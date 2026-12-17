@@ -1,4 +1,5 @@
 //! Drive each static placement owner from the current cycle's selection.
+use super::placement_generation::{cpu_allocation_action_log_context, CpuAllocationManager};
 use crate::{
     action_log::ActionLog,
     config::{CpuAllocationRule, CpuAllocationSettings, ProcessGuardSettings},
@@ -7,9 +8,8 @@ use crate::{
         process::ControlOwner,
     },
     cpu_allocation::{
-        cpu_allocation_action_log_context,
         selection::{select, Selection},
-        CpuAllocationManager, CpuAllocationMode, CpuAllocationSnapshot,
+        CpuAllocationMode, CpuAllocationSnapshot,
     },
     runtime::observations::CycleObservations,
 };
