@@ -9,9 +9,39 @@ pub(crate) enum HandoffFailure {
     OpenDenied,
     PriorityRead,
     PriorityRecheck,
+    SetterRejected,
+    ExternalDrift,
+    Compensated,
 }
 
 impl HandoffFailure {
+    fn priority_begins(self) -> usize {
+        match self {
+            Self::IdentityUnavailable | Self::OpenDenied | Self::PriorityRead => 1,
+            _ => 2,
+        }
+    }
+
+    fn pending_events(self) -> Vec<FakeEvent> {
+        let mut events = Vec::new();
+        if self == Self::Compensated {
+            events.extend([
+                Priority(7, ABOVE_NORMAL_PRIORITY_CLASS),
+                Priority(7, IDLE_PRIORITY_CLASS),
+            ]);
+        }
+        events.push(Power(7, baseline_power()));
+        events
+    }
+
+    fn baseline(failure: Option<Self>) -> u32 {
+        if failure == Some(Self::ExternalDrift) {
+            HIGH_PRIORITY_CLASS
+        } else {
+            NORMAL_PRIORITY_CLASS
+        }
+    }
+
     fn pending_opens(self, preserve: bool) -> &'static [bool] {
         // Local-only replacement, optional restoration and exit check, then power restoration.
         match (preserve, self) {
@@ -125,6 +155,18 @@ impl BlockedHandoffFixture {
             HandoffFailure::PriorityRead | HandoffFailure::PriorityRecheck => {
                 &mut platform.priority_query_failures
             }
+            HandoffFailure::SetterRejected => {
+                platform.fail_next_priority_apply = true;
+                return;
+            }
+            HandoffFailure::ExternalDrift => {
+                platform.priority_drift_on_begin = Some(HIGH_PRIORITY_CLASS);
+                return;
+            }
+            HandoffFailure::Compensated => {
+                platform.fail_after_priority_write = true;
+                return;
+            }
         };
         if preserve {
             // The first open and read must succeed before the controller elects to preserve.
@@ -143,18 +185,25 @@ impl BlockedHandoffFixture {
     ) -> Instant {
         let c = &self.0;
         let process = &c.platform.processes[&7];
-        let owned = &c.managed_priorities[&process.identity];
-        assert_eq!(owned.owner, ControlOwner::EfficiencyMode);
-        assert_eq!(owned.baseline, NORMAL_PRIORITY_CLASS);
-        assert_eq!(owned.expected, IDLE_PRIORITY_CLASS);
-        assert!(owned.ownership == PropertyOwnership::Verified);
-        assert_eq!(process.priority, IDLE_PRIORITY_CLASS);
-        let recheck = failure == HandoffFailure::PriorityRecheck;
-        assert_eq!(c.platform.priority_begins, 1 + usize::from(recheck));
+        if failure == HandoffFailure::ExternalDrift {
+            assert_eq!(process.priority, HIGH_PRIORITY_CLASS);
+            assert!(c.managed_priorities.is_empty());
+            assert_eq!(c.platform.relinquished_intents.get(), 1);
+        } else {
+            let owned = &c.managed_priorities[&process.identity];
+            assert_eq!(owned.owner, ControlOwner::EfficiencyMode);
+            assert_eq!(owned.baseline, NORMAL_PRIORITY_CLASS);
+            assert_eq!(owned.expected, IDLE_PRIORITY_CLASS);
+            assert!(owned.ownership == PropertyOwnership::Verified);
+            assert_eq!(process.priority, IDLE_PRIORITY_CLASS);
+            assert_eq!(c.platform.relinquished_intents.get(), 0);
+        }
+        assert_eq!(c.platform.priority_begins, failure.priority_begins());
+        assert!(!c.platform.fail_next_priority_apply && !c.platform.fail_after_priority_write);
         assert!(c.platform.priority_query_failures.is_empty());
         assert_eq!(c.platform.retained_intents.get(), 0);
         assert_eq!(c.platform.open_sessions, failure.pending_opens(preserve));
-        assert_eq!(c.platform.events, [Power(7, baseline_power())]);
+        assert_eq!(c.platform.events, failure.pending_events());
         let error = &c.efficiency_mode_release_failures().next().unwrap().error;
         assert!(matches!(
             (failure, error),
@@ -165,7 +214,11 @@ impl BlockedHandoffFixture {
                 HandoffFailure::OpenDenied,
                 ProcessControlError::AccessDenied(_)
             ) | (
-                HandoffFailure::PriorityRead | HandoffFailure::PriorityRecheck,
+                HandoffFailure::PriorityRead
+                    | HandoffFailure::PriorityRecheck
+                    | HandoffFailure::SetterRejected
+                    | HandoffFailure::ExternalDrift
+                    | HandoffFailure::Compensated,
                 ProcessControlError::Failed(_)
             )
         ));
@@ -174,17 +227,22 @@ impl BlockedHandoffFixture {
 
     pub(crate) fn assert_handoff_released(&mut self, failure: HandoffFailure, preserve: bool) {
         let c = &mut self.0;
-        assert_eq!(c.platform.open_sessions.pop(), Some(true));
+        let restores = failure != HandoffFailure::ExternalDrift;
+        let mut expected = failure.pending_events();
+        if restores {
+            expected.push(Priority(7, NORMAL_PRIORITY_CLASS));
+            assert_eq!(c.platform.open_sessions.pop(), Some(true));
+        }
+        assert_eq!(c.platform.events, expected);
+        assert_eq!(
+            c.platform.processes[&7].priority,
+            HandoffFailure::baseline(Some(failure))
+        );
         assert_eq!(c.platform.open_sessions, failure.pending_opens(preserve));
         assert_eq!(
-            c.platform.events,
-            [
-                Power(7, baseline_power()),
-                Priority(7, NORMAL_PRIORITY_CLASS)
-            ]
+            c.platform.priority_begins,
+            failure.priority_begins() + usize::from(restores)
         );
-        let recheck = failure == HandoffFailure::PriorityRecheck;
-        assert_eq!(c.platform.priority_begins, 2 + usize::from(recheck));
         assert!(!c.has_managed_state());
         assert!(c.priority_claims.is_empty());
         assert_eq!(c.release_retry_delay(Instant::now()), None);
@@ -203,7 +261,7 @@ impl BlockedHandoffFixture {
         c.platform.open_sessions.clear();
     }
 
-    pub(crate) fn assert_handed_off(&mut self, after_retry: bool) {
+    pub(crate) fn assert_handed_off(&mut self, failure: Option<HandoffFailure>) {
         let c = &mut self.0;
         let process = &c.platform.processes[&7];
         assert_eq!(process.priority, ABOVE_NORMAL_PRIORITY_CLASS);
@@ -211,10 +269,10 @@ impl BlockedHandoffFixture {
         assert!(c.managed_power.is_empty() && c.power_claims.is_empty());
         let owned = &c.managed_priorities[&process.identity];
         assert_eq!(owned.owner, ControlOwner::ProcessPriority);
-        assert_eq!(owned.baseline, NORMAL_PRIORITY_CLASS);
+        assert_eq!(owned.baseline, HandoffFailure::baseline(failure));
         assert_eq!(owned.expected, ABOVE_NORMAL_PRIORITY_CLASS);
         assert!(owned.ownership == PropertyOwnership::Verified);
-        if after_retry {
+        if failure.is_some() {
             assert_eq!(c.platform.open_sessions, [false]);
             assert_eq!(
                 c.platform.events,
@@ -230,19 +288,23 @@ impl BlockedHandoffFixture {
                 ]
             );
         }
-        assert_eq!(c.platform.priority_begins, if after_retry { 1 } else { 2 });
+        assert_eq!(
+            c.platform.priority_begins,
+            if failure.is_some() { 1 } else { 2 }
+        );
         c.platform.events.clear();
         c.platform.open_sessions.clear();
     }
 
-    pub(crate) fn assert_restored(&self) {
+    pub(crate) fn assert_restored(&self, failure: Option<HandoffFailure>) {
         let c = &self.0;
-        assert_eq!(c.platform.processes[&7].priority, NORMAL_PRIORITY_CLASS);
+        let baseline = HandoffFailure::baseline(failure);
+        assert_eq!(c.platform.processes[&7].priority, baseline);
         assert_eq!(c.platform.processes[&7].power, baseline_power());
         assert!(!c.has_managed_state());
         assert!(c.priority_claims.is_empty() && c.power_claims.is_empty());
         assert_eq!(c.release_retry_delay(Instant::now()), None);
         assert_eq!(c.platform.open_sessions, [true]);
-        assert_eq!(c.platform.events, [Priority(7, NORMAL_PRIORITY_CLASS)]);
+        assert_eq!(c.platform.events, [Priority(7, baseline)]);
     }
 }
