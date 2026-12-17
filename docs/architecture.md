@@ -391,9 +391,15 @@ and limits of source analysis.
   rule supplies the wake settings for that pass. `wake_activity.rs` samples
   audio and network activity. `app_suspension.rs` coordinates grace periods,
   temporary resumes, suspension requests and reporting.
+- [CPU Limiter policy](../src/features/cpu_control/cpu_limiter.rs) resolves per-tier caps,
+  rule specificity, power-profile equivalence and verified ancestry. Its [affinity policy](../src/features/cpu_control/cpu_limiter/affinity.rs)
+  evaluates eligibility, qualification, confirmed holds and cooldown. [Runtime](../src/runtime/automation/cpu_limiter.rs)
+  obtains evidence, dispatches duty targets and coordinates [affinity claims](../src/runtime/automation/cpu_limiter/affinity.rs)
+  through CPU Allocation. [Status values](../src/process_values/cpu_limiter.rs) are shared with the editor.
 - `src/control/suspension.rs` arbitrates [shared freeze transactions](windows-suspension.md#freeze-and-release).
   Feature managers handle rules, grace, wake and reporting. CPU time matches immediately.
-  `src/control/cpu_limiter.rs` owns one duty-cycle worker.
+  `src/control/cpu_limiter.rs` owns one duty-cycle worker. Host supplies the suspension
+  cleanup reporter at construction. Reports never release ownership or authorize a retry.
 - Under `src/platform/windows/`, `job.rs` manages creation, assignment and membership, `suspension.rs` owns the
   freeze layout and writer, and `cpu_limiter.rs` owns timer and command event.
 

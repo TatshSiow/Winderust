@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
+use crate::process_values::cpu_limiter::CpuLimiterActivation;
 use crate::{
     backend::crash_recovery,
     control::{
@@ -28,7 +29,7 @@ use crate::{
             CpuAllocationApplyOutcome, CpuAllocationClaim, CpuAllocationCoordinator,
             CpuAllocationRequest, CpuSetInventory,
         },
-        cpu_limiter::{CpuLimiterActivation, CpuLimiterController, CpuLimiterTarget},
+        cpu_limiter::{CpuLimiterController, CpuLimiterTarget},
         process::{open_process_for_set_information, ControlOwner},
         suspension::{SuspensionController, SuspensionTarget},
     },
@@ -51,7 +52,9 @@ const WORKER_LIFETIME: Duration = Duration::from_secs(30);
 const PASSES: usize = 4;
 const MAX_CAPTURE_SPAN_NS: u64 = 2_000_000;
 
-pub(super) fn run_if_requested() -> bool {
+pub(super) fn run_if_requested(
+    report_cleanup: crate::control::suspension::CleanupReporter,
+) -> bool {
     let args: Vec<_> = std::env::args_os().collect();
     match args.get(1).and_then(|arg| arg.to_str()) {
         Some("--cpu-limiter-benchmark-worker") => {
@@ -73,7 +76,7 @@ pub(super) fn run_if_requested() -> bool {
                 return true;
             };
             let path = Path::new(directory);
-            let result = run(path);
+            let result = run(path, report_cleanup);
             let status = match result {
                 Ok(()) => "ok".to_owned(),
                 Err(error) => format!("error: {error}"),
@@ -104,7 +107,10 @@ impl Condition {
     }
 }
 
-fn run(path: &Path) -> Result<(), String> {
+fn run(
+    path: &Path,
+    report_cleanup: crate::control::suspension::CleanupReporter,
+) -> Result<(), String> {
     if !path.is_dir() {
         return Err("Benchmark directory does not exist".to_owned());
     }
@@ -173,6 +179,7 @@ fn run(path: &Path) -> Result<(), String> {
             for multithreaded in workloads {
                 for condition in conditions {
                     let sample = run_case(
+                        report_cleanup,
                         &topology,
                         &own_process,
                         &mut baseline,
@@ -313,6 +320,7 @@ fn inspect_worker(worker: &Worker) -> Result<(SuspensionTarget, WinHandle, Place
 }
 
 fn run_case(
+    report_cleanup: crate::control::suspension::CleanupReporter,
     topology: &CpuTopology,
     own_process: &WinHandle,
     expected_baseline: &mut Option<Placement>,
@@ -355,7 +363,7 @@ fn run_case(
         return Err("Worker inherited placement changed between samples".to_owned());
     }
     *expected_baseline = Some(baseline.clone());
-    let suspension = Arc::new(Mutex::new(SuspensionController::default()));
+    let suspension = Arc::new(Mutex::new(SuspensionController::windows(report_cleanup)));
     let mut limiter = CpuLimiterController::new(Arc::clone(&suspension))?;
     let mut allocation = CpuAllocationCoordinator::default();
     let result = (|| {

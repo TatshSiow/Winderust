@@ -1,29 +1,28 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::{Duration, Instant},
-};
-
-use super::{eligible_process, has_affinity_rules, matching_rule, CpuLimiterSnapshot};
+//! Per-generation affinity qualification, minimum hold and cooldown.
 use crate::{
-    action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    config::{CpuLimiterAffinityLimit, CpuLimiterSettings, ProcessGuardSettings},
-    control::{
-        cpu_allocation::{
-            CpuAllocationApplyOutcome, CpuAllocationClaim, CpuAllocationCoordinator,
-            CpuAllocationRequest, CpuSetInventory,
-        },
-        cpu_limiter::CpuLimiterController,
-        process::{ControlOwner, ProcessControlTarget},
-        suspension::SuspensionTarget,
-    },
-    cpu::{process_cpu_time_percent, ProcessCpuSample},
-    foreground::{
-        process_list::verified_process_executable_path, sample_process_resources,
-        ProcessResourceSampling,
-    },
-    process_values::ProcessTargetKey,
-    runtime::observations::CycleObservations,
+    config::{CpuLimiterAffinityLimit, ProcessGuardSettings},
+    process_values::{cpu_limiter::CpuLimiterAffinityStatus, ProcessCpuSample, ProcessInfo},
+    runtime::observations::process_cpu_time_percent,
 };
+use std::time::{Duration, Instant};
+
+/// A retained duty claim still protects the target while its release is pending.
+pub(crate) fn blocked_status(
+    duty_owned: bool,
+    limit: &CpuLimiterAffinityLimit,
+    process: &ProcessInfo,
+    self_id: u32,
+    session: Option<u32>,
+    guard: &ProcessGuardSettings,
+) -> Option<CpuLimiterAffinityStatus> {
+    if duty_owned {
+        Some(CpuLimiterAffinityStatus::Shadowed)
+    } else if !limit.is_valid() || !super::eligible_process(process, self_id, session, guard) {
+        Some(CpuLimiterAffinityStatus::Unavailable)
+    } else {
+        None
+    }
+}
 
 const MAX_SAMPLE_GAP: Duration = Duration::from_secs(3);
 const MIN_HOLD: Duration = Duration::from_secs(10);
@@ -31,33 +30,7 @@ const RELEASE_SUSTAIN: Duration = Duration::from_secs(3);
 const COOLDOWN: Duration = Duration::from_secs(20);
 const RELEASE_THRESHOLD_FRACTION: f32 = 0.7;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum CpuLimiterAffinityStatus {
-    Qualifying,
-    CoolingDown,
-    Shadowed,
-    Unavailable,
-    Active(usize),
-    RestorationPending,
-}
-
-pub(crate) struct AffinityLimiterCycle<'a> {
-    pub(crate) settings: &'a CpuLimiterSettings,
-    pub(crate) process_guard: &'a ProcessGuardSettings,
-    pub(crate) enabled: bool,
-    pub(crate) allow_cross_session_process_control: bool,
-    pub(crate) duty_targets: Result<&'a BTreeSet<ProcessTargetKey>, &'a str>,
-    pub(crate) duty_controller: Option<&'a CpuLimiterController>,
-    pub(crate) observations: &'a mut CycleObservations,
-}
-
-#[derive(Default)]
-pub(crate) struct AffinityLimiter {
-    processes: BTreeMap<ProcessTargetKey, ObservedProcess>,
-    release_pending: bool,
-}
-
-struct ObservedProcess {
+pub(crate) struct ObservedProcess {
     rule: CpuLimiterAffinityLimit,
     previous_sample: Option<ProcessCpuSample>,
     phase: Phase,
@@ -76,13 +49,13 @@ enum Phase {
     CoolingDown(Instant, CpuLimiterAffinityStatus),
 }
 
-enum Decision {
+pub(crate) enum Decision {
     Wait(CpuLimiterAffinityStatus),
     Claim(Instant),
 }
 
 impl ObservedProcess {
-    fn new(rule: &CpuLimiterAffinityLimit) -> Self {
+    pub(crate) fn new(rule: &CpuLimiterAffinityLimit) -> Self {
         Self {
             rule: rule.clone(),
             previous_sample: None,
@@ -90,7 +63,11 @@ impl ObservedProcess {
         }
     }
 
-    fn observe(&mut self, current: ProcessCpuSample, logical_processors: usize) -> Decision {
+    pub(crate) fn observe(
+        &mut self,
+        current: ProcessCpuSample,
+        logical_processors: usize,
+    ) -> Decision {
         use CpuLimiterAffinityStatus::{CoolingDown, Qualifying};
 
         let now = current.sampled_at;
@@ -155,6 +132,39 @@ impl ObservedProcess {
         Decision::Wait(status)
     }
 
+    pub(crate) fn matches(&self, rule: &CpuLimiterAffinityLimit) -> bool {
+        self.rule == *rule
+    }
+
+    pub(crate) fn missing_sample(
+        &mut self,
+        owns_limit: bool,
+        now: impl FnOnce() -> Instant,
+    ) -> CpuLimiterAffinityStatus {
+        self.previous_sample = None;
+        self.phase = Phase::Qualifying;
+        if owns_limit {
+            self.cool_down(now(), CpuLimiterAffinityStatus::CoolingDown);
+            CpuLimiterAffinityStatus::CoolingDown
+        } else {
+            CpuLimiterAffinityStatus::Qualifying
+        }
+    }
+
+    pub(crate) fn reconcile(
+        &mut self,
+        since: Instant,
+        sampled_at: Instant,
+        status: CpuLimiterAffinityStatus,
+    ) {
+        match status {
+            CpuLimiterAffinityStatus::Active(count) => self.confirm(since, count),
+            _ => {
+                self.cool_down(sampled_at, status);
+            }
+        }
+    }
+
     fn confirm(&mut self, since: Instant, processors: usize) {
         if let Phase::Holding {
             processors: previous,
@@ -169,270 +179,6 @@ impl ObservedProcess {
                 processors,
             };
         }
-    }
-}
-
-impl AffinityLimiter {
-    pub(crate) fn update(
-        &mut self,
-        cycle: AffinityLimiterCycle<'_>,
-        coordinator: &mut CpuAllocationCoordinator,
-        log: &mut ActionLog,
-        snapshot: &mut CpuLimiterSnapshot,
-    ) {
-        let mut active = BTreeSet::new();
-        let mut statuses = Vec::new();
-        let was_observing = !self.processes.is_empty();
-        if cycle.enabled && has_affinity_rules(cycle.settings) {
-            if let Err(error) = self.evaluate(
-                cycle,
-                coordinator,
-                log,
-                snapshot,
-                &mut active,
-                &mut statuses,
-            ) {
-                self.processes.clear();
-                snapshot.last_error.get_or_insert(error);
-            }
-        } else {
-            self.processes.clear();
-        }
-        if was_observing
-            || !self.processes.is_empty()
-            || self.release_pending
-            || coordinator
-                .policy_managed_processes(ControlOwner::CpuLimiter)
-                .next()
-                .is_some()
-        {
-            let release = coordinator.release_policy_except(ControlOwner::CpuLimiter, &active);
-            for failure in release.failures {
-                let error = failure.error.to_string();
-                log.record(
-                    ActionLogFeature::CpuLimiter,
-                    Some(failure.process_id),
-                    failure.process_name,
-                    ActionLogResult::Failed,
-                    format!("Affinity restoration pending: {error}"),
-                );
-                snapshot.last_error.get_or_insert(error);
-            }
-            if !release.restored_owners.is_empty() {
-                log.record(
-                    ActionLogFeature::CpuLimiter,
-                    None,
-                    "CPU Limiter",
-                    ActionLogResult::Restored,
-                    "Released the temporary processor affinity limit.",
-                );
-            }
-        }
-        self.release_pending = false;
-        for identity in coordinator.policy_managed_processes(ControlOwner::CpuLimiter) {
-            if !active.contains(&identity.key()) {
-                self.release_pending = true;
-                let path = identity.executable_path.to_string_lossy().into_owned();
-                statuses.push((path.clone(), CpuLimiterAffinityStatus::RestorationPending));
-                snapshot.restore_pending_apps.push(path);
-            }
-        }
-        snapshot.release_pending |= self.release_pending;
-        snapshot.limited_processes += active.len();
-        statuses.sort_unstable();
-        snapshot.active_affinity = statuses;
-        snapshot.restore_pending_apps.sort_unstable();
-        snapshot.restore_pending_apps.dedup();
-        snapshot.failed_apps.sort_unstable();
-        snapshot.failed_apps.dedup();
-    }
-
-    pub(crate) fn release_pending(&self) -> bool {
-        self.release_pending
-    }
-
-    fn evaluate(
-        &mut self,
-        cycle: AffinityLimiterCycle<'_>,
-        coordinator: &mut CpuAllocationCoordinator,
-        log: &mut ActionLog,
-        snapshot: &mut CpuLimiterSnapshot,
-        active: &mut BTreeSet<ProcessTargetKey>,
-        statuses: &mut Vec<(String, CpuLimiterAffinityStatus)>,
-    ) -> Result<(), String> {
-        use CpuLimiterAffinityStatus::{Active, Qualifying, Shadowed, Unavailable};
-
-        let duty_targets = cycle.duty_targets.map_err(str::to_owned)?;
-        let self_id = std::process::id();
-        let session = if cycle.allow_cross_session_process_control {
-            None
-        } else {
-            Some(
-                cycle
-                    .observations
-                    .current_session_id()
-                    .ok_or("CPU Limiter could not verify the current session.")?,
-            )
-        };
-        let processes = cycle.observations.processes_with_paths()?;
-        snapshot.scanned_processes = snapshot.scanned_processes.max(processes.len());
-        let mut candidates = Vec::new();
-        for process in processes.iter() {
-            let (Some(created), Some(path)) = (
-                process.creation_time,
-                verified_process_executable_path(process),
-            ) else {
-                continue;
-            };
-            let Some(rule) = matching_rule(cycle.settings, &path) else {
-                continue;
-            };
-            let Some(limit) = rule.affinity_limit.as_ref() else {
-                continue;
-            };
-            let observed_path = path.to_string_lossy().into_owned();
-            let target = ProcessControlTarget::automatic(
-                process.id,
-                process.name.clone(),
-                path.into_owned(),
-                created,
-            )
-            .with_process_guard(cycle.process_guard);
-            if duty_targets.contains(&target.key()) {
-                statuses.push((observed_path, Shadowed));
-                snapshot.skipped_processes += 1;
-            } else if !limit.is_valid()
-                || !eligible_process(process, self_id, session, cycle.process_guard)
-            {
-                statuses.push((observed_path, Unavailable));
-                snapshot.skipped_processes += 1;
-            } else {
-                candidates.push((process, target, observed_path, limit));
-            }
-        }
-        if candidates.is_empty() {
-            self.processes.clear();
-            return Ok(());
-        }
-        let topology = cycle.observations.cpu_topology();
-        let Ok(topology) = topology else {
-            for (_, _, path, _) in candidates {
-                statuses.push((path, Unavailable));
-            }
-            return topology.map(|_| ());
-        };
-        let logical_processors = topology.processors().len();
-        let samples = sample_process_resources(
-            candidates.iter().map(|(process, _, _, _)| *process),
-            ProcessResourceSampling::CpuOnly,
-        );
-        let mut previous = std::mem::take(&mut self.processes);
-        let mut inventory = CpuSetInventory::default();
-        for (process, target, path, limit) in candidates {
-            let key = target.key();
-            let mut observed = previous
-                .remove(&key)
-                .filter(|old| old.rule == *limit)
-                .unwrap_or_else(|| ObservedProcess::new(limit));
-            let status = match samples
-                .get(&process.id)
-                .filter(|sample| Some(sample.creation_time) == process.creation_time)
-            {
-                Some(sample) => match observed.observe(sample.cpu, logical_processors) {
-                    Decision::Wait(status) => status,
-                    Decision::Claim(since) => {
-                        let coverage = cycle
-                            .duty_controller
-                            .filter(|_| !duty_targets.is_empty())
-                            .map(|controller| {
-                                let suspension = SuspensionTarget {
-                                    process: target.clone(),
-                                    is_service_account: process.is_service_account,
-                                };
-                                controller.covers_target(
-                                    &suspension,
-                                    cycle.allow_cross_session_process_control,
-                                )
-                            })
-                            .transpose();
-                        let result = match coverage {
-                            Ok(Some(true)) => Ok(CpuAllocationApplyOutcome::Shadowed),
-                            Ok(_) => coordinator
-                                .apply_policy_claim(
-                                    &mut inventory,
-                                    Ok(&topology),
-                                    CpuAllocationClaim {
-                                        target,
-                                        owner: ControlOwner::CpuLimiter,
-                                        request: CpuAllocationRequest::AffinityLimit {
-                                            selection: limit.selection.clone(),
-                                        },
-                                        balancing_generation: None,
-                                    },
-                                    cycle.allow_cross_session_process_control,
-                                )
-                                .map_err(|error| error.to_string()),
-                            Err(error) => Err(error),
-                        };
-                        let status = match result {
-                            Ok(
-                                CpuAllocationApplyOutcome::Applied
-                                | CpuAllocationApplyOutcome::Unchanged,
-                            ) => match coordinator.effective_affinity_limit_count(&key) {
-                                Some(count) => {
-                                    if matches!(result, Ok(CpuAllocationApplyOutcome::Applied)) {
-                                        log.record(
-                                                    ActionLogFeature::CpuLimiter,
-                                                    Some(process.id),
-                                                    &process.name,
-                                                    ActionLogResult::Applied,
-                                                    format!("Temporarily limited processor affinity to {count} logical processors."),
-                                                );
-                                    }
-                                    observed.confirm(since, count);
-                                    active.insert(key.clone());
-                                    Active(count)
-                                }
-                                None => Unavailable,
-                            },
-                            Ok(CpuAllocationApplyOutcome::Shadowed) => Shadowed,
-                            Ok(CpuAllocationApplyOutcome::NoUsableTarget) => Unavailable,
-                            Err(error) => {
-                                log.record(
-                                    ActionLogFeature::CpuLimiter,
-                                    Some(process.id),
-                                    &process.name,
-                                    ActionLogResult::Failed,
-                                    &error,
-                                );
-                                snapshot.last_error.get_or_insert(error);
-                                snapshot.failed_processes += 1;
-                                snapshot.failed_apps.push(path.clone());
-                                Unavailable
-                            }
-                        };
-                        if !matches!(status, Active(_)) {
-                            observed.cool_down(sample.cpu.sampled_at, status);
-                        }
-                        status
-                    }
-                },
-                None => {
-                    observed.previous_sample = None;
-                    observed.phase = Phase::Qualifying;
-                    if coordinator.effective_affinity_limit_count(&key).is_some() {
-                        observed.cool_down(Instant::now(), CpuLimiterAffinityStatus::CoolingDown);
-                        CpuLimiterAffinityStatus::CoolingDown
-                    } else {
-                        Qualifying
-                    }
-                }
-            };
-            snapshot.tracked_processes += 1;
-            self.processes.insert(key, observed);
-            statuses.push((path, status));
-        }
-        Ok(())
     }
 }
 
@@ -521,5 +267,79 @@ mod tests {
             process.observe(sample(start, 11, 110_000_000), 8),
             Decision::Wait(CpuLimiterAffinityStatus::CoolingDown)
         ));
+    }
+
+    #[test]
+    fn duty_coverage_precedes_affinity_eligibility_and_releases_only_to_valid_targets() {
+        use crate::cpu_topology::{CpuSelection, ProcessorId};
+        use CpuLimiterAffinityStatus::{Shadowed, Unavailable};
+        let mut limit = CpuLimiterAffinityLimit::default();
+        let process = ProcessInfo {
+            creation_time: Some(1),
+            session_id: Some(1),
+            is_service_account: Some(false),
+            is_critical: Some(false),
+            can_set_information: true,
+            ..ProcessInfo::from_entry(7, 0, "encoder.exe".into())
+        };
+        let guard = ProcessGuardSettings::default();
+        let status = |duty, limit: &CpuLimiterAffinityLimit, session| {
+            blocked_status(duty, limit, &process, 99, Some(session), &guard)
+        };
+        assert_eq!(status(true, &limit, 1), Some(Shadowed));
+        assert_eq!(status(false, &limit, 1), Some(Unavailable));
+        limit.selection = CpuSelection::new(
+            vec![ProcessorId {
+                group: 0,
+                number: 0,
+            }],
+            None,
+        )
+        .unwrap();
+        assert_eq!(status(false, &limit, 2), Some(Unavailable));
+        assert_eq!(status(true, &limit, 1), Some(Shadowed));
+        assert_eq!(status(false, &limit, 1), None);
+    }
+
+    #[test]
+    fn lost_sample_only_starts_cooldown_for_a_confirmed_limit() {
+        use CpuLimiterAffinityStatus::{CoolingDown, Qualifying};
+        let start = Instant::now();
+        let mut p = ObservedProcess::new(&CpuLimiterAffinityLimit::default());
+        p.observe(sample(start, 1, 0), 8);
+        assert_eq!(
+            p.missing_sample(false, || panic!("no deadline needed")),
+            Qualifying
+        );
+        assert!(p.previous_sample.is_none());
+        let since = start + Duration::from_secs(2);
+        p.reconcile(since, since, CpuLimiterAffinityStatus::Active(2));
+        assert_eq!(p.missing_sample(true, || since), CoolingDown);
+        assert!(matches!(
+            p.observe(sample(start, 21, 0), 8),
+            Decision::Wait(CoolingDown)
+        ));
+        assert!(matches!(
+            p.observe(sample(start, 22, 0), 8),
+            Decision::Wait(Qualifying)
+        ));
+    }
+
+    #[test]
+    fn rejected_claim_cools_down_from_the_sample_without_starting_a_hold() {
+        let start = Instant::now();
+        for status in [
+            CpuLimiterAffinityStatus::Shadowed,
+            CpuLimiterAffinityStatus::Unavailable,
+        ] {
+            let mut p = ObservedProcess::new(&CpuLimiterAffinityLimit::default());
+            let sampled = start + Duration::from_secs(4);
+            p.reconcile(start, sampled, status);
+            assert!(matches!(p.observe(sample(start, 23, 0), 8),Decision::Wait(s) if s==status));
+            assert!(matches!(
+                p.observe(sample(start, 24, 0), 8),
+                Decision::Wait(CpuLimiterAffinityStatus::Qualifying)
+            ));
+        }
     }
 }

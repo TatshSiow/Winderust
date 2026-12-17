@@ -1021,30 +1021,6 @@ fn executable_name_comparison_preserves_unicode_on_both_buffer_paths() {
 }
 
 #[test]
-fn power_profile_keys_preserve_verbatim_path_spellings() {
-    for (left, right, equivalent) in [
-        (r"C:\Apps\worker.exe", "C:/Apps/worker.exe", true),
-        (
-            r"\\server\share\Apps\worker.exe",
-            "//server/share/Apps/worker.exe",
-            true,
-        ),
-        (r"\\?\C:\Apps\worker.exe", r"\\?\C:\Apps/worker.exe", false),
-        (r"\\?\C:\Apps\worker.exe", "//?/C:/Apps/worker.exe", false),
-        (
-            r"\\?\UNC\server\share\Apps\worker.exe",
-            r"\\?\UNC\server\share\Apps/worker.exe",
-            false,
-        ),
-    ] {
-        assert_eq!(
-            power_profile_executable_path_key(left) == power_profile_executable_path_key(right),
-            equivalent
-        );
-    }
-}
-
-#[test]
 fn executable_path_matching_distinguishes_same_named_binaries() {
     let process = ProcessInfo {
         id: 0,

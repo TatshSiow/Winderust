@@ -54,7 +54,6 @@ use crate::{
         self, explicit_cpu_allocation_rules, processor_affinity_hard_settings,
         CpuAllocationSnapshot, LogicalProcessorInfo, LogicalProcessorKind,
     },
-    cpu_limiter::{CpuLimiterManager, CpuLimiterSnapshot},
     dashboard_metrics::IoUsageMonitor,
     features::power_plan_control::by_running_app::{ByRunningAppManager, ByRunningAppSnapshot},
     features::power_plan_control::ByCpuLoadScheduler,
@@ -79,6 +78,7 @@ use crate::{
     platform::windows::local_clock::ByTimeClock,
     power::{AdaptivePowerDemand, AdaptivePowerProfile},
     power_source,
+    process_values::cpu_limiter::CpuLimiterSnapshot,
     rules::{
         power_plan_inputs::{
             activity_power_plan_required, by_cpu_load_rules_required, by_cpu_load_sample_required,
@@ -116,6 +116,7 @@ use priority_compound::{
     process_priority::{ProcessPriorityManager, ProcessPrioritySnapshot},
 };
 pub(crate) mod adaptive_engine;
+mod cpu_limiter;
 mod placement_generation;
 mod priority_dispatch;
 mod priority_failures;
@@ -126,6 +127,7 @@ mod requirements;
 mod runner;
 mod source_policy;
 mod static_placement;
+use cpu_limiter::CpuLimiterManager;
 mod status;
 pub(crate) mod thread_priority;
 mod wake;
@@ -188,6 +190,7 @@ const PROCESS_CONTROL_COMMAND_QUEUE_CAPACITY: usize = 32;
 pub(crate) struct RuntimeStartup<'a> {
     pub(crate) settings: &'a RuntimeSettingsSnapshot,
     pub(crate) report_active_plan_read_error: fn(&str),
+    pub(crate) report_suspension_cleanup_error: crate::control::suspension::CleanupReporter,
 }
 
 #[cfg(test)]
@@ -196,6 +199,7 @@ impl<'a> From<&'a RuntimeSettingsSnapshot> for RuntimeStartup<'a> {
         Self {
             settings,
             report_active_plan_read_error: |_| {},
+            report_suspension_cleanup_error: |_, _| {},
         }
     }
 }
@@ -484,6 +488,7 @@ pub struct RuntimeStatusSnapshot {
 
 struct SharedAutomationState {
     report_active_plan_read_error: fn(&str),
+    report_suspension_cleanup_error: crate::control::suspension::CleanupReporter,
     state: Mutex<AutomationWorkerState>,
     changed: Condvar,
     status_generation: AtomicU64,
@@ -701,9 +706,11 @@ impl RuntimeHandle {
         let RuntimeStartup {
             settings,
             report_active_plan_read_error,
+            report_suspension_cleanup_error,
         } = startup.into();
         let shared = Arc::new(SharedAutomationState {
             report_active_plan_read_error,
+            report_suspension_cleanup_error,
             state: Mutex::new(AutomationWorkerState {
                 settings: Arc::clone(&settings.value),
                 runtime_revision: settings.runtime_revision,
@@ -2726,6 +2733,7 @@ mod keep_running_intake_tests {
     fn shared(settings: &Settings) -> SharedAutomationState {
         SharedAutomationState {
             report_active_plan_read_error: |_| {},
+            report_suspension_cleanup_error: |_, _| {},
             state: Mutex::new(AutomationWorkerState {
                 settings: Arc::new(settings.clone()),
                 runtime_revision: SettingsRevision::initial(),

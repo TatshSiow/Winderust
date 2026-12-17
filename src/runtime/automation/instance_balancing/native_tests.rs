@@ -84,6 +84,7 @@ fn readback(members: &[Member], assigned: bool, originals: &BTreeMap<u32, (usize
 fn shared(settings: &Arc<Settings>) -> Arc<SharedAutomationState> {
     Arc::new(SharedAutomationState {
         report_active_plan_read_error: |_| {},
+        report_suspension_cleanup_error: |_, _| {},
         state: Mutex::new(AutomationWorkerState {
             settings: Arc::clone(settings),
             runtime_revision: SettingsRevision::initial(),

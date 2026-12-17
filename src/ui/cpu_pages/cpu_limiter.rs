@@ -14,7 +14,7 @@ use crate::{
         ExecutableSelector, PowerSourceProfile, ProcessRuleMode,
     },
     cpu_topology::CpuTopology,
-    features::cpu_control::cpu_limiter::CpuLimiterSnapshot,
+    process_values::cpu_limiter::CpuLimiterSnapshot,
 };
 
 use super::super::{

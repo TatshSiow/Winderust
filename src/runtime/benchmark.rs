@@ -200,8 +200,11 @@ fn write(path: &Path, name: &str, content: &str) -> Result<(), String> {
     fs::rename(temporary, path.join(name)).map_err(|e| e.to_string())
 }
 
-pub(crate) fn run_if_requested(report_active_plan_read_error: fn(&str)) -> bool {
-    if cpu_limiter::run_if_requested() {
+pub(crate) fn run_if_requested(
+    report_active_plan_read_error: fn(&str),
+    report_suspension_cleanup_error: crate::control::suspension::CleanupReporter,
+) -> bool {
+    if cpu_limiter::run_if_requested(report_suspension_cleanup_error) {
         return true;
     }
     let args: Vec<_> = std::env::args_os().collect();
@@ -222,7 +225,12 @@ pub(crate) fn run_if_requested(report_active_plan_read_error: fn(&str)) -> bool 
             if export_only {
                 export_settings(path, case).map(|_| ())
             } else {
-                run(path, case, report_active_plan_read_error)
+                run(
+                    path,
+                    case,
+                    report_active_plan_read_error,
+                    report_suspension_cleanup_error,
+                )
             }
         });
     let text = match result {
@@ -278,7 +286,12 @@ fn finish_interrupt_capture(
     Ok(())
 }
 
-fn run(path: &Path, case: &str, report_active_plan_read_error: fn(&str)) -> Result<(), String> {
+fn run(
+    path: &Path,
+    case: &str,
+    report_active_plan_read_error: fn(&str),
+    report_suspension_cleanup_error: crate::control::suspension::CleanupReporter,
+) -> Result<(), String> {
     if !path.is_dir() {
         return Err("Benchmark directory does not exist".to_owned());
     }
@@ -318,6 +331,7 @@ fn run(path: &Path, case: &str, report_active_plan_read_error: fn(&str)) -> Resu
     }
     let runtime = RuntimeHandle::start(RuntimeStartup {
         report_active_plan_read_error,
+        report_suspension_cleanup_error,
         settings: &RuntimeSettingsSnapshot {
             runtime_revision: Default::default(),
             persisted_revision: Default::default(),

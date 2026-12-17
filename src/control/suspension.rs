@@ -169,11 +169,15 @@ pub(crate) enum SuspensionThawOutcome {
 const RETRY_INITIAL: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(60);
 
+pub(crate) type CleanupReporter = fn(u32, &SuspensionError);
+
 pub(crate) struct SuspensionController<P: SuspensionPlatform = WindowsSuspensionPlatform> {
     platform: P,
+    report_cleanup_error: CleanupReporter,
     managed: BTreeMap<ProcessTargetKey, ManagedSuspension<P::Handle>>,
 }
 
+#[cfg(test)]
 impl Default for SuspensionController<WindowsSuspensionPlatform> {
     fn default() -> Self {
         Self::new(WindowsSuspensionPlatform)
@@ -181,6 +185,10 @@ impl Default for SuspensionController<WindowsSuspensionPlatform> {
 }
 
 impl SuspensionController<WindowsSuspensionPlatform> {
+    pub(crate) fn windows(report_cleanup_error: CleanupReporter) -> Self {
+        Self::with_reporter(WindowsSuspensionPlatform, report_cleanup_error)
+    }
+
     pub(crate) fn app_suspension_blocks_restart(
         &self,
         targets: &[ProcessActionTarget],
@@ -234,9 +242,15 @@ impl<P> SuspensionController<P>
 where
     P: SuspensionPlatform,
 {
+    #[cfg(test)]
     pub(crate) fn new(platform: P) -> Self {
+        Self::with_reporter(platform, |_, _| {})
+    }
+
+    fn with_reporter(platform: P, report_cleanup_error: CleanupReporter) -> Self {
         Self {
             platform,
+            report_cleanup_error,
             managed: BTreeMap::new(),
         }
     }
@@ -657,10 +671,7 @@ where
             };
             match result {
                 Err(error) if error.should_report() => {
-                    crate::backend::diagnostics::error(
-                        "process.suspension.cleanup_failed",
-                        format_args!("Suspension cleanup failed for process {}: {error}", key.id),
-                    );
+                    (self.report_cleanup_error)(key.id, &error);
                 }
                 Ok(()) | Err(_) => {}
             }
@@ -1376,7 +1387,15 @@ mod tests {
 
     #[test]
     fn failed_commit_compensation_retries_a_later_cleanup_failure_without_thawing_twice() {
-        let (mut controller, state) = controller();
+        use std::cell::Cell;
+        thread_local! { static REPORTS: Cell<usize> = const { Cell::new(0) }; }
+        let state = Rc::new(RefCell::new(FakeState::default()));
+        let mut controller =
+            SuspensionController::with_reporter(FakePlatform(Rc::clone(&state)), |pid, error| {
+                assert_eq!(pid, 42);
+                assert!(error.to_string().contains("forget failed"));
+                REPORTS.set(REPORTS.get() + 1);
+            });
         {
             let mut state = state.borrow_mut();
             state
@@ -1406,12 +1425,14 @@ mod tests {
         assert_eq!(state.borrow().freeze_calls, vec![true, false]);
 
         controller.reconcile_pending(true);
+        assert_eq!(REPORTS.get(), 1);
         assert_eq!(state.borrow().freeze_calls, vec![true, false, false]);
         assert_eq!(state.borrow().forget_calls, 1);
         assert!(!controller.is_frozen_process(42));
         assert!(controller.contains_process(42));
 
         controller.reconcile_pending(true);
+        assert_eq!(REPORTS.get(), 1);
         assert_eq!(state.borrow().freeze_calls, vec![true, false, false]);
         assert_eq!(state.borrow().forget_calls, 2);
         assert!(!controller.contains_process(42));
