@@ -102,7 +102,9 @@
   active for at least 10 seconds under continuous observations. Once CPU use remains for three seconds below 70% of
   the lesser of the configured trigger and the verified restricted capacity, the limiter releases it and waits 20
   seconds before qualifying again. Missing or invalid observations, disable, and rule removal withdraw the claim.
-  The coordinator owns recovery, restoration, and handoff.
+  A missing CPU sample breaks continuity but preserves the remaining cooldown for the same process generation
+  and unchanged rule. Qualification must start again once the cooldown expires. The coordinator owns recovery,
+  restoration, and handoff.
 
 ## Timer Resolution
 
