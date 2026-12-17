@@ -358,9 +358,11 @@ and limits of source analysis.
 - `src/control/cpu_allocation.rs` arbitrates all [placement claims](#safety-invariants).
   [`instance_balancing.rs`](../src/control/cpu_allocation/instance_balancing.rs) and `eligibility.rs` guard
   [Instance Balancing](runtime-cpu.md#instance-balancing-eligibility-and-pools).
-  `src/runtime/automation/instance_balancing.rs` checks retained membership and eligibility every second, including
-  in the tray. `src/features/cpu_control/instance_balancing/` qualifies cohorts and plans whole cores. Global path
-  rules default off in `src/ui/cpu_pages/instance_balancing.rs`.
+  [Runtime](../src/runtime/automation/instance_balancing.rs) checks retained membership and eligibility
+  every second, including in the tray. [Policy](../src/features/cpu_control/instance_balancing.rs)
+  qualifies cohorts and assigns whole cores by [process key](../src/process_values.rs). The key identifies
+  a process generation for comparison. Runtime checks the fresh cohort and live member before asking
+  the coordinator to apply a share. Global path rules default off in `src/ui/cpu_pages/instance_balancing.rs`.
 - `src/platform/windows/process_properties/affinity.rs` reads affinity.
   `src/platform/windows/cpu_allocation.rs` writes affinity and manages CPU Sets. Its `topology.rs` validates
   packed native records. `src/cpu_topology.rs` exposes read-only group, core, efficiency, NUMA and cache facts,

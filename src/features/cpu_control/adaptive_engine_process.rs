@@ -23,10 +23,7 @@ use crate::{
             PriorityClassPreservation, PriorityClassValue, PriorityEfficiencyController,
             PriorityEfficiencyReleaseSummary, ProcessPropertyApplyOutcome,
         },
-        process::{
-            ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity,
-            ProcessTargetKey,
-        },
+        process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity},
     },
     cpu::{process_cpu_demand_percent, PerProcessorUsageMonitor, ProcessCpuSample},
     cpu_allocation::{
@@ -42,6 +39,7 @@ use crate::{
         },
         process_session_id, same_executable_path, ProcessInfo,
     },
+    process_values::ProcessTargetKey,
     rules::{
         execution_failure_suppression_threshold, ExecutionFailureTracker, RunningAppSelection,
     },

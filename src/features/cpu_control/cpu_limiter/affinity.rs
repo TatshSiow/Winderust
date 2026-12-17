@@ -13,7 +13,7 @@ use crate::{
             CpuAllocationRequest, CpuSetInventory,
         },
         cpu_limiter::CpuLimiterController,
-        process::{ControlOwner, ProcessControlTarget, ProcessTargetKey},
+        process::{ControlOwner, ProcessControlTarget},
         suspension::SuspensionTarget,
     },
     cpu::{process_cpu_time_percent, ProcessCpuSample},
@@ -21,6 +21,7 @@ use crate::{
         process_list::verified_process_executable_path, sample_process_resources,
         ProcessResourceSampling,
     },
+    process_values::ProcessTargetKey,
     runtime::observations::CycleObservations,
 };
 

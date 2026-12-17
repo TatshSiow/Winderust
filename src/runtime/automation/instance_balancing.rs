@@ -13,10 +13,11 @@ use crate::{
             CpuAllocationRequest, CpuSetInventory, InstanceBalancingEligibilityError,
         },
         instance_limits::{self as membership, Member, MemberState, MembershipObservation},
-        process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
+        process::{ControlOwner, ProcessControlError, ProcessControlTarget},
     },
-    cpu_topology::CpuTopology,
-    features::cpu_control::instance_balancing::{Assignment, Cohort, PlanError, Policy},
+    cpu_topology::{CpuTopology, ProcessorId},
+    features::cpu_control::instance_balancing::{Assignment, Cohort, Instance, PlanError, Policy},
+    process_values::ProcessTargetKey,
 };
 use rust_i18n::t;
 use std::{collections::BTreeMap, path::PathBuf};
@@ -535,6 +536,20 @@ fn known_exclusion(error: &CpuAllocationApplyError) -> bool {
     )
 }
 
+fn observed_instance(
+    key: &ProcessTargetKey,
+    target: ProcessControlTarget,
+    allowed: BTreeSet<ProcessorId>,
+) -> Instance {
+    Instance {
+        key: key.clone(),
+        allowed,
+        guard_disabled: target.guard_disabled(),
+        name: target.name,
+        path: target.executable_path,
+    }
+}
+
 fn prepare_cohort<P: CpuAllocationPlatform>(
     coordinator: &mut CpuAllocationCoordinator<P>,
     inventory: &mut CpuSetInventory,
@@ -546,7 +561,7 @@ fn prepare_cohort<P: CpuAllocationPlatform>(
 ) -> Result<(Cohort, Vec<InstanceBalancingExclusion>), String> {
     let mut members = Vec::new();
     let mut excluded = Vec::new();
-    for member in state.retained.values() {
+    for (key, member) in &state.retained {
         if membership::member_state(member)? != MemberState::Current {
             return Err(t!("instance_balancing.changed").to_string());
         }
@@ -565,7 +580,7 @@ fn prepare_cohort<P: CpuAllocationPlatform>(
             generation,
             settings.general.allow_cross_session_process_control,
         ) {
-            Ok(allowed) => members.push((target, allowed)),
+            Ok(allowed) => members.push(observed_instance(key, target, allowed)),
             Err(error) if known_exclusion(&error) => {
                 excluded.push(InstanceBalancingExclusion::Diagnostic(format!(
                     "{} ({}): {error}",
@@ -656,16 +671,19 @@ fn apply_plan<P: CpuAllocationPlatform>(
     assignments: &[Assignment],
     generation: u64,
     allow_cross_session: bool,
-    mut authorize: impl FnMut(&ProcessControlTarget) -> Result<(), String>,
+    mut authorize: impl FnMut(&ProcessTargetKey) -> Result<ProcessControlTarget, String>,
 ) -> Result<(), PlanRejection> {
     for assignment in assignments {
-        authorize(&assignment.target)?;
+        let target = authorize(&assignment.key)?;
+        if target.key() != assignment.key {
+            return Err(t!("instance_balancing.changed").to_string().into());
+        }
         let result = coordinator
             .apply_policy_claim(
                 inventory,
                 Ok(topology),
                 CpuAllocationClaim {
-                    target: assignment.target.clone(),
+                    target,
                     owner: ControlOwner::InstanceBalancing,
                     request: CpuAllocationRequest::SoftCpuSets {
                         selection: assignment.selection.clone(),
@@ -829,7 +847,7 @@ impl RuntimeCore {
             let mut observed_counts = None;
             let mut exclusions = Vec::new();
             let mut waiting = InstanceBalancingDetail::WaitingForStableCohort;
-            let result = (|| -> Result<Option<Vec<Assignment>>, PlanRejection> {
+            let result = (|| -> Result<Option<BTreeSet<ProcessTargetKey>>, PlanRejection> {
                 cohort_state.observe_members(observation)?;
                 let generation = generation.ok_or_else(|| {
                     "Instance Balancing exhausted its rule generations.".to_owned()
@@ -875,9 +893,9 @@ impl RuntimeCore {
                 let path = path.as_ref().ok_or_else(|| {
                     "Instance Balancing lost its verified cohort path.".to_owned()
                 })?;
-                let target = ExecutableSelector::from(path.as_str());
+                let selector = ExecutableSelector::from(path.as_str());
                 let mut fresh = membership::collect_selector_members(
-                    &[&target],
+                    &[&selector],
                     &active.advanced.process_guard,
                 );
                 let observation = fresh.pop().ok_or_else(|| {
@@ -910,10 +928,15 @@ impl RuntimeCore {
                     &plan,
                     generation,
                     active.general.allow_cross_session_process_control,
-                    |target| {
+                    |key| {
+                        // An assignment is a share hint. Only the freshly checked
+                        // member and active settings can supply the control target.
+                        let instance = fresh_cohort
+                            .instance(key)
+                            .ok_or_else(|| t!("instance_balancing.changed").to_string())?;
                         let member = cohort_state
                             .retained
-                            .get(&target.key())
+                            .get(key)
                             .ok_or_else(|| t!("instance_balancing.changed").to_string())?;
                         if membership::member_state(member)? != MemberState::Current {
                             return Err(t!("instance_balancing.changed").to_string());
@@ -927,11 +950,24 @@ impl RuntimeCore {
                         ) {
                             return Err(t!("instance_balancing.changed").to_string());
                         }
-                        Ok(())
+                        let target =
+                            target(member)?.with_process_guard(&active.advanced.process_guard);
+                        if target.name != instance.name
+                            || target.executable_path != instance.path
+                            || target.guard_disabled() != instance.guard_disabled
+                        {
+                            return Err(t!("instance_balancing.changed").to_string());
+                        }
+                        Ok(target)
                     },
                 )?;
-                cohort_state.policy.accepted(plan.clone(), Instant::now());
-                Ok(Some(plan))
+                let accepted_at = Instant::now();
+                let accepted = plan
+                    .iter()
+                    .map(|assignment| assignment.key.clone())
+                    .collect();
+                cohort_state.policy.accepted(plan, accepted_at);
+                Ok(Some(accepted))
             })();
             if let Some((scanned, skipped)) = observed_counts {
                 observed_rules += 1;
@@ -947,15 +983,13 @@ impl RuntimeCore {
                     )
             });
             let (outcome, detail) = match result {
-                Ok(Some(plan)) => {
-                    cohort_state.accepted = plan
-                        .iter()
-                        .map(|assignment| assignment.target.key())
-                        .collect();
-                    snapshot.adjusted_processes += plan.len();
+                Ok(Some(accepted)) => {
+                    let count = accepted.len();
+                    cohort_state.accepted = accepted;
+                    snapshot.adjusted_processes += count;
                     (
                         ActionLogResult::Applied,
-                        InstanceBalancingDetail::Assigned(plan.len()),
+                        InstanceBalancingDetail::Assigned(count),
                     )
                 }
                 Ok(None) => {

@@ -27,14 +27,11 @@ use crate::config::{normalize_path_slashes, AppSuspensionRule, AppSuspensionSett
 use crate::foreground::{same_executable_path, ProcessActionTarget};
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    control::{
-        process::ProcessTargetKey,
-        suspension::{
-            self as suspension_control, suspension_error_message, SuspensionController,
-            SuspensionFreezeOutcome, SuspensionTarget,
-        },
+    control::suspension::{
+        self as suspension_control, suspension_error_message, SuspensionController,
+        SuspensionFreezeOutcome, SuspensionTarget,
     },
-    process_values::SuspensionError,
+    process_values::{ProcessTargetKey, SuspensionError},
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::CycleObservations,
 };

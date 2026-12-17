@@ -7,7 +7,7 @@ use std::{
 use crate::{
     action_log::MUTATION_RECOVERY_BLOCKED,
     backend::crash_recovery::RecoveryIntent,
-    config::{executable_path_key, ProcessGuardSettings},
+    config::ProcessGuardSettings,
     foreground::{process_session_id, ProcessActionTarget},
     platform::windows::{
         process as windows_process, process_command,
@@ -16,6 +16,7 @@ use crate::{
         },
         ProcessOperationError,
     },
+    process_values::ProcessPathKey,
     win_util::WinHandle,
 };
 
@@ -94,22 +95,9 @@ impl ProcessControlTarget {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct ProcessTargetKey {
-    pub(crate) id: u32,
-    pub(super) creation_time: u64,
-    executable_path: String,
-}
+pub(crate) use crate::process_values::ProcessTargetKey;
 
 impl ProcessTargetKey {
-    pub(crate) fn new(id: u32, creation_time: u64, executable_path: &Path) -> Self {
-        Self {
-            id,
-            creation_time,
-            executable_path: executable_path_key(executable_path).to_ascii_lowercase(),
-        }
-    }
-
     pub(super) fn managed_identity<'a, T>(
         &self,
         managed: &'a BTreeMap<ProcessIdentity, T>,
@@ -126,7 +114,7 @@ pub(crate) struct ProcessIdentity {
     pub(crate) executable_path: PathBuf,
     pub(crate) creation_time: u64,
     pub(crate) session_id: Option<u32>,
-    executable_path_key: String,
+    executable_path_key: ProcessPathKey,
     guard_disabled: bool,
 }
 
@@ -148,16 +136,11 @@ impl PartialOrd for ProcessIdentity {
 
 impl Ord for ProcessIdentity {
     fn cmp(&self, other: &Self) -> Ordering {
-        (
-            self.id,
-            self.creation_time,
-            self.executable_path_key.as_str(),
-        )
-            .cmp(&(
-                other.id,
-                other.creation_time,
-                other.executable_path_key.as_str(),
-            ))
+        (self.id, self.creation_time, &self.executable_path_key).cmp(&(
+            other.id,
+            other.creation_time,
+            &other.executable_path_key,
+        ))
     }
 }
 
@@ -169,7 +152,7 @@ impl ProcessIdentity {
         creation_time: u64,
         session_id: Option<u32>,
     ) -> Self {
-        let executable_path_key = executable_path_key(&executable_path).to_ascii_lowercase();
+        let executable_path_key = ProcessPathKey::new(&executable_path);
         Self {
             id,
             name,
@@ -225,11 +208,7 @@ impl ProcessIdentity {
         &self,
         entries: &'a BTreeMap<ProcessTargetKey, T>,
     ) -> Option<&'a T> {
-        let start = ProcessTargetKey {
-            id: self.id,
-            creation_time: self.creation_time,
-            executable_path: String::new(),
-        };
+        let start = ProcessTargetKey::new(self.id, self.creation_time, Path::new(""));
         entries
             .range(start..)
             .take_while(|(key, _)| key.id == self.id && key.creation_time == self.creation_time)

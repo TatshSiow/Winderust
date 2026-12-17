@@ -77,8 +77,11 @@
   claims and pauses observations until coverage returns. The CPU allocation coordinator keeps retrying unresolved
   restoration.
 - Each rule partitions the common eligible whole-core pool, balancing core counts within each numeric efficiency
-  class. Survivor admission order and valid prior core assignments are stability hints only. New accepted plans are
-  at least five seconds apart. Fewer than two eligible members or insufficient whole cores yields the entire rule;
+  class. Survivor order and prior shares use PID, creation time and a path key with normalized separators and
+  ASCII case folding. Qualification also compares the original path, image name, Process Guard state and each
+  member's allowed processors. A change restarts qualification even when the common pool and keys still match.
+  Previous shares guide placement only. New accepted plans are at least five seconds apart.
+  Fewer than two eligible members or insufficient whole cores yields the entire rule;
   no overlapping or empty share substitutes for insufficient capacity.
 - Explicit CPU selections, known denied control, unmanaged defaults and drift suppression exclude members visibly
   in Action Log. Incomplete observations or unavailable eligibility withdraw that rule's claims. A fresh catalog,

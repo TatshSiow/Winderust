@@ -1,16 +1,30 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 use crate::{
-    control::process::ProcessControlTarget,
     cpu_topology::{CpuSelection, CpuTopology, ProcessorId, SelectionError},
+    process_values::ProcessTargetKey,
 };
 
 mod policy;
 pub(crate) use policy::{Cohort, Policy};
 
+/// Stability compares all evidence. Admission order and share hints use only the
+/// stable key, so a changed guard or path spelling must qualify again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Instance {
+    pub(crate) key: ProcessTargetKey,
+    pub(crate) allowed: BTreeSet<ProcessorId>,
+    pub(crate) name: String,
+    pub(crate) path: PathBuf,
+    pub(crate) guard_disabled: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Assignment {
-    pub(crate) target: ProcessControlTarget,
+    pub(crate) key: ProcessTargetKey,
     pub(crate) selection: CpuSelection,
 }
 
@@ -34,20 +48,20 @@ pub(crate) enum PlanError {
     Selection(#[from] SelectionError),
 }
 
-pub(crate) fn plan(
+fn plan<'a>(
     topology: &CpuTopology,
     allowed: &BTreeSet<ProcessorId>,
-    members: &[ProcessControlTarget],
+    members: impl IntoIterator<Item = &'a ProcessTargetKey>,
     previous: &[Assignment],
 ) -> Result<Vec<Assignment>, PlanError> {
-    let mut remaining = BTreeMap::new();
+    let mut remaining = BTreeSet::new();
     let mut pids = BTreeSet::new();
     for target in members {
-        if remaining.insert(target.key(), target).is_some() || !pids.insert(target.id) {
+        if !remaining.insert(target) || !pids.insert(target.id) {
             return Err(PlanError::DuplicateMember);
         }
     }
-    if members.len() < 2 {
+    if pids.len() < 2 {
         return Err(PlanError::WaitingForInstances);
     }
     if !matches!(topology.groups(), [group] if group.number == 0) {
@@ -62,13 +76,13 @@ pub(crate) fn plan(
         return Err(PlanError::InvalidPool);
     }
 
-    let mut ordered = Vec::with_capacity(members.len());
+    let mut ordered = Vec::with_capacity(pids.len());
     for prior in previous {
-        if let Some(target) = remaining.remove(&prior.target.key()) {
+        if let Some(target) = remaining.take(&prior.key) {
             ordered.push(target);
         }
     }
-    let mut added = remaining.into_values().collect::<Vec<_>>();
+    let mut added = remaining.into_iter().collect::<Vec<_>>();
     added.sort_unstable_by_key(|target| (target.creation_time, target.id));
     ordered.extend(added);
 
@@ -105,7 +119,7 @@ pub(crate) fn plan(
         for ((target, share), quota) in ordered.iter().zip(&mut shares).zip(&quotas) {
             let hint = previous
                 .iter()
-                .find(|prior| prior.target.key() == target.key())
+                .find(|prior| &prior.key == *target)
                 .and_then(|prior| prior.selection.resolve_processors(topology).ok());
             let Some(hint) = hint else { continue };
             for id in ids
@@ -143,7 +157,7 @@ pub(crate) fn plan(
                 return Err(PlanError::InconsistentPlan);
             }
             Ok(Assignment {
-                target: target.clone(),
+                key: target.clone(),
                 selection: CpuSelection::bind(topology, processors)?,
             })
         })
