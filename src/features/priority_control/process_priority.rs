@@ -186,26 +186,29 @@ fn priority_policy(
 ) -> Option<(PriorityClassValue, PriorityClassPreservation)> {
     let foreground = tier == PriorityProcessTier::Foreground;
     let visible_window = tier == PriorityProcessTier::VisibleWindow;
-    let priority = match settings.override_for(
+    let selected = settings.override_for(
         executable_path,
         foreground,
         visible_window,
         &ExecutableObservations,
-    ) {
-        Some(Some(priority)) if guarded => {
+    );
+    if let crate::config::PriorityOverride::Value(priority) = selected {
+        if guarded {
             return Some((
                 PriorityClassValue::from_setting(priority)?,
                 PriorityClassPreservation::Exact,
             ));
         }
-        Some(priority) => priority?,
-        None if !allow_default => return None,
-        None => tier.select(
-            settings.foreground_priority,
-            settings.visible_window_priority,
-            settings.background_priority,
-        ),
-    };
+    }
+    let priority = selected.resolve(|| {
+        allow_default.then(|| {
+            tier.select(
+                settings.foreground_priority,
+                settings.visible_window_priority,
+                settings.background_priority,
+            )
+        })
+    })?;
     let priority = PriorityClassValue::from_setting(priority)?;
     let preservation = priority_preservation(
         tier,

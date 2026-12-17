@@ -18,6 +18,7 @@ use crate::{
 use super::{classification::PriorityClassifier, PriorityProcessTier, PriorityTargetFilter};
 
 pub(super) struct PriorityDetection {
+    pub custom_rules: bool,
     pub foreground: bool,
     pub visible_window: bool,
     pub foreground_differs: bool,
@@ -147,15 +148,18 @@ impl<'a> PriorityScan<'a> {
                 tier,
                 allow_default,
             };
-            let previous_policy = (observations_complete && !restricted)
-                .then(|| previous.0.get(&process.id))
-                .flatten()
-                .filter(|checked| {
-                    checked.matches_identity(creation_time, &path)
-                        && checked.inputs == inputs
-                        && !path_has_failure(failures, &path)
-                })
-                .map(|checked| checked.policy);
+            // A verified controller result does not prove a selector still matches.
+            // Resolve configured rules before considering reuse of a live check.
+            let previous_policy =
+                (observations_complete && !restricted && !self.detection.custom_rules)
+                    .then(|| previous.0.get(&process.id))
+                    .flatten()
+                    .filter(|checked| {
+                        checked.matches_identity(creation_time, &path)
+                            && checked.inputs == inputs
+                            && !path_has_failure(failures, &path)
+                    })
+                    .map(|checked| checked.policy);
             let selected = previous_policy.or_else(|| policy(&path, tier, allow_default));
             if focus_unknown
                 && selected != policy(&path, PriorityProcessTier::Foreground, allow_default)

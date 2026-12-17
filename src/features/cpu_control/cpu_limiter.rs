@@ -11,8 +11,8 @@ pub(crate) use affinity::{AffinityLimiter, AffinityLimiterCycle, CpuLimiterAffin
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
     config::{
-        CpuLimiterRule, CpuLimiterSettings, PowerSourceProfile, ProcessGuardSettings,
-        ProcessRuleMode,
+        CpuLimiterRule, CpuLimiterSettings, ExecutableIdentity, ExecutableSelector,
+        PowerSourceProfile, ProcessGuardSettings, ProcessRuleMode,
     },
     control::{
         cpu_limiter::{
@@ -557,26 +557,21 @@ pub(crate) fn matching_rule<'a>(
     settings: &'a CpuLimiterSettings,
     executable_path: &Path,
 ) -> Option<&'a CpuLimiterRule> {
+    matching_rule_with(settings, executable_path, &ExecutableObservations)
+}
+
+fn matching_rule_with<'a>(
+    settings: &'a CpuLimiterSettings,
+    executable_path: &Path,
+    identity: &impl ExecutableIdentity,
+) -> Option<&'a CpuLimiterRule> {
     // An explicit path rule can pause the limit for one installation of a name match.
-    if let Some(rule) = settings.rules.iter().find(|rule| {
-        rule.selector.exact_path().is_some()
-            && rule
-                .selector
-                .matches_path(executable_path, &ExecutableObservations)
-    }) {
-        return valid_rule(rule).then_some(rule);
-    }
-    settings
-        .rules
-        .iter()
-        .filter(|rule| {
-            rule.selector.exact_path().is_none()
-                && valid_rule(rule)
-                && rule
-                    .selector
-                    .matches_path(executable_path, &ExecutableObservations)
-        })
-        .min_by_key(|rule| rule.selector.specificity())
+    ExecutableSelector::select_rule(&settings.rules, executable_path, identity, |rule| {
+        (rule.selector.exact_path().is_some() || valid_rule(rule)).then_some(&rule.selector)
+    })
+    .ok()
+    .flatten()
+    .filter(|rule| valid_rule(rule))
 }
 
 fn resolved_allowed_cpu_time_percent(
@@ -910,6 +905,13 @@ mod tests {
             rules: vec![name("enc*.exe"), name("encoder.exe"), exact],
             ..Default::default()
         };
+        let uncertain = crate::config::executable_identity::ComparisonFixture {
+            name: Some(true),
+            path: None,
+        };
+        assert!(
+            matching_rule_with(&settings, Path::new(r"C:\Apps\ENCODER.exe"), &uncertain).is_none()
+        );
         assert!(matching_rule(&settings, Path::new(r"C:\Apps\encoder.exe")).is_none());
         assert_eq!(
             matching_rule(&settings, Path::new(r"D:\Other\Encoder.EXE")),

@@ -21,7 +21,9 @@ pub(crate) use executable_identity::{
 pub(crate) mod executable_validation;
 pub(crate) use executable_validation::ExecutableValidation;
 mod executable_selector;
-pub(crate) use executable_selector::{executable_pattern_character, is_valid_executable_name};
+pub(crate) use executable_selector::{
+    executable_pattern_character, is_valid_executable_name, UnresolvedRule,
+};
 pub use executable_selector::{ExecutableNamePattern, ExecutableSelector};
 mod resource_thresholds;
 mod settings;
@@ -47,7 +49,7 @@ pub mod storage;
 
 pub use settings::AppSuspensionWindowPolicy;
 pub(crate) use settings::{
-    normalize_execution_failure_suppression_threshold,
+    normalize_execution_failure_suppression_threshold, PriorityOverride,
     DEFAULT_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD, MAX_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
     MIN_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
 };

@@ -33,6 +33,7 @@ fn scan<'a>(
         processes: observations.processes_with_paths().unwrap(),
         filter: PriorityTargetFilter::new(99, None, guard),
         detection: PriorityDetection {
+            custom_rules: false,
             foreground: true,
             foreground_differs: false,
             visible_window: false,
@@ -355,6 +356,7 @@ fn incremental_rejects_stale_identity_rules_and_same_path_suppression() {
             processes: replacement_observations.processes_with_paths().unwrap(),
             filter: PriorityTargetFilter::new(99, None, &guard),
             detection: PriorityDetection {
+                custom_rules: false,
                 foreground: false,
                 visible_window: false,
                 foreground_differs: false,
@@ -420,4 +422,77 @@ fn verification_reuse_requires_complete_input_and_settled_ownership() {
         panic!("known failure")
     });
     assert!(cache.0.is_empty());
+}
+
+#[test]
+fn a_verified_check_cannot_supply_an_uncertain_rule_or_survive_its_omission() {
+    use crate::config::{
+        executable_identity::ComparisonFixture, ExecutableSelector, IoPrioritySettings,
+        ProcessExclusionRule, ProcessIoPrioritySetting,
+    };
+    let guard = ProcessGuardSettings::default();
+    let settings = IoPrioritySettings {
+        enabled: true,
+        foreground_detection_enabled: false,
+        visible_window_detection_enabled: false,
+        exclusions: vec![
+            ProcessExclusionRule {
+                enabled: true,
+                selector: ExecutableSelector::from_name("app.exe").unwrap(),
+                io_background_priority: Some(ProcessIoPrioritySetting::Low),
+                ..Default::default()
+            },
+            ProcessExclusionRule {
+                enabled: true,
+                selector: r"C:\APPS\APP.EXE".to_owned().into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let tracker = ExecutionFailureTracker::default();
+    let mut checked = PriorityCheckCache::default();
+    // Same generation and tier throughout. An uncertain path interrupts a verified name rule.
+    for (path_match, expected, reused) in [
+        (Some(false), 2, 0),
+        (Some(false), 2, 2),
+        (None, 0, 0),
+        (Some(false), 2, 0),
+        (Some(true), 0, 0),
+    ] {
+        let mut prior = checked.take_previous(true);
+        let mut pass = sibling_processes()
+            .with_session_source(|| Some(1))
+            .with_service_process_ids(BTreeSet::new());
+        let scan = super::super::io_priority::scan(&settings, &guard, true, None, &mut pass)
+            .unwrap_or_else(|pause| panic!("{}", pause.reason));
+        let identity = ComparisonFixture {
+            name: Some(true),
+            path: path_match,
+        };
+        let targets = scan
+            .select(
+                &mut pass,
+                &prior,
+                &tracker,
+                |path, _, _| {
+                    settings
+                        .override_for(path, false, false, &identity)
+                        .resolve(|| panic!("no default"))
+                },
+                |_| false,
+            )
+            .unwrap();
+        assert!(targets.observations_complete);
+        assert_eq!(targets.by_pid.len(), expected);
+        let mut count = 0;
+        for target in targets.by_pid.into_values() {
+            if checked.reuse(&mut prior, &target, &tracker).is_some() {
+                count += 1;
+            } else {
+                checked.record_verified(&target, false);
+            }
+        }
+        assert_eq!(count, reused);
+    }
 }

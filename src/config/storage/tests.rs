@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::PriorityOverride;
 use crate::platform::windows::executable_identity::WindowsIdentity;
 
 #[test]
@@ -2310,19 +2311,19 @@ fn process_custom_priority_overrides_round_trip_with_their_semantics() {
         parsed
             .process_priority
             .override_for(r"c:/apps/WORKER.exe", true, false, &WindowsIdentity),
-        Some(Some(ProcessPrioritySetting::AboveNormal))
+        PriorityOverride::Value(ProcessPrioritySetting::AboveNormal)
     );
     assert_eq!(
         parsed
             .thread_priority
             .override_for(r"c:/apps/WORKER.exe", false, true, &WindowsIdentity),
-        Some(Some(ProcessThreadPrioritySetting::AboveNormal))
+        PriorityOverride::Value(ProcessThreadPrioritySetting::AboveNormal)
     );
     assert_eq!(
         parsed
             .thread_priority
             .override_for(r"c:/apps/WORKER.exe", false, false, &WindowsIdentity),
-        Some(Some(ProcessThreadPrioritySetting::Lowest))
+        PriorityOverride::Value(ProcessThreadPrioritySetting::Lowest)
     );
     assert_eq!(
         parsed.dynamic_priority_boost.override_for(
@@ -2331,25 +2332,25 @@ fn process_custom_priority_overrides_round_trip_with_their_semantics() {
             false,
             &WindowsIdentity
         ),
-        Some(Some(ProcessDynamicPriorityBoostSetting::Enabled))
+        PriorityOverride::Value(ProcessDynamicPriorityBoostSetting::Enabled)
     );
     assert_eq!(
         parsed
             .io_priority
             .override_for(r"c:/apps/WORKER.exe", false, false, &WindowsIdentity),
-        Some(Some(ProcessIoPrioritySetting::VeryLow))
+        PriorityOverride::Value(ProcessIoPrioritySetting::VeryLow)
     );
     assert_eq!(
         parsed
             .gpu_priority
             .override_for(r"c:/apps/WORKER.exe", true, false, &WindowsIdentity),
-        Some(Some(ProcessGpuPrioritySetting::AboveNormal))
+        PriorityOverride::Value(ProcessGpuPrioritySetting::AboveNormal)
     );
     assert_eq!(
         parsed
             .memory_priority
             .override_for(r"c:/apps/WORKER.exe", false, false, &WindowsIdentity),
-        Some(Some(ProcessMemoryPrioritySetting::VeryLow))
+        PriorityOverride::Value(ProcessMemoryPrioritySetting::VeryLow)
     );
 }
 

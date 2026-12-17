@@ -94,6 +94,11 @@
 
 ### Detection and restoration
 
+- Resolve enabled custom rules in order of specificity. Exact paths win over names, then patterns. The first
+  rule wins ties. If an unresolved comparison could change that winner, withhold the target and retry on the
+  next observation. A lower-ranked rule, a default or an earlier cached choice cannot authorize a new claim.
+  Existing claims still follow verified release. Only a confirmed selection can reuse a live controller check.
+
 - Each enabled Priority Control feature with Foreground Detection or Visible Window Detection requests
   foreground events independently. Switching apps triggers a fresh check even when Adaptive Engine slows polling.
 - Features with both detection switches off keep their scheduled checks on a focus change. When Process

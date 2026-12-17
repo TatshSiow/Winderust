@@ -212,7 +212,7 @@ fn priority_policy(
             tier == PriorityProcessTier::VisibleWindow,
             &ExecutableObservations,
         )
-        .unwrap_or_else(|| {
+        .resolve(|| {
             allow_default.then(|| {
                 tier.select(
                     settings.foreground_priority,

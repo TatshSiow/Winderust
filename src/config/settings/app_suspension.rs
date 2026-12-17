@@ -1,9 +1,8 @@
-use crate::config::ExecutableIdentity;
+use crate::config::{ExecutableIdentity, ExecutableSelector, UnresolvedRule};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 use super::default_true;
-use crate::config::ExecutableSelector;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSuspensionSettings {
@@ -78,26 +77,26 @@ impl AppSuspensionSettings {
         &self,
         path: &str,
         identity: &impl ExecutableIdentity,
-    ) -> AppSuspensionWindowPolicy {
-        self.matching_suspendable_app(path, identity)
+    ) -> Result<AppSuspensionWindowPolicy, UnresolvedRule> {
+        Ok(self
+            .matching_suspendable_app(path, identity)?
             .and_then(|rule| rule.window_policy)
-            .unwrap_or_else(|| self.window_policy())
+            .unwrap_or_else(|| self.window_policy()))
     }
 
     pub(crate) fn matching_suspendable_app(
         &self,
         path: &str,
         identity: &impl ExecutableIdentity,
-    ) -> Option<&AppSuspensionRule> {
-        self.suspendable_apps
-            .iter()
-            // A disabled exact path is also used by the runtime to exclude an app after failures.
-            .filter(|rule| {
-                (rule.enabled || rule.selector.exact_path().is_some())
-                    && rule.selector.matches_path(Path::new(path), identity)
-            })
-            .min_by_key(|rule| rule.selector.specificity())
-            .filter(|rule| rule.enabled)
+    ) -> Result<Option<&AppSuspensionRule>, UnresolvedRule> {
+        // A disabled exact path is also used by the runtime to exclude an app after failures.
+        let selected = ExecutableSelector::select_rule(
+            &self.suspendable_apps,
+            Path::new(path),
+            identity,
+            |rule| (rule.enabled || rule.selector.exact_path().is_some()).then_some(&rule.selector),
+        )?;
+        Ok(selected.filter(|rule| rule.enabled))
     }
 
     pub fn suspendable_app_enabled_for(
@@ -105,7 +104,7 @@ impl AppSuspensionSettings {
         path: &str,
         identity: &impl ExecutableIdentity,
     ) -> bool {
-        self.matching_suspendable_app(path, identity).is_some()
+        matches!(self.matching_suspendable_app(path, identity), Ok(Some(_)))
     }
 }
 
