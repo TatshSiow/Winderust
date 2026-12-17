@@ -1,13 +1,8 @@
 use super::*;
 use crate::cpu_topology::{LogicalProcessor, ProcessorGroup};
 
-fn target(id: u32, creation_time: u64) -> ProcessControlTarget {
-    ProcessControlTarget::automatic(
-        id,
-        "app.exe".into(),
-        "C:/Apps/app.exe".into(),
-        creation_time,
-    )
+pub(super) fn target(id: u32, creation_time: u64) -> ProcessTargetKey {
+    ProcessTargetKey::new(id, creation_time, std::path::Path::new("C:/Apps/app.exe"))
 }
 
 fn layout(classes: &[u8], siblings: u8) -> CpuTopology {
@@ -178,22 +173,16 @@ fn admission_order_survives_arrival_exit_and_reused_pids() {
     let members = [target(10, 20), target(30, 10), target(20, 10)];
     let before = plan(&topology, &allowed, &members, &[]).unwrap();
     assert_eq!(
-        before
-            .iter()
-            .map(|entry| entry.target.id)
-            .collect::<Vec<_>>(),
+        before.iter().map(|entry| entry.key.id).collect::<Vec<_>>(),
         [20, 30, 10]
     );
     let next = [target(10, 30), target(1, 1), target(20, 10)];
     let after = plan(&topology, &allowed, &next, &before).unwrap();
     assert_eq!(
-        after
-            .iter()
-            .map(|entry| entry.target.id)
-            .collect::<Vec<_>>(),
+        after.iter().map(|entry| entry.key.id).collect::<Vec<_>>(),
         [20, 1, 10]
     );
-    assert_eq!(after[2].target.creation_time, 30);
+    assert_eq!(after[2].key.creation_time, 30);
     assert_partition(&topology, &allowed, &after);
 }
 
@@ -274,11 +263,11 @@ fn stale_partial_and_overlapping_hints_never_authorize_processors() {
     let members = [target(1, 1), target(2, 2)];
     let previous = [
         Assignment {
-            target: members[0].clone(),
+            key: members[0].clone(),
             selection: CpuSelection::bind(&topology, vec![processor(2)]).unwrap(),
         },
         Assignment {
-            target: members[1].clone(),
+            key: members[1].clone(),
             selection: CpuSelection::bind(&topology, vec![processor(2), processor(3)]).unwrap(),
         },
     ];
@@ -297,7 +286,7 @@ fn stale_partial_and_overlapping_hints_never_authorize_processors() {
     let overlapping = [
         result[0].clone(),
         Assignment {
-            target: members[1].clone(),
+            key: members[1].clone(),
             selection: result[0].selection.clone(),
         },
     ];

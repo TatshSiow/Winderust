@@ -1,6 +1,39 @@
 //! Shared process values and typed errors. A row alone never authorizes a process operation.
-use crate::config::ProcessPrioritySetting;
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Instant};
+use crate::config::{executable_path_key, ProcessPrioritySetting};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
+
+/// A comparison key for one process generation. It grants no permission to act.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ProcessTargetKey {
+    pub(crate) id: u32,
+    pub(crate) creation_time: u64,
+    pub(crate) executable_path: ProcessPathKey,
+}
+
+impl ProcessTargetKey {
+    pub(crate) fn new(id: u32, creation_time: u64, executable_path: &Path) -> Self {
+        Self {
+            id,
+            creation_time,
+            executable_path: ProcessPathKey::new(executable_path),
+        }
+    }
+}
+
+/// Ledger lookups normalize separators and fold ASCII case without accessing Windows.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ProcessPathKey(String);
+
+impl ProcessPathKey {
+    pub(crate) fn new(path: &Path) -> Self {
+        Self(executable_path_key(path).to_ascii_lowercase())
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ProcessControlError {

@@ -223,6 +223,83 @@ impl CpuAllocationPlatform for Fake {
     }
 }
 
+#[test]
+fn changed_target_evidence_requalifies_without_losing_survivor_order() {
+    use crate::config::ProcessGuardSettings;
+
+    let topology = test_topology();
+    let first = ProcessControlTarget::automatic(
+        1,
+        "SearchHost.exe".into(),
+        r"C:\Apps\SearchHost.exe".into(),
+        10,
+    );
+    let mut guard = ProcessGuardSettings::default();
+    guard.set_enabled("searchhost.exe", false);
+    let mut spelling = first.clone();
+    spelling.executable_path = r"C:\APPS\SearchHost.exe".into();
+    let mut name = first.clone();
+    name.name = "searchhost.exe".into();
+    let unguarded = first.clone().with_process_guard(&guard);
+    assert!(unguarded.guard_disabled());
+    let cohort = |target: &ProcessControlTarget, other_id, other_time| {
+        let other = ProcessControlTarget::automatic(
+            other_id,
+            target.name.clone(),
+            target.executable_path.clone(),
+            other_time,
+        );
+        Cohort::new(
+            [target.clone(), other]
+                .into_iter()
+                .map(|target| {
+                    observed_instance(
+                        &target.key(),
+                        target,
+                        topology.processors().iter().map(|cpu| cpu.id).collect(),
+                    )
+                })
+                .collect(),
+        )
+    };
+
+    for changed in [spelling, name, unguarded] {
+        assert_eq!(changed.key(), first.key());
+        let before = cohort(&first, 2, 20);
+        let after = cohort(&changed, 2, 20);
+        assert_ne!(before, after);
+        let mut policy = Policy::default();
+        let now = Instant::now();
+        let at = |seconds| now + Duration::from_secs(seconds);
+        assert_eq!(policy.observe(&topology, &before, now), Ok(None));
+        let original = policy.observe(&topology, &before, at(1)).unwrap().unwrap();
+        policy.accepted(original.clone(), at(1));
+        assert_eq!(policy.observe(&topology, &after, at(6)), Ok(None));
+        let confirmed = policy.observe(&topology, &after, at(7)).unwrap().unwrap();
+        assert_eq!(confirmed, original);
+        let facts = after.instance(&confirmed[0].key).unwrap();
+        assert_eq!(facts.name, changed.name);
+        assert_eq!(facts.path, changed.executable_path);
+        assert_eq!(facts.guard_disabled, changed.guard_disabled());
+
+        // The earlier-created newcomer cannot displace a survivor with the same key.
+        let next = cohort(&changed, 3, 5);
+        assert_eq!(policy.observe(&topology, &next, at(8)), Ok(None));
+        let plan = policy.observe(&topology, &next, at(9)).unwrap().unwrap();
+        assert_eq!(plan[0], original[0]);
+        assert_eq!(plan[1].key.id, 3);
+    }
+}
+
+fn fixture_target(id: u32) -> ProcessControlTarget {
+    ProcessControlTarget::automatic(
+        id,
+        "worker.exe".into(),
+        "C:/Apps/worker.exe".into(),
+        100 + u64::from(id),
+    )
+}
+
 fn fixture() -> (
     CpuAllocationCoordinator<Fake>,
     Rc<RefCell<State>>,
@@ -234,12 +311,7 @@ fn fixture() -> (
     }));
     let assignments = (1..=3)
         .map(|id| Assignment {
-            target: ProcessControlTarget::automatic(
-                id,
-                "worker.exe".into(),
-                "C:/Apps/worker.exe".into(),
-                100 + u64::from(id),
-            ),
+            key: fixture_target(id).key(),
             selection: test_selection(1 << (id - 1)),
         })
         .collect();
@@ -262,9 +334,9 @@ fn a_partial_apply_stops_the_group_and_release_restores_original_defaults() {
         &assignments,
         1,
         false,
-        |target| {
-            authorized.push(target.id);
-            Ok(())
+        |key| {
+            authorized.push(key.id);
+            Ok(fixture_target(key.id))
         },
     )
     .unwrap_err();
@@ -292,6 +364,32 @@ fn a_partial_apply_stops_the_group_and_release_restores_original_defaults() {
 }
 
 #[test]
+fn a_reused_pid_or_different_image_cannot_receive_an_old_share() {
+    let (mut coordinator, state, assignments) = fixture();
+    let mut reused = fixture_target(1);
+    reused.creation_time += 1;
+    let mut different_image = fixture_target(1);
+    different_image.executable_path = "C:/Other/worker.exe".into();
+
+    for changed in [reused, different_image] {
+        let error = apply_plan(
+            &mut coordinator,
+            &mut CpuSetInventory::default(),
+            &test_topology(),
+            &assignments,
+            1,
+            false,
+            |_| Ok(changed.clone()),
+        )
+        .unwrap_err();
+        assert_eq!(error.outcome, ActionLogResult::Skipped);
+        assert!(state.borrow().begins.is_empty());
+        assert!(state.borrow().writes.is_empty());
+        assert!(!coordinator.has_managed_state());
+    }
+}
+
+#[test]
 fn revoking_context_mid_group_stops_before_the_next_native_change() {
     let (mut coordinator, state, assignments) = fixture();
     let error = apply_plan(
@@ -301,9 +399,9 @@ fn revoking_context_mid_group_stops_before_the_next_native_change() {
         &assignments,
         1,
         false,
-        |target| {
-            if target.id == 1 {
-                Ok(())
+        |key| {
+            if key.id == 1 {
+                Ok(fixture_target(key.id))
             } else {
                 Err("context revoked".into())
             }
@@ -334,7 +432,7 @@ fn a_shadowing_explicit_owner_is_not_accepted_or_removed_by_group_cleanup() {
             &mut CpuSetInventory::default(),
             Ok(&test_topology()),
             CpuAllocationClaim {
-                target: assignments[1].target.clone(),
+                target: fixture_target(assignments[1].key.id),
                 owner: ControlOwner::CpuSetsSoft,
                 request: CpuAllocationRequest::SoftCpuSets {
                     selection: test_selection(0b110),
@@ -352,7 +450,7 @@ fn a_shadowing_explicit_owner_is_not_accepted_or_removed_by_group_cleanup() {
         &assignments,
         1,
         false,
-        |_| Ok(()),
+        |key| Ok(fixture_target(key.id)),
     )
     .is_err());
     assert!(state.borrow().writes.iter().all(|(id, _)| *id == 1));

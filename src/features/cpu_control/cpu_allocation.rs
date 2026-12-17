@@ -17,10 +17,11 @@ use crate::{
             CpuAllocationCoordinator, CpuAllocationPlatform, CpuAllocationReconciliationSummary,
             CpuAllocationReleaseSummary, CpuAllocationRequest, CpuSetInventory,
         },
-        process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
+        process::{ControlOwner, ProcessControlError, ProcessControlTarget},
     },
     cpu_topology::{CpuSelection, CpuTopology, ProcessorId},
     features::record_process_mutation_failure,
+    process_values::ProcessTargetKey,
     rules::{
         execution_failure_suppression_threshold, ExecutionFailureTracker, ExecutionSuppression,
     },

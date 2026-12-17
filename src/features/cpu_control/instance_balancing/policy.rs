@@ -3,21 +3,29 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{plan, Assignment, PlanError};
+use super::{plan, Assignment, Instance, PlanError};
 use crate::{
-    control::process::ProcessControlTarget,
-    cpu_topology::{CpuTopology, ProcessorId, TopologySignature},
+    cpu_topology::{CpuTopology, TopologySignature},
+    process_values::ProcessTargetKey,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Cohort {
-    pub(crate) members: Vec<(ProcessControlTarget, BTreeSet<ProcessorId>)>,
+    members: Vec<Instance>,
 }
 
 impl Cohort {
-    pub(crate) fn new(mut members: Vec<(ProcessControlTarget, BTreeSet<ProcessorId>)>) -> Self {
-        members.sort_by_key(|(target, _)| target.key());
+    pub(crate) fn new(mut members: Vec<Instance>) -> Self {
+        members.sort_by(|a, b| a.key.cmp(&b.key));
         Self { members }
+    }
+
+    pub(crate) fn instance(&self, key: &ProcessTargetKey) -> Option<&Instance> {
+        let index = self
+            .members
+            .binary_search_by(|member| member.key.cmp(key))
+            .ok()?;
+        Some(&self.members[index])
     }
 }
 
@@ -68,16 +76,12 @@ impl Policy {
         let mut allowed = cohort
             .members
             .first()
-            .map_or_else(BTreeSet::new, |(_, allowed)| allowed.clone());
-        for (_, member_allowed) in cohort.members.iter().skip(1) {
-            allowed.retain(|processor| member_allowed.contains(processor));
+            .map_or_else(BTreeSet::new, |member| member.allowed.clone());
+        for member in cohort.members.iter().skip(1) {
+            allowed.retain(|processor| member.allowed.contains(processor));
         }
-        let targets = cohort
-            .members
-            .iter()
-            .map(|(target, _)| target.clone())
-            .collect::<Vec<_>>();
-        let desired = match plan(topology, &allowed, &targets, &self.previous) {
+        let targets = cohort.members.iter().map(|member| &member.key);
+        let desired = match plan(topology, &allowed, targets, &self.previous) {
             Ok(plan) => plan,
             Err(error) => {
                 self.invalidate();

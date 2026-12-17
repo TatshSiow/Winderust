@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{config::KeepRunningRule, control::process::ProcessTargetKey};
+use crate::{config::KeepRunningRule, process_values::ProcessTargetKey};
 
 const RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(1),

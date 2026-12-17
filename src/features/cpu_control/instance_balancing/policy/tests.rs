@@ -1,21 +1,17 @@
 use super::*;
-use crate::cpu_topology::test_topology;
+use crate::cpu_topology::{test_topology, ProcessorId};
 
 fn cohort(ids: &[u32]) -> Cohort {
     Cohort::new(
         ids.iter()
-            .map(|id| {
-                (
-                    ProcessControlTarget::automatic(
-                        *id,
-                        "app.exe".into(),
-                        "C:/Apps/app.exe".into(),
-                        u64::from(*id),
-                    ),
-                    (0..4)
-                        .map(|number| ProcessorId { group: 0, number })
-                        .collect(),
-                )
+            .map(|id| Instance {
+                key: super::super::tests::target(*id, u64::from(*id)),
+                allowed: (0..4)
+                    .map(|number| ProcessorId { group: 0, number })
+                    .collect(),
+                name: "app.exe".into(),
+                path: "C:/Apps/app.exe".into(),
+                guard_disabled: false,
             })
             .collect(),
     )
@@ -62,7 +58,7 @@ fn changed_per_member_facts_restart_even_when_the_common_pool_is_unchanged() {
     let start = Instant::now();
     let mut policy = Policy::default();
     let mut first = cohort(&[1, 2]);
-    first.members[1].1.remove(&ProcessorId {
+    first.members[1].allowed.remove(&ProcessorId {
         group: 0,
         number: 3,
     });
@@ -73,7 +69,7 @@ fn changed_per_member_facts_restart_even_when_the_common_pool_is_unchanged() {
         .unwrap();
     policy.accepted(accepted, start + Duration::from_secs(1));
     let mut changed = first.clone();
-    changed.members[0].1.remove(&ProcessorId {
+    changed.members[0].allowed.remove(&ProcessorId {
         group: 0,
         number: 3,
     });
@@ -178,7 +174,7 @@ fn lost_capacity_and_single_members_yield_and_discard_previous_qualification() {
         Ok(None)
     );
     let mut unavailable = first.clone();
-    unavailable.members[0].1.clear();
+    unavailable.members[0].allowed.clear();
     assert_eq!(
         policy.observe(&topology, &unavailable, start + Duration::from_secs(8)),
         Err(PlanError::InsufficientCapacity)

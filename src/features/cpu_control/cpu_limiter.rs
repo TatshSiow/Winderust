@@ -19,7 +19,6 @@ use crate::{
             CpuLimiterActivation, CpuLimiterController, CpuLimiterTarget, CpuLimiterTargetError,
             CpuLimiterTargetObservation,
         },
-        process::ProcessTargetKey,
         suspension::SuspensionTarget,
     },
     foreground::{
@@ -27,7 +26,7 @@ use crate::{
         process_list::{power_profile_executable_path_key, verified_process_executable_path},
         ProcessInfo,
     },
-    process_values::SuspensionError,
+    process_values::{ProcessTargetKey, SuspensionError},
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::CycleObservations,
 };
