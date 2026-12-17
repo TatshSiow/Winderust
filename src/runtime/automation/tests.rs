@@ -10,6 +10,7 @@ use crate::config::{
 };
 use crate::tests::{assert_source_call_order, source_scope};
 
+mod cpu_allocation_placement;
 pub(super) mod idle_profile;
 mod instance_limits_native;
 mod keep_running_native;
