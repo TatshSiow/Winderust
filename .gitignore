@@ -8,6 +8,7 @@
 # Local benchmark and diagnostic records
 /benchmark-results/
 /benchmark/results/
+/benchmark/__pycache__/
 /benchmark/*.md
 !/benchmark/README.md
 /cpu-throughput-*.csv

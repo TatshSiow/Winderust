@@ -116,18 +116,66 @@ fn process_cpu_100ns() -> u64 {
     ticks(kernel) + ticks(user)
 }
 
+fn setting(key: &str) -> usize {
+    std::env::var(key).unwrap().parse().unwrap()
+}
+
+fn boundary(
+    stream: &mut Option<std::io::BufWriter<std::fs::File>>,
+    case: &str,
+    completed: usize,
+    epoch: Instant,
+) {
+    if let Some(out) = stream {
+        write!(out, "{case},{completed},{}", epoch.elapsed().as_nanos()).unwrap();
+        telemetry::capture(out);
+        writeln!(out).unwrap();
+    }
+}
+
 #[test]
 fn catalog_cost() {
-    let mut out = std::io::BufWriter::new(std::fs::File::create("passes.csv").unwrap());
-    writeln!(out, "mode,processes,rules,pass,dispatched,ns,cycles,cpu_100ns,allocations,requested_bytes,peak_live_bytes").unwrap();
-    let repeats: usize = std::env::var("CATALOG_PASSES").unwrap().parse().unwrap();
-    for n in [100, 500, 1000] {
+    let create = |name| std::io::BufWriter::new(std::fs::File::create(name).unwrap());
+    let mut out = create("passes.csv");
+    writeln!(out, "mode,processes,rules,pass,dispatched,ns,cycles,cpu_100ns,allocations,requested_bytes,peak_live_bytes,elapsed_ns").unwrap();
+    let mut profiles = PROFILE_SELECTION.then(|| create("stages.csv"));
+    if let Some(stream) = &mut profiles {
+        writeln!(
+            stream,
+            "mode,processes,rules,pass,stage,allocations,requested_bytes"
+        )
+        .unwrap();
+    }
+    let mut telemetry = (setting("CATALOG_TELEMETRY") != 0).then(|| create("boundaries.csv"));
+    if let Some(stream) = &mut telemetry {
+        writeln!(
+            stream,
+            "mode,processes,rules,completed,elapsed_ns{}",
+            telemetry::header()
+        )
+        .unwrap();
+    }
+    let repeats = setting("CATALOG_PASSES");
+    let warmups = setting("CATALOG_WARMUPS");
+    let window = setting("CATALOG_WINDOW");
+    let pause = Duration::from_millis(setting("CATALOG_PAUSE_MS") as u64);
+    let order = std::env::var("CATALOG_CASES").unwrap();
+    let epoch = Instant::now();
+    for case in order.split(';') {
+        let mut parts = case.split(',');
+        let mode = parts.next().unwrap();
+        let n: usize = parts.next().unwrap().parse().unwrap();
+        let rules: usize = parts.next().unwrap().parse().unwrap();
+        let duty = mode == "limiter";
+        let reuse = mode == "focus";
+        // A focus-only pass requires one previous full selection even in cold mode.
+        let prime = warmups.max(usize::from(reuse));
         let rows = (0..n)
             .map(|i| {
-                let id = u32::MAX - 4 * i;
+                let id = u32::MAX - 4 * i as u32;
                 let name = format!("probe{i:04}.exe");
                 ProcessInfo {
-                    creation_time: Some(1000 + u64::from(i)),
+                    creation_time: Some(1000 + i as u64),
                     image_path: Some(format!(r"C:\Catalog\Applications\組件\{name}").into()),
                     session_id: Some(1),
                     is_service_account: Some(false),
@@ -137,52 +185,67 @@ fn catalog_cost() {
                 }
             })
             .collect::<Vec<_>>();
-        for mode in ["thread", "focus", "limiter"] {
-            let duty = mode == "limiter";
-            let reuse = mode == "focus";
-            for rules in if duty { [1, 16] } else { [0, 16] } {
-                let s = configure(rules, duty);
-                let mut runner = RuntimeCore::default();
-                let start = Instant::now();
-                // One warm full pass and nine additional passes prime each case.
-                for i in 0..repeats + 10 {
-                    let mut obs = samples(rows[i % 2].id, &rows);
-                    obs.set_reuse_priority_checks(reuse && i > 0);
-                    let cpu = process_cpu_100ns();
-                    before();
-                    let c = cycles();
-                    let clock = Instant::now();
-                    let count = if duty {
-                        let status = runner.run_cpu_limiter_update(&s, false, &mut obs);
-                        assert_eq!(status.last_error.as_deref(), Some("benchmark stop"));
-                        status.tracked_processes
-                    } else {
-                        let (status, _) = runner.run_thread_priority_update(
-                            &s,
-                            false,
-                            &mut obs,
-                            start + Duration::from_micros(i as u64),
-                            reuse && i > 0,
-                        );
-                        assert!(!status.observation_paused && status.failed_processes == 0);
-                        CALLS.take()
-                    };
-                    let elapsed = clock.elapsed().as_nanos();
-                    let used = cycles() - c;
-                    let (alloc, bytes, peak) = after();
-                    let cpu = process_cpu_100ns() - cpu;
-                    assert_eq!(
-                        count,
-                        if reuse && i > 0 { 2 } else { rows.len() },
-                        "{mode} {n} {i}"
-                    );
-                    assert!(ROWS.with_borrow(Vec::is_empty));
-                    if i >= 10 {
-                        writeln!(out,"{mode},{n},{rules},{},{count},{elapsed},{used},{cpu},{alloc},{bytes},{peak}",i-10).unwrap();
+        let s = configure(rules, duty);
+        let mut runner = RuntimeCore::default();
+        let start = Instant::now();
+        for i in 0..repeats + prime {
+            if i == prime {
+                boundary(&mut telemetry, case, 0, epoch);
+            }
+            let mut obs = samples(rows[i % 2].id, &rows);
+            obs.set_reuse_priority_checks(reuse && i > 0);
+            let cpu = process_cpu_100ns();
+            profile_reset();
+            before();
+            let c = cycles();
+            let clock = Instant::now();
+            let count = if duty {
+                let status = runner.run_cpu_limiter_update(&s, false, &mut obs);
+                assert_eq!(status.last_error.as_deref(), Some("benchmark stop"));
+                status.tracked_processes
+            } else {
+                let (status, _) = runner.run_thread_priority_update(
+                    &s,
+                    false,
+                    &mut obs,
+                    start + Duration::from_micros(i as u64),
+                    reuse && i > 0,
+                );
+                assert!(!status.observation_paused && status.failed_processes == 0);
+                CALLS.take()
+            };
+            let elapsed = clock.elapsed().as_nanos();
+            let used = cycles() - c;
+            let (alloc, bytes, peak) = after();
+            let cpu = process_cpu_100ns() - cpu;
+            assert_eq!(
+                count,
+                if reuse && i > 0 { 2 } else { rows.len() },
+                "{mode} {n} {i}"
+            );
+            assert!(ROWS.with_borrow(Vec::is_empty));
+            if i >= prime {
+                let pass = i - prime;
+                if let Some(stream) = &mut profiles {
+                    profile_write(stream, mode, n, rules, pass);
+                }
+                writeln!(
+                    out,
+                    "{case},{pass},{count},{elapsed},{used},{cpu},{alloc},{bytes},{peak},{}",
+                    epoch.elapsed().as_nanos()
+                )
+                .unwrap();
+                if (pass + 1) % window == 0 || pass + 1 == repeats {
+                    boundary(&mut telemetry, case, pass + 1, epoch);
+                    if pass + 1 < repeats && !pause.is_zero() {
+                        std::thread::sleep(pause);
                     }
                 }
             }
         }
     }
     out.flush().unwrap();
+    for mut stream in [profiles, telemetry].into_iter().flatten() {
+        stream.flush().unwrap();
+    }
 }

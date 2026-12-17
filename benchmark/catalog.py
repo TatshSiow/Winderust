@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import random
 import re
 import statistics
 import subprocess
@@ -18,6 +19,10 @@ HERE = Path(__file__).resolve().parent
 ROOT = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
 TARGET = ROOT / "target"
 TEST = "runtime::automation::tests::catalog::catalog_cost"
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def checked(*args, cwd=ROOT):
@@ -32,7 +37,7 @@ def replace(path, pattern, subst):
     path.write_text(result, encoding="utf-8")
 
 
-def build(parent, rev, instrument, debug):
+def build(parent, rev, instrument, debug, profile):
     sha = checked("git", "rev-parse", "--verify", "--end-of-options", rev + "^{commit}")
     dest = parent / sha[:12]
     dest.mkdir()
@@ -46,6 +51,19 @@ def build(parent, rev, instrument, debug):
     source = (HERE / "catalog.rs").read_text(encoding="utf-8")
     source += "\n" + ((HERE / "catalog_heap.rs").read_text(encoding="utf-8") if instrument else
                        'fn before() {}\nfn after() -> (&\'static str, &\'static str, &\'static str) { ("","","") }\n')
+    # Only this export enables dispatch counters. Production bindings stay unchanged.
+    replace(dest / "Cargo.toml", r'^    "Win32_System_Performance",$',
+            '    "Win32_System_Performance",\n    "Win32_System_Performance_HardwareCounterProfiling",')
+    source += "\n" + (HERE / "catalog_telemetry.rs").read_text(encoding="utf-8")
+    if profile:
+        from catalog_profile import instrument as attribute
+        source = attribute(dest, source) + "\nconst PROFILE_SELECTION: bool = true;\n"
+    else:
+        source += """
+const PROFILE_SELECTION: bool = false;
+fn profile_reset() {}
+fn profile_write(_: &mut impl std::io::Write, _: &str, _: usize, _: usize, _: usize) {}
+"""
     (runtime / "tests/catalog.rs").write_text(source, encoding="utf-8")
     # Both entry points must match before compiling or running anything.
     control = dest / "src/control"
@@ -88,11 +106,13 @@ def build(parent, rev, instrument, debug):
     metadata = {
         "sha": sha,
         "heap": instrument,
+        "selection": profile,
+        "attribution": digest(HERE / "catalog_profile.py") if profile else None,
         "debug": debug,
         "fixture": hashlib.sha256(source.encode("utf-8")).hexdigest(),
-        "runner": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "runner": digest(Path(__file__)),
         "binary": str(exe),
-        "sha256": hashlib.sha256(exe.read_bytes()).hexdigest(),
+        "sha256": digest(exe),
         "profile": {k: v for k, v in os.environ.items()
                     if k.startswith(("CARGO_PROFILE_", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"))},
         "compiler": checked("rustc", "-vV"),
@@ -106,100 +126,180 @@ def build(parent, rev, instrument, debug):
     return dest
 
 
-def run(dirs, passes, rounds):
+MODES = ("thread", "focus", "limiter")
+CASES = [(mode, n, k) for n in (100, 500, 1000) for mode in MODES
+         for k in ((1, 16) if mode == "limiter" else (0, 16))]
+
+
+def ordered_cases(args, index):
+    cases = [(m, n, k) for m, n, k in CASES
+             if (not args.mode or m in args.mode) and (not args.size or n in args.size)
+             and (args.rules is None or k == args.rules)]
+    if not cases:
+        raise ValueError("No cases match the selected mode, size and rule count")
+    if args.order == "descending":
+        cases.sort(key=lambda c: -c[1])
+    elif args.order == "shuffle":
+        random.Random(args.seed + index).shuffle(cases)
+    elif args.order == "reverse" or (args.order == "alternate" and index % 2):
+        cases.reverse()
+    return [f"{m},{n},{k}" for m, n, k in cases]
+
+
+def key(row):
+    return f"{row['mode']},{row['processes']},{row['rules']}", int(row["pass"])
+
+
+def verify_round(folder, cases, args, selection):
+    with (folder / "passes.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    expected = [(case, i) for case in cases for i in range(args.passes)]
+    if [key(row) for row in rows] != expected:
+        raise ValueError("Incomplete, unordered or repeated catalog replay")
+    if args.telemetry:
+        boundaries = [*range(0, args.passes, args.window), args.passes]
+        with (folder / "boundaries.csv").open() as f:
+            actual = [key(dict(row, **{"pass": row["completed"]})) for row in csv.DictReader(f)]
+        if actual != [(case, i) for case in cases for i in boundaries]:
+            raise ValueError("Incomplete telemetry")
+    if selection:
+        totals = defaultdict(lambda: [0, 0])
+        seen = set()
+        with (folder / "stages.csv").open() as f:
+            for row in csv.DictReader(f):
+                stage = (key(row), row["stage"])
+                if stage in seen:
+                    raise ValueError("Repeated stage")
+                seen.add(stage)
+                counts = totals[key(row)]
+                counts[0] += int(row["allocations"])
+                counts[1] += int(row["requested_bytes"])
+        if set(totals) != set(expected) or any(
+                totals[key(r)] != [int(r["allocations"]), int(r["requested_bytes"])] for r in rows):
+            raise ValueError("Unbalanced allocation attribution")
+
+
+def run(dirs, args):
     metadata = [json.loads((d / "build.json").read_text()) for d in dirs]
-    for key in ["profile", "runner", "debug", "heap", "compiler", "os", "cpu", "logical", "plan"]:
-        if any(b[key] != metadata[0][key] for b in metadata[1:]):
-            raise ValueError(f"Incompatible {key}")
-    if len({b["fixture"] for b in metadata}) != 1:
-        raise ValueError("Different catalog fixtures")
-    pairs = list(zip(dirs, metadata))
-    if any(d.parent.parent != TARGET / "catalog" or d.name != b["sha"][:12] for d, b in pairs):
-        raise ValueError("Use the original build directories printed by this runner")
-    for i in range(rounds):
-        for d, b in (reversed(pairs) if i % 2 else pairs):
-            exe = Path(b["binary"])
-            expected = TARGET if b["debug"] else TARGET / "catalog-build"
-            if not exe.resolve().is_relative_to(expected) or not exe.name.startswith(f"catalog_{d.name}_{d.parent.name}-"):
-                raise ValueError("Unexpected executable")
-            result = d / f"round-{i}.csv"
-            if result.exists() or checked("powercfg", "/getactivescheme") != b["plan"]:
-                raise RuntimeError("Output exists or power plan changed")
-            if hashlib.sha256(exe.read_bytes()).hexdigest() != b["sha256"]:
-                raise RuntimeError("Binary changed")
-            data = d / "passes.csv"
-            if data.exists():
-                raise RuntimeError(f"Unverified data in {d}")
-            subprocess.run([exe, "--exact", TEST, "--test-threads=1"], cwd=d, check=True,
-                           env=dict(os.environ, CATALOG_PASSES=str(passes)), timeout=300)
+    for field in ["profile", "runner", "debug", "heap", "selection", "attribution",
+                  "compiler", "os", "cpu", "logical", "plan", "fixture"]:
+        if any(b[field] != metadata[0][field] for b in metadata):
+            raise ValueError(f"Incompatible {field}")
+    if args.heap and not metadata[0]["heap"] or args.profile_selection and not metadata[0]["selection"]:
+        raise ValueError("Requested instrumentation is missing from the supplied build")
+    orders = [ordered_cases(args, i) for i in range(args.rounds)]
+    batch = TARGET / "catalog-results" / str(time.time_ns())
+    pairs = []
+    for d, b in zip(dirs, metadata):
+        if d.parent.parent != TARGET / "catalog" or d.name != b["sha"][:12]:
+            raise ValueError("Use original build directories")
+        exe = Path(b["binary"])
+        expected = TARGET if b["debug"] else TARGET / "catalog-build"
+        if not exe.resolve().is_relative_to(expected) or not exe.name.startswith(f"catalog_{d.name}_{d.parent.name}-"):
+            raise ValueError("Unexpected executable")
+        dest = batch / d.name
+        dest.mkdir(parents=True)
+        (dest / "build.json").write_text(json.dumps(b, indent=2))
+        pairs.append((exe, b, dest))
+
+    for i, cases in enumerate(orders):
+        for exe, b, dest in (reversed(pairs) if i % 2 else pairs):
+            if checked("powercfg", "/getactivescheme") != b["plan"] or digest(exe) != b["sha256"]:
+                raise RuntimeError("Power plan or binary changed")
+            folder = dest / f"round-{i:03}"
+            folder.mkdir()
+            params = {"passes": args.passes, "warmups": args.warmups, "window": args.window,
+                      "pause_ms": args.pause_ms, "telemetry": int(args.telemetry),
+                      "cases": ";".join(cases)}
+            env = {f"CATALOG_{k.upper()}": str(v) for k, v in params.items()}
+            subprocess.run([exe, "--exact", TEST, "--test-threads=1"], cwd=folder, check=True,
+                           env=dict(os.environ, **env), timeout=300 + len(cases) * (
+                               args.passes // args.window * args.pause_ms / 1000 + args.passes / 50))
             if checked("powercfg", "/getactivescheme") != b["plan"]:
                 raise RuntimeError("Power plan changed")
-            with data.open() as f:
-                rows = list(csv.DictReader(f))
-            expected_cases = {(mode, n, k, i) for mode in ("thread", "focus", "limiter")
-                              for n in (100, 500, 1000)
-                              for k in ((1, 16) if mode == "limiter" else (0, 16))
-                              for i in range(passes)}
-            actual = {(r["mode"], int(r["processes"]), int(r["rules"]), int(r["pass"])) for r in rows}
-            if actual != expected_cases or len(actual) != len(rows):
-                raise RuntimeError("Incomplete or repeated catalog replay")
-            data.rename(result)
-            print(result, flush=True)
+            verify_round(folder, cases, args, b["selection"])
+    for _, _, dest in pairs:
+        (dest / "run.json").write_text(json.dumps(dict(vars(args), orders=orders,
+                                                       invoked_runner=digest(Path(__file__))), indent=2))
+        print(dest, flush=True)
 
 
-def summarize(dirs):
-    """Report within-round distributions and preserve the individual rounds for pairing."""
+def summarize(dirs, width):
+    """Report verified runs by round with optional non-overlapping pass windows."""
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["commit", "mode", "processes", "rules", "round", "field", "n",
-                     "median", "p95", "p99", "min", "max", "mean"])
+                     "median", "p95", "p99", "min", "max", "mean", "first_pass", "sum"])
     for d in dirs:
         b = json.loads((d / "build.json").read_text())
-        rounds = sorted(d.glob("round-*.csv"))
-        if not rounds:
-            raise ValueError(f"No runs at {d}")
+        manifest = json.loads((d / "run.json").read_text())
         fields = (("allocations", "requested_bytes", "peak_live_bytes")
                   if b["heap"] else ("cycles", "ns", "cpu_100ns"))
-        for path in rounds:
+        for index, cases in enumerate(manifest["orders"]):
+            folder = d / f"round-{index:03}"
             group = defaultdict(list)
-            with path.open() as stream:
-                for row in csv.DictReader(stream):
-                    for key in fields:
-                        group[row["mode"], row["processes"], row["rules"], key].append(int(row[key]))
-            if len(group) != 18 * len(fields):
-                raise ValueError(f"Incomplete matrix in {path}")
-            for (mode, n, k, key), values in group.items():
+            with (folder / "passes.csv").open() as stream:
+                rows = list(csv.DictReader(stream))
+            if [key(r) for r in rows] != [(c, p) for c in cases for p in range(manifest["passes"])]:
+                raise ValueError(f"Incomplete matrix in {folder}")
+            for row in rows:
+                i = int(row["pass"])
+                start = i - i % width if width else 0
+                for field in fields:
+                    group[row["mode"], row["processes"], row["rules"], start, field].append(int(row[field]))
+            for (mode, n, k, first, field), values in group.items():
                 values.sort()
                 size = len(values)
                 tails = [values[math.ceil(q * size / 100) - 1] if size >= 100 else ""
                          for q in (95, 99)]
-                writer.writerow([b["sha"], mode, n, k, path.stem, key, size, statistics.median(values),
-                                 *tails, values[0], values[-1], statistics.mean(values)])
+                writer.writerow([b["sha"], mode, n, k, folder.name, field, size,
+                                 statistics.median(values), *tails, values[0], values[-1],
+                                 statistics.mean(values), first, sum(values)])
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("revisions", nargs="+")
-    p.add_argument("--summary", action="store_true", help="Output CSV by round for completed directories")
+    action = p.add_mutually_exclusive_group()
+    action.add_argument("--summary", action="store_true", help="Summarize completed result directories")
+    action.add_argument("--build-only", action="store_true")
+    action.add_argument("--built", action="store_true", help="Use original build directories")
     p.add_argument("--heap", action="store_true")
+    p.add_argument("--profile-selection", action="store_true", help="Attribute Thread Priority heap requests")
     p.add_argument("--debug", action="store_true")
-    p.add_argument("--build-only", action="store_true")
-    p.add_argument("--built", action="store_true", help="Use paths of completed build directories")
     p.add_argument("--passes", type=int, default=100)
     p.add_argument("--rounds", type=int, default=4)
+    p.add_argument("--warmups", type=int, default=10)
+    p.add_argument("--mode", choices=MODES, action="append")
+    p.add_argument("--size", type=int, choices=[100, 500, 1000], action="append")
+    p.add_argument("--rules", type=int, choices=[0, 1, 16])
+    p.add_argument("--order", choices=["original", "descending", "reverse", "alternate", "shuffle"],
+                   default="original")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--telemetry", action="store_true")
+    p.add_argument("--window", type=int, help="Boundary or summary interval in passes")
+    p.add_argument("--pause-ms", type=int, default=0, help="Idle gap between windows")
     a = p.parse_args()
-    if not 1 <= a.passes <= 1000 or not 1 <= a.rounds <= 100:
-        p.error("Use 1..1000 passes and 1..100 rounds")
+    if a.window is not None and a.window < 1:
+        p.error("Use a positive window")
     if a.summary:
-        summarize([Path(r) for r in a.revisions])
+        summarize([Path(r) for r in a.revisions], a.window)
         return
+    if not 1 <= a.passes <= 10000 or not 1 <= a.rounds <= 100:
+        p.error("Use 1..10000 passes and 1..100 rounds")
+    if not 0 <= a.warmups <= 1000 or not 0 <= a.pause_ms <= 10000:
+        p.error("Use 0..1000 warmups and 0..10000 ms gaps")
+    if a.profile_selection and not a.heap:
+        p.error("--profile-selection requires --heap")
+    a.window = a.window or 100
+    ordered_cases(a, 0)
     if a.built:
         dirs = [Path(r).resolve() for r in a.revisions]
     else:
         parent = TARGET / "catalog" / str(time.time_ns())
         parent.mkdir(parents=True)
-        dirs = [build(parent, r, a.heap, a.debug) for r in a.revisions]
+        dirs = [build(parent, r, a.heap, a.debug, a.profile_selection) for r in a.revisions]
     if not a.build_only:
-        run(dirs, a.passes, a.rounds)
+        run(dirs, a)
 
 
 if __name__ == "__main__":
