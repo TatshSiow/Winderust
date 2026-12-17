@@ -3,7 +3,9 @@ use crate::features::watchdog::sleep_prevention::SleepPreventionEnvironment;
 use crate::memory_trim_values::MemoryTrimStatus;
 #[cfg(test)]
 use crate::power::decision::DecisionState;
-use crate::runtime::observations::{CycleObservations, ForegroundCpuHistory};
+use crate::runtime::observations::{
+    CycleObservations, ExecutableObservations, ForegroundCpuHistory,
+};
 use crate::{
     action_log::{ActionLogFeature, ActionLogResult},
     adaptive_engine_process::{focus_and_launch_profile_eligible, focus_process_priority_eligible},
@@ -2115,7 +2117,8 @@ impl RuntimeCore {
             settings.general.enabled,
             foreground_process
                 .as_ref()
-                .and_then(|process| process.executable_path.to_str()),
+                .and_then(|process| process.executable_path.to_str())
+                .map(|path| (path, &ExecutableObservations)),
             &mut self.action_log,
         )
     }

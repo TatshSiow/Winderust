@@ -34,7 +34,19 @@ pub(crate) struct TimerResolutionController<
 
 impl Default for TimerResolutionController<WindowsTimerResolutionPlatform> {
     fn default() -> Self {
-        Self::new(WindowsTimerResolutionPlatform)
+        Self::new(WindowsTimerResolutionPlatform::default())
+    }
+}
+
+#[cfg(test)]
+impl TimerResolutionController {
+    pub(crate) fn simulated() -> Self {
+        Self::new(WindowsTimerResolutionPlatform {
+            simulated_bounds: Some(TimerResolutionInfo {
+                minimum_100ns: 10_000,
+                maximum_100ns: 160_000,
+            }),
+        })
     }
 }
 

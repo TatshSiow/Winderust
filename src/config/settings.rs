@@ -2513,23 +2513,22 @@ where
 }
 
 impl TimerResolutionSettings {
-    pub fn desired_resolution_for_foreground(
+    pub(crate) fn desired_resolution_for_foreground(
         &self,
         process_name: &str,
         guard: &ProcessGuardSettings,
         identity: &impl ExecutableIdentity,
-    ) -> Option<(&str, u32)> {
+    ) -> Result<Option<(&str, u32)>, UnresolvedRule> {
         if guard.excludes(process_name) || !Path::new(process_name).is_absolute() {
-            return None;
+            return Ok(None);
         }
-        let rule = ExecutableSelector::select_rule(
+        let selected = ExecutableSelector::select_rule(
             &self.rules,
             Path::new(process_name),
             identity,
             |rule| rule.enabled.then_some(&rule.selector),
-        )
-        .ok()??;
-        Some((rule.selector.value(), rule.desired_100ns))
+        )?;
+        Ok(selected.map(|rule| (rule.selector.value(), rule.desired_100ns)))
     }
 }
 

@@ -575,6 +575,77 @@ fn timer_resolution_sleeps_only_after_a_confirmed_result_with_event_coverage() {
 }
 
 #[test]
+fn timer_resolution_retries_unresolved_rules_without_another_focus_event() {
+    use crate::config::{
+        executable_identity::ComparisonFixture, ExecutableSelector, TimerResolutionRule,
+    };
+
+    let mut settings = Settings::default();
+    settings.timer_resolution.enabled = true;
+    settings.timer_resolution.rules = vec![
+        TimerResolutionRule {
+            enabled: true,
+            selector: ExecutableSelector::from_name("editor.exe").unwrap(),
+            desired_100ns: 30_000,
+        },
+        TimerResolutionRule {
+            enabled: true,
+            selector: r"C:\APPS\EDITOR.EXE".into(),
+            desired_100ns: 10_000,
+        },
+    ];
+    let watched = plan(
+        &settings,
+        &RuntimeCore::default(),
+        true,
+        Default::default(),
+        false,
+    );
+    let now = Instant::now();
+    let mut scheduler = RefreshScheduler::new(now);
+    let mut manager = TimerResolutionManager::default();
+    let mut controller = TimerResolutionController::simulated();
+    let mut log = ActionLog::default();
+    let mut observe = |path| {
+        let identity = ComparisonFixture {
+            name: Some(true),
+            path,
+        };
+        manager.update(
+            &mut controller,
+            &settings.timer_resolution,
+            &settings.advanced.process_guard,
+            true,
+            Some((r"C:\Apps\editor.exe", &identity)),
+            &mut log,
+        )
+    };
+
+    // A previously verified name rule owns the period. An unresolved exact path
+    // must release it and keep retrying while the same app remains foreground.
+    assert_eq!(observe(Some(false)).requested_100ns, Some(30_000));
+    let paused = observe(None);
+    assert!(paused.observation_paused);
+    assert_eq!(paused.requested_100ns, None);
+    assert!(paused.last_error.is_none());
+    watched.schedule_timer_resolution(&mut scheduler, now, &paused);
+    let due = now + TIMER_RESOLUTION_REFRESH_INTERVAL;
+    assert!(!watched
+        .schedule
+        .is_due(&scheduler, TimerResolution, due - Duration::from_millis(1)));
+    assert!(watched.schedule.is_due(&scheduler, TimerResolution, due));
+
+    let recovered = observe(Some(true));
+    assert!(!recovered.observation_paused);
+    assert_eq!(recovered.requested_100ns, Some(10_000));
+    assert!(recovered.last_error.is_none());
+    watched.schedule_timer_resolution(&mut scheduler, due, &recovered);
+    assert!(!watched
+        .schedule
+        .is_due(&scheduler, TimerResolution, due + Duration::from_secs(120)));
+}
+
+#[test]
 fn temporary_sleep_timer_and_watcher_retirement_keep_the_worker_alive() {
     let settings = Settings::default();
     let mut runner = RuntimeCore::default();

@@ -11,10 +11,18 @@ pub(crate) trait TimerResolutionPlatform {
 }
 
 #[derive(Debug, Default, Clone, Copy)]
-pub(crate) struct WindowsTimerResolutionPlatform;
+pub(crate) struct WindowsTimerResolutionPlatform {
+    // Exercise the scheduler and real controller without changing this test process's period.
+    #[cfg(test)]
+    pub(crate) simulated_bounds: Option<TimerResolutionInfo>,
+}
 
 impl TimerResolutionPlatform for WindowsTimerResolutionPlatform {
     fn query(&self) -> Result<TimerResolutionInfo, String> {
+        #[cfg(test)]
+        if let Some(bounds) = self.simulated_bounds {
+            return Ok(bounds);
+        }
         let mut caps = TimeCaps::default();
         // SAFETY: caps is writable for exactly the supplied TimeCaps size and the FFI declaration
         // matches timeGetDevCaps.
@@ -35,6 +43,10 @@ impl TimerResolutionPlatform for WindowsTimerResolutionPlatform {
     }
 
     fn request(&self, desired_100ns: u32) -> Result<u32, String> {
+        #[cfg(test)]
+        if self.simulated_bounds.is_some() {
+            return Ok(desired_100ns);
+        }
         let period_ms = resolution_100ns_to_period_ms(desired_100ns);
         // SAFETY: period_ms is normalized to a positive millisecond period accepted by winmm.
         let result = unsafe { time_begin_period(period_ms) };
@@ -42,6 +54,10 @@ impl TimerResolutionPlatform for WindowsTimerResolutionPlatform {
     }
 
     fn release(&self, active_100ns: u32) -> Result<(), String> {
+        #[cfg(test)]
+        if self.simulated_bounds.is_some() {
+            return Ok(());
+        }
         let period_ms = resolution_100ns_to_period_ms(active_100ns);
         // SAFETY: period_ms is the same normalized value used for the matching begin request.
         let result = unsafe { time_end_period(period_ms) };

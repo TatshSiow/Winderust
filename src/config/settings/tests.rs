@@ -692,7 +692,7 @@ fn timer_resolution_prefers_an_exact_foreground_path_over_a_wildcard() {
                 path: None
             }
         ),
-        None
+        Err(UnresolvedRule)
     );
     assert_eq!(
         settings.desired_resolution_for_foreground(
@@ -700,7 +700,7 @@ fn timer_resolution_prefers_an_exact_foreground_path_over_a_wildcard() {
             &ProcessGuardSettings::default(),
             &TestIdentity
         ),
-        Some(("C:\\Games\\game.exe", 20_000))
+        Ok(Some(("C:\\Games\\game.exe", 20_000)))
     );
     assert_eq!(
         settings.desired_resolution_for_foreground(
@@ -708,7 +708,7 @@ fn timer_resolution_prefers_an_exact_foreground_path_over_a_wildcard() {
             &ProcessGuardSettings::default(),
             &TestIdentity
         ),
-        Some(("game*.exe", 30_000))
+        Ok(Some(("game*.exe", 30_000)))
     );
     assert_eq!(
         settings.desired_resolution_for_foreground(
@@ -716,7 +716,7 @@ fn timer_resolution_prefers_an_exact_foreground_path_over_a_wildcard() {
             &ProcessGuardSettings::default(),
             &TestIdentity
         ),
-        None
+        Ok(None)
     );
 }
 
@@ -732,21 +732,24 @@ fn timer_resolution_requires_guard_off_and_a_verified_foreground_path() {
     };
     let path = r"C:\Apps\SearchHost.exe";
     let mut guard = ProcessGuardSettings::default();
-    assert!(settings
-        .desired_resolution_for_foreground(path, &guard, &TestIdentity)
-        .is_none());
+    assert_eq!(
+        settings.desired_resolution_for_foreground(path, &guard, &TestIdentity),
+        Ok(None)
+    );
     guard.set_enabled("searchhost.exe", false);
     assert_eq!(
         settings.desired_resolution_for_foreground(path, &guard, &TestIdentity),
-        Some(("search*.exe", 20_000))
+        Ok(Some(("search*.exe", 20_000)))
     );
-    assert!(settings
-        .desired_resolution_for_foreground("SearchHost.exe", &guard, &TestIdentity)
-        .is_none());
+    assert_eq!(
+        settings.desired_resolution_for_foreground("SearchHost.exe", &guard, &TestIdentity),
+        Ok(None)
+    );
     guard.set_enabled("searchhost.exe", true);
-    assert!(settings
-        .desired_resolution_for_foreground(path, &guard, &TestIdentity)
-        .is_none());
+    assert_eq!(
+        settings.desired_resolution_for_foreground(path, &guard, &TestIdentity),
+        Ok(None)
+    );
 }
 
 #[test]

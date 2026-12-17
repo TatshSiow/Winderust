@@ -110,7 +110,9 @@
 - A usable Timer Resolution rule in either power profile requests foreground events. Switching apps
   rechecks the active rule immediately, including when Adaptive Engine is enabled. With full event
   coverage, a confirmed match or nonmatch waits for a focus, settings, power, session or watcher
-  change. Missing coverage, unavailable foreground and failed operations keep periodic checks.
+  change. If an unresolved identity comparison could change the selected rule, release the current
+  period and report Paused. Retry on the existing observation deadline even if focus stays on the
+  same app. Missing coverage, unavailable foreground and failed operations also keep periodic checks.
 - If the profiles differ in whether a rule is usable, the idle worker uses power-source notifications
   or rechecks the source once a second when event coverage is unavailable. While Windows
   cannot verify the source and the saved foreground policies differ, Timer Resolution releases its request, pauses
