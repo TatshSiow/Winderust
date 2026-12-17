@@ -43,8 +43,9 @@ observations for differing Visible Window and Background actions.
 ### Implementation paths
 
 - See [placement and topology](architecture.md#processor-placement-and-topology) for policy, controller and adapter
-  ownership. `src/features/cpu_control/cpu_allocation.rs` selects tiers and owns discovery, suppression, status and
-  logging.
+  ownership. `src/features/cpu_control/cpu_allocation/selection.rs` selects static targets and tiers from
+  the current cycle. `src/features/cpu_control/cpu_allocation.rs` reconciles targets through the placement
+  coordinator and tracks suppression, status and logging.
 - `src/features/cpu_control/cpu_limiter/affinity.rs` qualifies instance CPU counters. Intersect requested and live
   masks and check external default Sets before writes.
 - `src/backend/crash_recovery.rs` independently replays both properties.
