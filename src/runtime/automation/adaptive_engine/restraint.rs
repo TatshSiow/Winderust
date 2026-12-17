@@ -30,7 +30,8 @@ impl AdaptiveEngineProcessManager {
         restraint_allocation_selection: Option<CpuSelection>,
         mut cpu_allocation_targets: Vec<CpuAllocationTarget>,
     ) -> RestraintOutcome {
-        let placement_only = pass.settings.placement_only_restraint_enabled();
+        let limits = RestraintLimits::for_settings(pass.settings);
+        let placement_only = limits.placement.is_some();
         let mut auto_excluded_processes = BTreeSet::new();
         let qualified_episodes = restraint_candidates
             .iter()
@@ -48,7 +49,6 @@ impl AdaptiveEngineProcessManager {
             );
         }
         let mut skipped_processes = 0;
-        let target_limit = usize::from(pass.settings.maximum_restrained_apps.max(1));
         let priority_action = match pass.settings.restraint_priority {
             AdaptiveRestraintPriority::BelowNormal => Some((
                 PriorityClassValue::BelowNormal,
@@ -60,10 +60,8 @@ impl AdaptiveEngineProcessManager {
             )),
             AdaptiveRestraintPriority::ProcessorPlacementOnly => None,
         };
-        let mut selected_candidates = select_restraint_candidates(
-            restraint_candidates,
-            (!placement_only).then_some(target_limit),
-            |target| {
+        let mut selected_candidates =
+            select_restraint_candidates(restraint_candidates, limits.priority, |target| {
                 let executable_path = target.executable_path.to_string_lossy();
                 if placement_only
                     && (restraint_allocation_selection.is_none()
@@ -107,8 +105,7 @@ impl AdaptiveEngineProcessManager {
                         false
                     }
                 }
-            },
-        );
+            });
 
         self.release_unselected_restraints(
             &mut pass,
@@ -157,10 +154,7 @@ impl AdaptiveEngineProcessManager {
                         | ProcessPropertyApplyOutcome::Unchanged)
                 )
             }) {
-                process
-                    .pressure_restraint
-                    .selected_since
-                    .get_or_insert(sampled_at);
+                process.pressure_restraint.mark_selected(sampled_at);
                 if restraint_allocation_selection.is_some() {
                     successful_priority_targets.insert(target.key());
                 }
@@ -207,7 +201,7 @@ impl AdaptiveEngineProcessManager {
         }
         RestraintOutcome {
             cpu_allocation_targets,
-            placement_limit: placement_only.then_some(target_limit),
+            placement_limit: limits.placement,
             placement_attempts,
             skipped_processes,
             auto_excluded_processes,
@@ -231,12 +225,7 @@ impl AdaptiveEngineProcessManager {
             .collect::<BTreeSet<_>>();
         for (process_id, process) in &mut self.tracked_processes {
             if !selected_ids.contains(process_id) {
-                if placement_only && process.pressure_restraint.selected_since.is_some() {
-                    process.pressure_restraint = PressureRestraintEpisode::default();
-                } else {
-                    process.pressure_restraint.selected_since = None;
-                    process.pressure_restraint.below_since = None;
-                }
+                process.pressure_restraint.lose_selection(placement_only);
             }
         }
         let no_targets = BTreeSet::new();
@@ -283,7 +272,7 @@ impl AdaptiveEngineProcessManager {
                     .first()
                     .map(|failure| failure.error.to_string());
             }
-            cpu_allocation::record_cpu_allocation_reconciliation(
+            placement_generation::record_cpu_allocation_reconciliation(
                 CpuAllocationReconciliationSummary {
                     releases: release,
                     ..Default::default()
@@ -303,17 +292,28 @@ impl AdaptiveEngineProcessManager {
             let Some(process) = self.tracked_processes.get_mut(&key.id) else {
                 continue;
             };
-            if cpu_allocation_coordinator
+            let verified = cpu_allocation_coordinator
                 .verified_adaptive_episode_placement(&key)
-                .is_some()
-            {
-                process
-                    .pressure_restraint
-                    .selected_since
-                    .get_or_insert(sampled_at);
-            } else if process.pressure_restraint.selected_since.is_some() {
-                process.pressure_restraint = PressureRestraintEpisode::default();
-            }
+                .is_some();
+            process
+                .pressure_restraint
+                .confirm_placement(sampled_at, verified);
         }
     }
+}
+
+pub(super) fn select_restraint_candidates(
+    mut candidates: Vec<(u32, Instant, ProcessControlTarget)>,
+    priority_limit: Option<usize>,
+    mut eligible: impl FnMut(&ProcessControlTarget) -> bool,
+) -> Vec<(Instant, ProcessControlTarget)> {
+    // A rejected preflight must leave the slot available to the next candidate.
+    // Placement-only restraints are capped later by the allocation coordinator.
+    candidates.sort_unstable_by_key(|(score, _, target)| restraint_rank(*score, target.id));
+    candidates
+        .into_iter()
+        .filter(|(_, _, target)| eligible(target))
+        .take(priority_limit.unwrap_or(usize::MAX))
+        .map(|(_, sampled_at, target)| (sampled_at, target))
+        .collect()
 }

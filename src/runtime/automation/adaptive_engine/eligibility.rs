@@ -16,18 +16,7 @@ pub(super) struct ProcessEligibility<'a> {
 
 impl ProcessEligibility<'_> {
     fn admits(&self, process: &ProcessInfo) -> bool {
-        process.is_critical == Some(false)
-            && process.can_set_information
-            && !self.running_app.excludes(
-                process.id,
-                process.creation_time,
-                process.image_path.as_deref(),
-            )
-            && !self.service_process_ids.is_some_and(|ids| {
-                process.session_id.is_none_or(|id| id == 0)
-                    || process.is_service_account == Some(true)
-                    || ids.contains(&process.id)
-            })
+        admits_candidate(process, self.running_app, self.service_process_ids)
     }
 
     pub(super) fn restore_child_affinity(
@@ -59,7 +48,7 @@ impl ProcessEligibility<'_> {
             },
             self.allow_cross_session_process_control,
         );
-        cpu_allocation::record_cpu_allocation_restorations(
+        placement_generation::record_cpu_allocation_restorations(
             release.restored_owners,
             "restored original affinity for a child of a restricted process",
             action_log,
@@ -87,11 +76,6 @@ impl ProcessEligibility<'_> {
         for process in processes {
             let focused_workload =
                 should_skip_foreground_process(process.id, Some(foreground_id), foreground_group);
-            let protect_focus = if process.id == foreground_id {
-                self.exclusions.settings.protect_focused_app
-            } else {
-                self.exclusions.settings.protect_focused_children
-            };
             if !self.admits(process)
                 || self.exclusions.excludes_name(process)
                 || should_skip_process(
@@ -99,7 +83,12 @@ impl ProcessEligibility<'_> {
                     process.id,
                     &process.name,
                     self.current_process_id,
-                    focused_workload && (protect_focus || !cpu_pressure_restraint_applies),
+                    focused_workload
+                        && focus_protected(
+                            self.exclusions.settings,
+                            process.id == foreground_id,
+                            cpu_pressure_restraint_applies,
+                        ),
                 )
             {
                 continue;

@@ -8,6 +8,11 @@ use crate::{
     memory_units::capacity_label,
 };
 
+/// Read the active layout for the CPU Allocation and Process List editors.
+pub(crate) fn processor_topology() -> Result<CpuTopology, String> {
+    crate::platform::windows::cpu_allocation::topology::processor_topology()
+}
+
 pub(crate) fn core_presets(
     topology: &CpuTopology,
     processors: &[(ProcessorId, LogicalProcessorInfo)],

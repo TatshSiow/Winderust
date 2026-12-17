@@ -1,16 +1,10 @@
-use std::time::{Duration, Instant};
-
-use windows_sys::Win32::{
-    Foundation::FILETIME, System::SystemInformation::GetSystemTimeAsFileTime,
-};
-
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
     control::process::ProcessControlError,
     cpu::ProcessCpuSample,
     foreground::process_list::process_cpu_times,
-    win_util::filetime_to_u64,
 };
+use std::time::Instant;
 
 pub(super) fn process_cpu_sample(process_id: u32) -> Option<(ProcessCpuSample, u64)> {
     let (creation_time, cpu_time_100ns) = process_cpu_times(process_id)?;
@@ -21,20 +15,6 @@ pub(super) fn process_cpu_sample(process_id: u32) -> Option<(ProcessCpuSample, u
         },
         creation_time,
     ))
-}
-
-pub(super) fn process_age(process_id: u32, expected_creation_time: u64) -> Option<Duration> {
-    let (creation_time_100ns, _) = process_cpu_times(process_id)?;
-    if creation_time_100ns != expected_creation_time {
-        return None;
-    }
-    let mut now = FILETIME::default();
-    // SAFETY: now is writable FILETIME storage for the duration of the call.
-    unsafe {
-        GetSystemTimeAsFileTime(&mut now);
-    }
-    let age_100ns = filetime_to_u64(now).saturating_sub(creation_time_100ns);
-    Some(Duration::from_nanos(age_100ns.saturating_mul(100)))
 }
 
 #[derive(Default)]

@@ -1,11 +1,10 @@
 use super::*;
-use crate::features::priority_control::skip_priority_target;
 
-pub(super) fn percent_tenths(usage: f32) -> u16 {
+pub(crate) fn percent_tenths(usage: f32) -> u16 {
     (usage.clamp(0.0, 100.0) * 10.0).round() as u16
 }
 
-pub(super) fn should_skip_foreground_process(
+pub(crate) fn should_skip_foreground_process(
     process_id: u32,
     foreground_process_id: Option<u32>,
     foreground_process_group_ids: &BTreeSet<u32>,
@@ -14,33 +13,7 @@ pub(super) fn should_skip_foreground_process(
         || foreground_process_group_ids.contains(&process_id)
 }
 
-pub(crate) fn focus_process_priority_eligible(
-    process_guard: &ProcessGuardSettings,
-    process_id: u32,
-    process_name: &str,
-    current_process_id: u32,
-    current_session_id: u32,
-) -> bool {
-    let process_name = process_name.trim();
-    !process_name.is_empty()
-        && !skip_priority_target(process_id, current_process_id)
-        && !process_guard.excludes(process_name)
-        && process_session_id(process_id) == Some(current_session_id)
-}
-
-pub(super) fn should_skip_process(
-    process_guard: &ProcessGuardSettings,
-    process_id: u32,
-    process_name: &str,
-    current_process_id: u32,
-    focus_protected: bool,
-) -> bool {
-    skip_priority_target(process_id, current_process_id)
-        || process_guard.excludes(process_name)
-        || focus_protected
-}
-
-pub(super) fn cpu_pressure_restraint_should_run(
+pub(crate) fn cpu_pressure_restraint_should_run(
     settings: &AdaptiveEngineProcessSettings,
     foreground_cpu_usage_percent: Option<f32>,
     total_cpu_usage_percent: Option<f32>,
@@ -59,7 +32,7 @@ pub(super) fn cpu_pressure_restraint_should_run(
     )
 }
 
-pub(super) fn cpu_pressure_above_recovery_threshold(
+pub(crate) fn cpu_pressure_above_recovery_threshold(
     settings: &AdaptiveEngineProcessSettings,
     foreground_cpu_usage_percent: Option<f32>,
     total_cpu_usage_percent: Option<f32>,
@@ -78,7 +51,7 @@ pub(super) fn cpu_pressure_above_recovery_threshold(
     )
 }
 
-pub(super) fn pressure_gate_changed(
+pub(crate) fn pressure_gate_changed(
     previous: &AdaptiveEngineProcessSettings,
     next: &AdaptiveEngineProcessSettings,
 ) -> bool {
@@ -103,7 +76,7 @@ fn cpu_pressure_reaches(
     }
 }
 
-pub(super) fn cpu_allocation_method(settings: &AdaptiveEngineProcessSettings) -> CpuAllocationMode {
+pub(crate) fn cpu_allocation_method(settings: &AdaptiveEngineProcessSettings) -> CpuAllocationMode {
     match settings.cpu_allocation_method {
         CpuAllocationMethod::CpuSetsSoft => CpuAllocationMode::SoftCpuSets,
         CpuAllocationMethod::ProcessorAffinityHard if settings.preserve_custom_affinity => {
@@ -117,7 +90,7 @@ pub(super) fn cpu_allocation_method(settings: &AdaptiveEngineProcessSettings) ->
     }
 }
 
-pub(super) fn adaptive_engine_process_process_decision(
+pub(crate) fn adaptive_engine_process_process_decision(
     settings: &AdaptiveEngineProcessSettings,
     tier: AdaptiveEngineProcessTier,
 ) -> AdaptiveEngineProcessDecision {
@@ -130,9 +103,9 @@ pub(super) fn adaptive_engine_process_process_decision(
     }
 }
 
-pub(super) fn adaptive_engine_process_candidate(
+pub(crate) fn adaptive_engine_process_candidate(
     process_id: u32,
-    process: &AdaptiveEngineProcessProcess,
+    process: &TrackedProcess,
     decision: AdaptiveEngineProcessDecision,
 ) -> AdaptiveEngineProcessCandidate {
     AdaptiveEngineProcessCandidate {
@@ -146,11 +119,11 @@ pub(super) fn adaptive_engine_process_candidate(
     }
 }
 
-pub(super) fn candidate_score(usage_tenths: u16, selected: bool) -> u32 {
+pub(crate) fn candidate_score(usage_tenths: u16, selected: bool) -> u32 {
     u32::from(usage_tenths) + u32::from(selected) * SELECTION_STICKINESS_TENTHS
 }
 
-pub(super) fn select_adaptive_engine_process_candidates(
+pub(crate) fn select_adaptive_engine_process_candidates(
     mut candidates: Vec<AdaptiveEngineProcessCandidate>,
     maximum_restrained_apps: u8,
     limit_background_processors: bool,
@@ -187,16 +160,16 @@ pub(super) fn select_adaptive_engine_process_candidates(
 }
 
 #[derive(Default)]
-pub(super) struct BackgroundPlacement {
-    pub(super) limits: Vec<CpuAllocationTarget>,
-    pub(super) zones: Vec<CpuAllocationTarget>,
+pub(crate) struct BackgroundPlacement {
+    pub(crate) limits: Vec<CpuAllocationTarget>,
+    pub(crate) zones: Vec<CpuAllocationTarget>,
 }
 
-pub(super) fn plan_background_placement(
+pub(crate) fn plan_background_placement(
     settings: &AdaptiveEngineProcessSettings,
     candidates: Vec<AdaptiveEngineProcessCandidate>,
     processes: &BTreeMap<u32, (&ProcessInfo, AdaptiveEngineProcessTier)>,
-    tracked: &mut BTreeMap<u32, AdaptiveEngineProcessProcess>,
+    tracked: &mut BTreeMap<u32, TrackedProcess>,
     limit: Option<&CpuSelection>,
     zone: Option<&CpuSelection>,
 ) -> BackgroundPlacement {
@@ -254,23 +227,7 @@ pub(super) fn plan_background_placement(
     placement
 }
 
-pub(super) fn select_restraint_candidates(
-    mut candidates: Vec<(u32, Instant, ProcessControlTarget)>,
-    priority_limit: Option<usize>,
-    mut eligible: impl FnMut(&ProcessControlTarget) -> bool,
-) -> Vec<(Instant, ProcessControlTarget)> {
-    // A rejected preflight must leave the slot available to the next candidate.
-    // Placement-only restraints are capped later by the allocation coordinator.
-    candidates.sort_unstable_by_key(|(score, _, target)| (Reverse(*score), target.id));
-    candidates
-        .into_iter()
-        .filter(|(_, _, target)| eligible(target))
-        .take(priority_limit.unwrap_or(usize::MAX))
-        .map(|(_, sampled_at, target)| (sampled_at, target))
-        .collect()
-}
-
-pub(super) fn saved_processor_selection_error(
+pub(crate) fn saved_processor_selection_error(
     selection: BackgroundProcessorSelection,
     specific_processors: &CpuSelection,
     topology: Result<&CpuTopology, &str>,
@@ -288,7 +245,7 @@ pub(super) fn saved_processor_selection_error(
     None
 }
 
-pub(super) fn selected_background_processor_mask(
+pub(crate) fn selected_background_processor_mask(
     processors: &[LogicalProcessorInfo],
     selection: BackgroundProcessorSelection,
     specific_processors: &CpuSelection,
@@ -322,7 +279,7 @@ pub(super) fn selected_background_processor_mask(
     (mask != 0 && mask != all_mask).then_some(mask)
 }
 
-pub(super) fn load_aware_limited_core_mask(
+pub(crate) fn load_aware_limited_core_mask(
     processors: &[LogicalProcessorInfo],
     usages: &[f32],
     percent: u8,
@@ -353,7 +310,7 @@ pub(super) fn load_aware_limited_core_mask(
     (mask != 0).then_some(mask)
 }
 
-pub(super) fn average_masked_core_load(mask: u64, usages: &[f32]) -> Option<f32> {
+pub(crate) fn average_masked_core_load(mask: u64, usages: &[f32]) -> Option<f32> {
     let mut total = 0.0;
     let mut count = 0usize;
     for (index, usage) in usages.iter().enumerate() {
@@ -365,11 +322,11 @@ pub(super) fn average_masked_core_load(mask: u64, usages: &[f32]) -> Option<f32>
     (count > 0).then_some(total / count as f32)
 }
 
-pub(super) fn dynamic_background_zone_percent(foreground_percent: u8) -> u8 {
+pub(crate) fn dynamic_background_zone_percent(foreground_percent: u8) -> u8 {
     100_u8.saturating_sub(foreground_percent.min(99)).max(1)
 }
 
-pub(super) fn dynamic_resource_zone_masks(
+pub(crate) fn dynamic_resource_zone_masks(
     all_mask: u64,
     background_mask: u64,
 ) -> Option<(u64, u64)> {
@@ -378,13 +335,7 @@ pub(super) fn dynamic_resource_zone_masks(
     (foreground_mask != 0 && background_mask != 0).then_some((foreground_mask, background_mask))
 }
 
-pub(crate) fn focus_and_launch_profile_eligible(process_id: u32, creation_time: u64) -> bool {
-    process_age(process_id, creation_time).is_some_and(|age| {
-        process_age_in_focus_and_launch_window(age, FOCUS_AND_LAUNCH_PROFILE_WINDOW)
-    })
-}
-
-pub(super) fn process_age_in_focus_and_launch_window(
+pub(crate) fn process_age_in_focus_and_launch_window(
     age: Duration,
     profile_window: Duration,
 ) -> bool {
@@ -392,6 +343,266 @@ pub(super) fn process_age_in_focus_and_launch_window(
 }
 
 // Hold/recovery eligibility alone is not evidence of current competing demand.
-pub(super) fn fresh_background_competition(usage_tenths: Option<u16>, threshold: u8) -> bool {
+pub(crate) fn fresh_background_competition(usage_tenths: Option<u16>, threshold: u8) -> bool {
     usage_tenths.is_some_and(|usage| usage > 0 && usage >= u16::from(threshold) * 10)
 }
+
+/// Priority consumes slots after successful preflight. Placement-only slots count
+/// only once the coordinator confirms an effective assignment.
+pub(crate) struct RestraintLimits {
+    pub(crate) priority: Option<usize>,
+    pub(crate) placement: Option<usize>,
+}
+
+impl RestraintLimits {
+    pub(crate) fn for_settings(settings: &AdaptiveEngineProcessSettings) -> Self {
+        let limit = usize::from(settings.maximum_restrained_apps.max(1));
+        let placement_only = settings.placement_only_restraint_enabled();
+        Self {
+            priority: (!placement_only).then_some(limit),
+            placement: placement_only.then_some(limit),
+        }
+    }
+}
+
+pub(crate) fn restraint_rank(score: u32, id: u32) -> (Reverse<u32>, u32) {
+    (Reverse(score), id)
+}
+
+pub(crate) struct PressureDecision {
+    pub(crate) active: bool,
+    #[cfg(feature = "runtime-benchmark")]
+    pub(crate) reason: &'static str,
+}
+
+pub(crate) fn pressure_decision(
+    settings: &AdaptiveEngineProcessSettings,
+    foreground_cpu_usage_percent: Option<f32>,
+    total_cpu_usage_percent: Option<f32>,
+    was_active: bool,
+    previous: Option<&AdaptiveEngineProcessSettings>,
+) -> PressureDecision {
+    let either_pressure_unknown = settings.pressure_source == AdaptivePressureSource::Either
+        && foreground_cpu_usage_percent.is_none()
+        && total_cpu_usage_percent.is_none();
+    let triggered = cpu_pressure_restraint_should_run(
+        settings,
+        foreground_cpu_usage_percent,
+        total_cpu_usage_percent,
+    );
+    let can_hold = !triggered && can_hold_background_pressure(was_active, previous, settings);
+    let held = can_hold
+        && (either_pressure_unknown
+            || cpu_pressure_above_recovery_threshold(
+                settings,
+                foreground_cpu_usage_percent,
+                total_cpu_usage_percent,
+            ));
+    let active = triggered || held;
+
+    #[cfg(feature = "runtime-benchmark")]
+    let reason = {
+        let missing_sample = match settings.pressure_source {
+            AdaptivePressureSource::System => total_cpu_usage_percent.is_none(),
+            AdaptivePressureSource::Foreground => foreground_cpu_usage_percent.is_none(),
+            AdaptivePressureSource::Either => either_pressure_unknown,
+            AdaptivePressureSource::Both => {
+                total_cpu_usage_percent.is_none() || foreground_cpu_usage_percent.is_none()
+            }
+        };
+        if triggered {
+            "trigger_threshold"
+        } else if held && either_pressure_unknown {
+            "holding_during_missing_sample"
+        } else if held {
+            "recovery_band"
+        } else if was_active && !can_hold {
+            "pressure_settings_changed"
+        } else if missing_sample {
+            "missing_sample"
+        } else if was_active {
+            "below_recovery_threshold"
+        } else {
+            "below_trigger_threshold"
+        }
+    };
+    PressureDecision {
+        active,
+        #[cfg(feature = "runtime-benchmark")]
+        reason,
+    }
+}
+
+pub(crate) fn can_hold_background_pressure(
+    active: bool,
+    previous: Option<&AdaptiveEngineProcessSettings>,
+    settings: &AdaptiveEngineProcessSettings,
+) -> bool {
+    active && !previous.is_some_and(|previous| pressure_gate_changed(previous, settings))
+}
+
+pub(crate) struct AdaptiveActions {
+    pub(crate) restraint: bool,
+    pub(crate) placement: PlacementPolicies,
+    pub(crate) independent_placement: bool,
+}
+
+pub(crate) fn adaptive_actions(
+    settings: &AdaptiveEngineProcessSettings,
+    restraint_idle_pause: Option<RestraintIdlePause>,
+    background_pressure_triggered: bool,
+    focus_and_launch_profile_target: bool,
+    foreground_cpu_usage_percent: Option<f32>,
+    total_cpu_usage_percent: Option<f32>,
+    foreground_changed: bool,
+) -> AdaptiveActions {
+    let limit_during_restraint = settings.background_processor_limit_scoped();
+    let background_limit_enabled = settings.background_processor_limit_enabled();
+    let cpu_pressure_restraint_applies = settings.cpu_pressure_restraint_enabled
+        && restraint_idle_pause.is_none()
+        && background_pressure_triggered
+        && (foreground_cpu_usage_percent.is_some() || total_cpu_usage_percent.is_some());
+    let cpu_allocation_applies = background_limit_enabled
+        && background_pressure_triggered
+        && !focus_and_launch_profile_target
+        && (!limit_during_restraint || cpu_pressure_restraint_applies);
+    let zone_grace = focus_and_launch_profile_target;
+    let dynamic_resource_zones_apply = settings.dynamic_resource_zones_enabled
+        && !zone_grace
+        && foreground_cpu_usage_percent.is_some()
+        && !foreground_changed
+        && cpu_pressure_restraint_should_run(
+            settings,
+            foreground_cpu_usage_percent,
+            total_cpu_usage_percent,
+        );
+    let independent_placement_applies =
+        (cpu_allocation_applies && !limit_during_restraint) || dynamic_resource_zones_apply;
+
+    AdaptiveActions {
+        restraint: cpu_pressure_restraint_applies,
+        placement: PlacementPolicies {
+            limit: cpu_allocation_applies,
+            zones: dynamic_resource_zones_apply,
+        },
+        independent_placement: independent_placement_applies,
+    }
+}
+
+impl DynamicResourceZoneSnapshot {
+    pub(crate) fn prepare(
+        &mut self,
+        zones_apply: bool,
+        background: &[CpuAllocationTarget],
+        foreground: &[CpuAllocationTarget],
+    ) -> bool {
+        let attempted_zones = !background.is_empty() && !foreground.is_empty();
+        if zones_apply
+            && !background.is_empty()
+            && foreground.is_empty()
+            && self.status != ZoneStatus::Unavailable
+        {
+            self.status = ZoneStatus::Overridden;
+            self.reason = "zone_foreground_unavailable";
+        }
+        if attempted_zones {
+            self.status = ZoneStatus::Applying;
+        }
+
+        attempted_zones
+    }
+}
+
+pub(crate) fn foreground_zone_processes<'a>(
+    processes: &'a [ProcessInfo],
+    foreground_group: &BTreeSet<u32>,
+) -> Vec<&'a ProcessInfo> {
+    if foreground_group.is_empty() || processes.is_empty() {
+        return Vec::new();
+    }
+    let mut members = Vec::with_capacity(foreground_group.len());
+    // Like the catalog's PID index, keep the last observation for each PID.
+    // Stable ordering preserves that choice among duplicate rows.
+    members.extend(
+        processes
+            .iter()
+            .rev()
+            .filter(|process| foreground_group.contains(&process.id)),
+    );
+    members.sort_by_key(|process| process.id);
+    members.dedup_by_key(|process| process.id);
+    members
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PressureCatalog {
+    Quiet,
+    Foreground,
+    Triggered,
+    Held,
+}
+
+pub(crate) fn pressure_catalog(
+    settings: &AdaptiveEngineProcessSettings,
+    total_cpu_usage_percent: Option<f32>,
+    was_active: bool,
+    previous: Option<&AdaptiveEngineProcessSettings>,
+) -> PressureCatalog {
+    let system_pressure_started =
+        cpu_pressure_restraint_should_run(settings, None, total_cpu_usage_percent);
+    let system_pressure_held = !system_pressure_started
+        && can_hold_background_pressure(was_active, previous, settings)
+        && cpu_pressure_above_recovery_threshold(settings, None, total_cpu_usage_percent);
+    // With only system pressure enabled, a quiet cycle cannot admit any new targets.
+    // Leave shared observations untouched so Adaptive Processor Power can sample independently.
+    let quiet_system_only = settings.pressure_source == AdaptivePressureSource::System
+        && !settings.dynamic_resource_zones_enabled
+        && !was_active
+        && total_cpu_usage_percent.is_some_and(|usage| {
+            (0.0..f32::from(settings.pressure_thresholds().0)).contains(&usage)
+        });
+    if quiet_system_only {
+        PressureCatalog::Quiet
+    } else if system_pressure_started {
+        PressureCatalog::Triggered
+    } else if system_pressure_held {
+        PressureCatalog::Held
+    } else {
+        PressureCatalog::Foreground
+    }
+}
+
+pub(crate) fn admits_candidate(
+    process: &ProcessInfo,
+    running_app: &crate::rules::RunningAppSelection,
+    service_process_ids: Option<&BTreeSet<u32>>,
+) -> bool {
+    process.is_critical == Some(false)
+        && process.can_set_information
+        && !running_app.excludes(
+            process.id,
+            process.creation_time,
+            process.image_path.as_deref(),
+        )
+        && !service_process_ids.is_some_and(|ids| {
+            process.session_id.is_none_or(|id| id == 0)
+                || process.is_service_account == Some(true)
+                || ids.contains(&process.id)
+        })
+}
+
+pub(crate) fn focus_protected(
+    settings: &AdaptiveEngineProcessSettings,
+    is_foreground: bool,
+    restraint: bool,
+) -> bool {
+    !restraint
+        || if is_foreground {
+            settings.protect_focused_app
+        } else {
+            settings.protect_focused_children
+        }
+}
+
+#[cfg(test)]
+mod tests;

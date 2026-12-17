@@ -19,7 +19,6 @@ use crate::{
         CpuAllocationSettings, EfficiencyModeRule, ExecutableIdentity, ExecutableSelector,
         ProcessRuleMode, Settings,
     },
-    cpu_allocation,
     cpu_topology::CpuTopology,
     power::{powercfg::list_plans, PowerPlan},
 };
@@ -74,7 +73,7 @@ impl Controls {
     ) {
         adaptive_rule(ui, settings, path);
         if open && self.topology.is_none() {
-            let topology = cpu_allocation::processor_topology();
+            let topology = crate::application::cpu_placement_presets::processor_topology();
             if let Err(error) = &topology {
                 notifications::error(ui, t!("cpu_allocation.topology_unavailable", error = error));
             }

@@ -1,3 +1,4 @@
+use super::super::placement_generation::CpuAllocationManager;
 use super::super::static_placement::StaticPlacement;
 use crate::{
     action_log::{ActionLog, ActionLogFeature},
@@ -11,7 +12,7 @@ use crate::{
         },
         process::ControlOwner,
     },
-    cpu_allocation::{CpuAllocationManager, CpuAllocationMode, CpuAllocationTarget},
+    cpu_allocation::{CpuAllocationMode, CpuAllocationTarget},
     cpu_topology::{test_selection, test_topology, CpuSelection},
     process_values::ProcessInfo,
     runtime::observations::{CycleObservations, ObservationSources},
@@ -457,6 +458,72 @@ fn zone_generation_orders_background_first_and_preserves_handoff_baselines() {
     assert!(fixture.cpu_sets(42).is_empty());
 }
 
+#[test]
+fn adaptive_invalidation_rearms_the_same_zone_without_losing_the_fallback_baseline() {
+    let mut fixture = PlacementFixture::new();
+    fixture.add_worker(43);
+    let mut manager =
+        CpuAllocationManager::with_action_log_feature(ActionLogFeature::AdaptiveEngine);
+    let mut log = ActionLog::default();
+    let run = |manager: &mut CpuAllocationManager,
+               fixture: &mut PlacementFixture,
+               log: &mut ActionLog| {
+        manager.reconcile_targets(
+            fixture.coordinator(),
+            Ok(&test_topology()),
+            ControlOwner::AdaptiveEngine,
+            &Default::default(),
+            vec![allocation_target(42, 3, true)],
+            None,
+            Some((
+                vec![allocation_target(42, 1, false)],
+                vec![allocation_target(43, 14, false)],
+            )),
+            2,
+            true,
+            log,
+        )
+    };
+
+    fixture.fail_next_cpu_sets_apply();
+    let failed = run(&mut manager, &mut fixture, &mut log);
+    assert_eq!(failed.zone_counts, None);
+    assert_eq!(failed.fallback_count, 1);
+    assert_eq!(fixture.affinity(42), 3);
+    assert!(fixture.cpu_sets(43).is_empty());
+
+    // A new placement context can select the same masks. It must not inherit
+    // the old generation's retry deadline or its error.
+    fixture.clear_events();
+    manager.invalidate_zone_generation();
+    let retried = run(&mut manager, &mut fixture, &mut log);
+    assert_eq!(retried.zone_counts, Some((1, 1)));
+    assert_eq!(retried.fallback_count, 0);
+    assert_eq!(retried.snapshot.last_error, None);
+    assert_eq!(fixture.affinity(42), 15);
+    assert_eq!(fixture.cpu_sets(42), [100]);
+    assert_eq!(fixture.cpu_sets(43), [101, 102, 103]);
+    assert_eq!(
+        fixture
+            .events()
+            .iter()
+            .filter(|s| *s == "cpu-set-inventory")
+            .count(),
+        1
+    );
+
+    let empty = manager.reconcile_empty_generation(
+        fixture.coordinator(),
+        ControlOwner::AdaptiveEngine,
+        2,
+        &mut log,
+    );
+    assert_eq!(empty.snapshot.failed_processes, 0);
+    assert_eq!(empty.snapshot.adjusted_processes, 0);
+    assert_eq!(fixture.affinity(42), 15);
+    assert!(fixture.cpu_sets(42).is_empty());
+    assert!(fixture.cpu_sets(43).is_empty());
+}
 #[test]
 fn failed_or_shadowed_background_never_narrows_foreground() {
     for failure in 0..4 {

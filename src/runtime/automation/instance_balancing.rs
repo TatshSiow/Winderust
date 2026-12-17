@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::observations::ExecutableObservations;
+use crate::runtime::observations::{ExecutableObservations, ObservationSources};
 use crate::{
     action_log::{ActionLogFeature, ActionLogResult},
     config::{
@@ -728,7 +728,7 @@ fn record_release(summary: CpuAllocationReleaseSummary, log: &mut ActionLog) -> 
         .filter(|failure| failure.owner == ControlOwner::InstanceBalancing)
         .map(|failure| failure.error.to_string())
         .collect::<Vec<_>>();
-    cpu_allocation::record_cpu_allocation_reconciliation(
+    super::placement_generation::record_cpu_allocation_reconciliation(
         CpuAllocationReconciliationSummary {
             releases: summary,
             ..Default::default()
@@ -800,7 +800,10 @@ impl RuntimeCore {
             }
             return snapshot;
         }
-        let topology = cpu_allocation::processor_topology();
+        // Bind the reader once. The final membership check requires a fresh layout,
+        // independent of the first read and the automation pass's cached topology.
+        let read_topology = ObservationSources::default().cpu_topology;
+        let topology = read_topology();
         let enabled = enabled.collect::<Vec<_>>();
         let selectors = enabled
             .iter()
@@ -902,7 +905,7 @@ impl RuntimeCore {
                     "Instance Balancing lost its membership observation.".to_owned()
                 })?;
                 cohort_state.observe_members(observation)?;
-                let fresh_topology = cpu_allocation::processor_topology()?;
+                let fresh_topology = read_topology()?;
                 cohort_state
                     .policy
                     .check_topology(&fresh_topology)

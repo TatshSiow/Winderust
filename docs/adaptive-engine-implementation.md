@@ -7,13 +7,14 @@ from `src/runtime/automation/runner.rs`.
 
 - `src/application/adaptive_presets.rs` supplies the editor and benchmark. Processor power presets live in
   `src/application/adaptive_processor_power_presets.rs`.
-- `src/features/cpu_control/adaptive_engine_process.rs` coordinates temporary
-  background priority restraint and processor placement. Its `observations.rs`
-  module gathers pressure and foreground data. `eligibility.rs` checks service,
-  session and foreground protections for each role. `sampling.rs` validates CPU
-  samples, `placement.rs` selects processor limits and zone masks, and
-  `policy.rs` ranks candidates. `restraint.rs` coordinates the shared controllers
-  so a failed release blocks replacement and only verified actions start an episode.
+- [Policy](../src/features/cpu_control/adaptive_engine_process.rs) ranks candidates and checks pressure,
+  recovery and selection deadlines. Its `placement.rs` validates topology before the optional processor usage
+  sample and resolves both masks from that observation. Its `episodes.rs` distinguishes changes that invalidate
+  a placement from changes that only restart restraint qualification.
+- [Runtime](../src/runtime/automation/adaptive_engine.rs) gathers foreground and background evidence, checks
+  role protections and verifies the generation of each CPU sample. Its `restraint.rs` releases obsolete claims
+  before replacement. A placement-only hold starts at the sample time only after the shared coordinator verifies
+  that exact placement. Losing it requires fresh qualification. Pending restoration can still occupy a slot.
 - Follow the [feature map](features.md#cpu-control) for policies and the
   [source map](architecture.md#runtime-and-priority-controllers) for controllers. `src/backend/audio_activity.rs`
   provides the active-audio guard.

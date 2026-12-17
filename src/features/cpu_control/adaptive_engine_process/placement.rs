@@ -2,13 +2,14 @@
 
 use super::*;
 
-pub(super) struct PlacementPolicies {
-    pub(super) limit: bool,
-    pub(super) zones: bool,
+#[derive(Clone, Copy)]
+pub(crate) struct PlacementPolicies {
+    pub(crate) limit: bool,
+    pub(crate) zones: bool,
 }
 
 impl PlacementPolicies {
-    pub(super) fn needs_load(&self, settings: &AdaptiveEngineProcessSettings) -> bool {
+    pub(crate) fn needs_load(&self, settings: &AdaptiveEngineProcessSettings) -> bool {
         let fixed_selection = settings.cpu_allocation_method.uses_processor_selection();
         (self.limit && fixed_selection && settings.background_processor_selection.uses_percentage())
             || (self.zones
@@ -19,23 +20,40 @@ impl PlacementPolicies {
     }
 }
 
-pub(super) struct PlacementSelections {
-    pub(super) limit: Option<CpuSelection>,
-    pub(super) zones: Option<(CpuSelection, CpuSelection)>,
-    pub(super) error: Option<String>,
+pub(crate) struct PlacementSelections {
+    pub(crate) limit: Option<CpuSelection>,
+    pub(crate) zones: Option<(CpuSelection, CpuSelection)>,
+    pub(crate) error: Option<String>,
 }
 
-impl AdaptiveEngineProcessManager {
-    pub(super) fn placement_selections(
-        &mut self,
-        settings: &AdaptiveEngineProcessSettings,
-        topology: Option<Result<&CpuTopology, &str>>,
-        policies: PlacementPolicies,
-        needs_load: bool,
-        zones: &mut DynamicResourceZoneSnapshot,
-    ) -> PlacementSelections {
+#[derive(Default)]
+pub(crate) struct PlacementHistory {
+    cpu_allocation_selection: [Option<CpuAllocationSelection>; 2],
+}
+
+/// The projection is validated before the optional usage sample. Keep the topology and
+/// settings borrowed until both selections have been resolved for this generation.
+pub(crate) struct PlacementInputs<'a> {
+    settings: &'a AdaptiveEngineProcessSettings,
+    topology: Option<Result<&'a CpuTopology, &'a str>>,
+    policies: PlacementPolicies,
+    processors: Vec<LogicalProcessorInfo>,
+    zone_domain_available: bool,
+    limiter_error: Option<String>,
+    zone_error: Option<String>,
+    now: Instant,
+}
+
+impl PlacementPolicies {
+    pub(crate) fn prepare<'a>(
+        self,
+        settings: &'a AdaptiveEngineProcessSettings,
+        topology: Option<Result<&'a CpuTopology, &'a str>>,
+        now: Instant,
+    ) -> PlacementInputs<'a> {
+        let policies = self;
         let fixed_selection = settings.cpu_allocation_method.uses_processor_selection();
-        let now = Instant::now();
+
         let processors = topology
             .and_then(Result::ok)
             .map(cpu_allocation::logical_processors_for_group_zero)
@@ -69,9 +87,38 @@ impl AdaptiveEngineProcessManager {
                 topology,
             )
         });
-        let usages = needs_load
-            .then(|| self.per_processor_usage.sample())
-            .flatten();
+
+        PlacementInputs {
+            settings,
+            topology,
+            policies,
+            processors,
+            zone_domain_available,
+            limiter_error,
+            zone_error,
+            now,
+        }
+    }
+}
+
+impl PlacementHistory {
+    pub(crate) fn select(
+        &mut self,
+        inputs: PlacementInputs<'_>,
+        usages: Option<&[f32]>,
+        zones: &mut DynamicResourceZoneSnapshot,
+    ) -> PlacementSelections {
+        let PlacementInputs {
+            settings,
+            topology,
+            policies,
+            processors,
+            zone_domain_available,
+            limiter_error,
+            zone_error,
+            now,
+        } = inputs;
+        let fixed_selection = settings.cpu_allocation_method.uses_processor_selection();
         let cpu_allocation_mask = (policies.limit && limiter_error.is_none())
             .then(|| {
                 if !fixed_selection {
@@ -88,7 +135,7 @@ impl AdaptiveEngineProcessManager {
                         CpuAllocationPolicy::BackgroundLimit
                     },
                     &processors,
-                    usages.as_deref(),
+                    usages,
                     now,
                 )
             })
@@ -103,7 +150,7 @@ impl AdaptiveEngineProcessManager {
             } else if zone_domain_available && zone_error.is_none() {
                 let config = &settings.dynamic_resource_zone_settings;
                 let load_complete = !config.background_processor_selection.uses_percentage()
-                    || usages.as_ref().is_some_and(|loads| {
+                    || usages.is_some_and(|loads| {
                         processors.iter().all(|processor| {
                             loads
                                 .get(processor.index)
@@ -119,7 +166,7 @@ impl AdaptiveEngineProcessManager {
                             dynamic_background_zone_percent(config.foreground_share_percent),
                             CpuAllocationPolicy::ResourceZones,
                             &processors,
-                            usages.as_deref(),
+                            usages,
                             now,
                         )
                     })
@@ -158,7 +205,7 @@ impl AdaptiveEngineProcessManager {
 }
 
 impl DynamicResourceZoneSnapshot {
-    pub(super) fn record_allocation(
+    pub(crate) fn record_allocation(
         &mut self,
         allocation: &cpu_allocation::CpuAllocationGeneration,
         attempted_zones: bool,
@@ -191,5 +238,233 @@ impl DynamicResourceZoneSnapshot {
             self.status = ZoneStatus::Degraded;
             self.reason = "zone_retry";
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CpuAllocationSelection {
+    mask: u64,
+    kind: Option<LogicalProcessorKind>,
+    percent: u8,
+    domain: u64,
+    selected_at: Instant,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum CpuAllocationPolicy {
+    BackgroundLimit,
+    ScopedRestraint,
+    ResourceZones,
+}
+
+impl PlacementHistory {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "both policies share one topology and load observation"
+    )]
+    fn cpu_allocation_mask(
+        &mut self,
+        selection: BackgroundProcessorSelection,
+        specific_processors: &CpuSelection,
+        topology: &CpuTopology,
+        percent: u8,
+        policy: CpuAllocationPolicy,
+        processors: &[LogicalProcessorInfo],
+        usages: Option<&[f32]>,
+        now: Instant,
+    ) -> Option<u64> {
+        match selection {
+            BackgroundProcessorSelection::LeastUsed => {
+                return self.load_aware_cpu_allocation_mask(
+                    percent, None, policy, processors, usages?, now,
+                );
+            }
+            BackgroundProcessorSelection::LeastUsedPerformanceCores => {
+                return self.load_aware_cpu_allocation_mask(
+                    percent,
+                    Some(LogicalProcessorKind::Performance),
+                    policy,
+                    processors,
+                    usages?,
+                    now,
+                );
+            }
+            BackgroundProcessorSelection::LeastUsedEfficiencyCores => {
+                return self.load_aware_cpu_allocation_mask(
+                    percent,
+                    Some(LogicalProcessorKind::Efficiency),
+                    policy,
+                    processors,
+                    usages?,
+                    now,
+                );
+            }
+            _ => {}
+        }
+
+        self.cpu_allocation_selection
+            [usize::from(matches!(policy, CpuAllocationPolicy::ResourceZones))] = None;
+        selected_background_processor_mask(processors, selection, specific_processors, topology)
+    }
+
+    fn load_aware_cpu_allocation_mask(
+        &mut self,
+        percent: u8,
+        kind: Option<LogicalProcessorKind>,
+        policy: CpuAllocationPolicy,
+        processors: &[LogicalProcessorInfo],
+        usages: &[f32],
+        now: Instant,
+    ) -> Option<u64> {
+        let slot = usize::from(matches!(policy, CpuAllocationPolicy::ResourceZones));
+        let selection = &mut self.cpu_allocation_selection[slot];
+        let domain = kind.map_or_else(
+            || cpu_allocation::logical_processor_mask(processors),
+            |kind| cpu_allocation::logical_processor_kind_mask(processors, kind),
+        );
+        let next_mask = load_aware_limited_core_mask(processors, usages, percent, kind)?;
+        if next_mask == cpu_allocation::logical_processor_mask(processors) {
+            *selection = None;
+            return None;
+        }
+
+        let mask = if let Some(previous) = *selection {
+            let same_pool = previous.kind == kind
+                && previous.percent == percent
+                && previous.domain == domain
+                && previous.mask.count_ones() == next_mask.count_ones();
+            let interval_elapsed =
+                now.duration_since(previous.selected_at) >= CORE_REBALANCE_INTERVAL;
+            let improves_load = || {
+                average_masked_core_load(previous.mask, usages)
+                    .zip(average_masked_core_load(next_mask, usages))
+                    .is_some_and(|(previous_load, next_load)| {
+                        previous_load - next_load >= CORE_REBALANCE_IMPROVEMENT_PERCENT
+                    })
+            };
+            // A restrained worker can make any excluded CPU appear less busy.
+            let can_rebalance = || match policy {
+                CpuAllocationPolicy::ScopedRestraint => interval_elapsed && improves_load(),
+                CpuAllocationPolicy::BackgroundLimit | CpuAllocationPolicy::ResourceZones => {
+                    interval_elapsed || improves_load()
+                }
+            };
+            if same_pool && !can_rebalance() {
+                previous.mask
+            } else {
+                next_mask
+            }
+        } else {
+            next_mask
+        };
+
+        if selection.is_none_or(|selection| {
+            selection.mask != mask
+                || selection.kind != kind
+                || selection.percent != percent
+                || selection.domain != domain
+        }) {
+            *selection = Some(CpuAllocationSelection {
+                mask,
+                kind,
+                percent,
+                domain,
+                selected_at: now,
+            });
+        }
+        Some(mask)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn scoped_placement_waits_for_a_meaningful_load_improvement() {
+        let processors: [_; 4] = std::array::from_fn(|index| LogicalProcessorInfo {
+            index,
+            core_index: index,
+            kind: LogicalProcessorKind::Standard,
+            efficiency_class: 0,
+        });
+        let mut manager = PlacementHistory::default();
+        let start = Instant::now();
+        let mut select = |percent, usages: [f32; 4], elapsed_ms| {
+            manager.load_aware_cpu_allocation_mask(
+                percent,
+                None,
+                CpuAllocationPolicy::ScopedRestraint,
+                &processors,
+                &usages,
+                start + Duration::from_millis(elapsed_ms),
+            )
+        };
+        let first_pair_is_cooler = [5.0, 5.0, 35.0, 35.0];
+        let second_pair_is_cooler = [35.0, 35.0, 5.0, 5.0];
+
+        assert_eq!(select(50, first_pair_is_cooler, 0), Some(0b0011));
+        assert_eq!(select(50, second_pair_is_cooler, 2_999), Some(0b0011));
+        assert_eq!(select(50, [10.0, 10.0, 5.0, 5.0], 3_000), Some(0b0011));
+        assert_eq!(select(50, second_pair_is_cooler, 3_001), Some(0b1100));
+        assert_eq!(select(50, first_pair_is_cooler, 3_002), Some(0b1100));
+        assert_eq!(select(25, first_pair_is_cooler, 3_003), Some(0b0001));
+    }
+    #[test]
+    fn placement_skips_unused_load_and_reports_missing_zone_topology() {
+        let mut settings = AdaptiveEngineProcessSettings {
+            cpu_allocation_method: CpuAllocationMethod::ReduceAffinity,
+            background_processor_selection: BackgroundProcessorSelection::LeastUsed,
+            ..Default::default()
+        };
+        let limit_only = PlacementPolicies {
+            limit: true,
+            zones: false,
+        };
+        assert!(!limit_only.needs_load(&settings));
+        settings.cpu_allocation_method = CpuAllocationMethod::CpuSetsSoft;
+        assert!(limit_only.needs_load(&settings));
+        settings
+            .dynamic_resource_zone_settings
+            .background_processor_selection = BackgroundProcessorSelection::AllCoresNoSmt;
+        let zones_only = PlacementPolicies {
+            limit: false,
+            zones: true,
+        };
+        assert!(!zones_only.needs_load(&settings));
+        let mut status = DynamicResourceZoneSnapshot::default();
+        let selections = PlacementHistory::default().select(
+            zones_only.prepare(&settings, Some(Err("topology missing")), Instant::now()),
+            None,
+            &mut status,
+        );
+        assert!(selections.limit.is_none() && selections.zones.is_none());
+        assert_eq!(selections.error.as_deref(), Some("topology missing"));
+        assert_eq!(status.status, ZoneStatus::Unavailable);
+    }
+    #[test]
+    fn zone_status_distinguishes_fallback_from_failed_restoration() {
+        let mut generation = cpu_allocation::CpuAllocationGeneration {
+            snapshot: Default::default(),
+            zone_counts: None,
+            fallback_count: 3,
+            zone_failure: cpu_allocation::ZoneAllocationFailure::Overridden,
+        };
+        let mut zones = DynamicResourceZoneSnapshot {
+            foreground_processors: 4,
+            background_processors: 2,
+            ..Default::default()
+        };
+        zones.record_allocation(&generation, true, true);
+        assert_eq!(zones.status, ZoneStatus::Overridden);
+        assert_eq!(zones.reason, "zone_foreground_unavailable");
+        assert_eq!(zones.background_limit_targets, 3);
+        assert_eq!(
+            (zones.foreground_processors, zones.background_processors),
+            (0, 0)
+        );
+        generation.snapshot.failed_processes = 1;
+        zones.record_allocation(&generation, true, true);
+        assert_eq!(zones.status, ZoneStatus::Degraded);
+        assert_eq!(zones.reason, "zone_retry");
     }
 }

@@ -64,6 +64,10 @@ unsafe impl TopologyRecord for PROCESSOR_GROUP_INFO {}
 // SAFETY: The prefix is integer-only and GroupInfo contains PROCESSOR_GROUP_INFO.
 unsafe impl TopologyRecord for GROUP_RELATIONSHIP {}
 
+pub(crate) fn processor_topology() -> Result<CpuTopology, String> {
+    query().map_err(|error| format!("CPU topology discovery failed: {error:?}"))
+}
+
 pub(crate) fn query() -> Result<CpuTopology, ProcessOperationError> {
     query_with(|buffer, required| {
         let pointer = if buffer.is_empty() {

@@ -78,9 +78,13 @@ $processList = @(
 )
 $cpuAllocation = @(
     'src/features/cpu_control/cpu_allocation.rs', 'src/features/cpu_control/cpu_allocation',
-    'src/runtime/automation/static_placement.rs'
+    'src/runtime/automation/static_placement.rs', 'src/runtime/automation/placement_generation.rs',
+    'src/runtime/automation/placement_generation'
 )
-$adaptiveEngine = @('src/features/cpu_control/adaptive_engine_process.rs', 'src/features/cpu_control/adaptive_engine_process')
+$adaptiveEngine = @(
+    'src/features/cpu_control/adaptive_engine_process.rs', 'src/features/cpu_control/adaptive_engine_process',
+    'src/runtime/automation/adaptive_engine.rs', 'src/runtime/automation/adaptive_engine'
+)
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'Interrupt Timing trace ownership' `

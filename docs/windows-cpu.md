@@ -50,6 +50,13 @@ observations for differing Visible Window and Background actions.
   masks and check external default Sets before writes.
 - `src/backend/crash_recovery.rs` independently replays both properties.
 
+- `src/foreground/process_list.rs::process_age` checks the expected creation time before reading
+  [GetSystemTimeAsFileTime](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemtimeasfiletime)
+  for the focus and launch grace period. A missing sample or changed creation time yields no age.
+- The Windows topology reader serves the runtime, the observation provider and the CPU placement editors.
+  Adaptive Processor Power may estimate processor count for load reporting if discovery fails. That estimate
+  never supplies a mask to the placement coordinator.
+
 ### Handoffs and verification
 
 Bind claims to PID, creation time and normalized absolute path. On release queue the key, never execute a stored
@@ -94,8 +101,11 @@ and verify allocation with CPU Pressure Restraint off. Runtime and recovery reta
 
 ### Dynamic Resource Zones allocation contract
 
-`src/features/cpu_control/adaptive_engine_process.rs` and `src/features/cpu_control/cpu_allocation.rs` compose
-complementary foreground/background CPU Sets (Soft) through the existing coordinator. Zoning declines topology
+[Adaptive Engine](../src/runtime/automation/adaptive_engine.rs) submits the complementary CPU Sets (Soft)
+to [generation reconciliation](../src/runtime/automation/placement_generation.rs). The [policy](../src/features/cpu_control/cpu_allocation/generation.rs)
+requires an effective background assignment before any foreground attempt. Partial foreground success
+withdraws the zone roles and evaluates the independent fallback. Only the coordinator owns restoration.
+Zoning declines topology
 unless `GetActiveProcessorGroupCount` returns exactly one and native topology discovery succeeds; it does not use
 fallback topology. Existing baseline restoration preserves an empty process-default list as empty, rather than an
 explicit All list. No new native setter or undocumented contract is introduced.

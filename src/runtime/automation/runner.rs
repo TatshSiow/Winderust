@@ -1,3 +1,4 @@
+use super::adaptive_engine::{focus_and_launch_profile_eligible, focus_process_priority_eligible};
 use super::static_placement::StaticPlacements;
 use super::*;
 use crate::features::watchdog::sleep_prevention::SleepPreventionEnvironment;
@@ -9,7 +10,6 @@ use crate::runtime::observations::{
 };
 use crate::{
     action_log::{ActionLogFeature, ActionLogResult},
-    adaptive_engine_process::{focus_and_launch_profile_eligible, focus_process_priority_eligible},
     config::{
         AdaptiveEngineSettings, AdaptiveRestraintIoPriority, ProcessGuardSettings,
         ProcessIoPriority,
@@ -1386,7 +1386,7 @@ impl RuntimeCore {
     ) -> Result<(), String> {
         let now = Instant::now();
         if self.adaptive_processor_topology.is_empty() {
-            self.adaptive_processor_topology = cpu_allocation::logical_processors();
+            self.adaptive_processor_topology = super::adaptive_engine::logical_processors();
         }
         let processor_demand = self
             .per_processor_cpu_monitor
