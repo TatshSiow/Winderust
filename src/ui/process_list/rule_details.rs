@@ -9,14 +9,15 @@ use crate::{
         priority_control::{Kind, Tier},
         process_rules::{
             can_add_exact_process_candidate, new_by_focus_rule, new_by_running_app_rule,
-            new_cpu_limiter_rule, new_process_exclusion_rule, selector_path_matches,
+            new_cpu_limiter_rule, new_process_exclusion_rule,
         },
         SettingsEditor,
     },
     backend::power_source,
     config::{
         normalize_path_slashes, AdaptiveEngineExclusionRule, CpuAllocationRule,
-        CpuAllocationSettings, EfficiencyModeRule, ExecutableSelector, ProcessRuleMode, Settings,
+        CpuAllocationSettings, EfficiencyModeRule, ExecutableIdentity, ExecutableSelector,
+        ProcessRuleMode, Settings,
     },
     cpu_allocation,
     cpu_topology::CpuTopology,
@@ -141,57 +142,75 @@ impl Controls {
             )
             .collect();
         settings_card(ui).children(|ui| {
-            macro_rules! plan_row {
-                ($key:literal, $field:ident, $make:path, $can_set:expr) => {{
-                    let index = settings
-                        .$field
-                        .rules
-                        .iter()
-                        .position(|rule| selector_path_matches(&rule.selector, path));
-                    let mut value = index.and_then(|index| {
-                        let rule = &settings.$field.rules[index];
-                        rule.enabled.then(|| rule.power_plan_guid.clone()).flatten()
-                    });
-                    let label = t!($key);
-                    let changed = ui.column().w_fill().gap(4).children(|ui| {
-                        ui.text(&label).font_medium();
-                        ui.select(&mut value, &choices)
-                            .w_fill()
-                            .aria_label(&label)
-                            .disabled(index.is_none() && !$can_set)
-                            .changed()
-                    });
-                    if changed {
-                        let rules = &mut settings.$field.rules;
-                        match (index, value) {
-                            (Some(index), Some(guid)) => {
-                                rules[index].enabled = true;
-                                rules[index].power_plan_guid = Some(guid);
-                            }
-                            (None, Some(guid)) => rules.push($make(path, Some(guid))),
-                            (Some(_), None) => {
-                                rules.retain(|rule| !selector_path_matches(&rule.selector, path))
-                            }
-                            (None, None) => {}
-                        }
-                    }
-                }};
-            }
-            let allowed = can_add_exact_process_candidate(
+            let mut first = true;
+            edit_plan_rules(
+                settings,
                 path,
-                |_| false,
-                |name| settings.global().advanced.process_guard.excludes(name),
-            );
-            plan_row!("nav.by_focus", by_focus, new_by_focus_rule, allowed);
-            ui.separator();
-            plan_row!(
-                "nav.by_running_app",
-                by_running_app,
-                new_by_running_app_rule,
-                allowed
+                &executable_identity(),
+                |label, value, disabled| {
+                    if !first {
+                        ui.separator();
+                    }
+                    first = false;
+                    ui.column().w_fill().gap(4).children(|ui| {
+                        ui.text(label).font_medium();
+                        ui.select(value, &choices)
+                            .w_fill()
+                            .aria_label(label)
+                            .disabled(disabled)
+                            .changed()
+                    })
+                },
             );
         });
     }
+}
+
+fn edit_plan_rules(
+    settings: &mut SettingsEditor,
+    path: &str,
+    identity: &impl ExecutableIdentity,
+    mut select: impl FnMut(&str, &mut Option<String>, bool) -> bool,
+) {
+    let can_add = can_add_exact_process_candidate(
+        path,
+        |_| false,
+        |name| settings.global().advanced.process_guard.excludes(name),
+    );
+    macro_rules! plan_row {
+        ($key:literal, $field:ident, $make:path) => {{
+            let matches = ExecutableSelector::exact_indices(
+                settings.$field.rules.iter().map(|rule| &rule.selector),
+                Path::new(path),
+                identity,
+            );
+            let indices = matches.as_deref().unwrap_or_default();
+            let index = indices.first().copied();
+            let mut value = index.and_then(|index| {
+                let rule = &settings.$field.rules[index];
+                rule.enabled.then(|| rule.power_plan_guid.clone()).flatten()
+            });
+            let disabled = matches.is_err() || (index.is_none() && !can_add);
+            if select(&t!($key), &mut value, disabled) && !disabled {
+                let rules = &mut settings.$field.rules;
+                match (index, value) {
+                    (Some(index), Some(guid)) => {
+                        rules[index].enabled = true;
+                        rules[index].power_plan_guid = Some(guid);
+                    }
+                    (None, Some(guid)) => rules.push($make(path, Some(guid))),
+                    (Some(_), None) => remove_exact_rules(rules, indices),
+                    (None, None) => {}
+                }
+            }
+        }};
+    }
+    plan_row!("nav.by_focus", by_focus, new_by_focus_rule);
+    plan_row!(
+        "nav.by_running_app",
+        by_running_app,
+        new_by_running_app_rule
+    );
 }
 
 pub(super) fn select_profile(ui: &mut Ui<'_>, settings: &mut SettingsEditor, disabled: bool) {
@@ -530,4 +549,79 @@ fn cpu_time_rule(
             settings.cpu_limiter.rules[index] = draft;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::TestIdentity;
+
+    #[test]
+    fn uncertain_power_plan_edits_wait_for_all_exact_paths_including_disabled_rules() {
+        const TARGET: &str = r"C:\Apps\worker.exe";
+        const OTHER: &str = r"C:\Other\worker.exe";
+        struct UnverifiedOther;
+        impl ExecutableIdentity for UnverifiedOther {
+            fn try_same_name(&self, _: &str, _: &str) -> Option<bool> {
+                panic!("the editor only compares exact paths")
+            }
+
+            fn try_same_path(&self, left: &Path, right: &Path) -> Option<bool> {
+                (left == right).then_some(true)
+            }
+        }
+
+        let mut initial = Settings::default();
+        initial.by_focus.rules = vec![
+            new_by_focus_rule(TARGET, Some("original".into())),
+            new_by_focus_rule(OTHER, None),
+        ];
+        initial.by_focus.rules[1].enabled = false;
+        initial.by_running_app.rules = vec![new_by_running_app_rule(OTHER, None)];
+        initial.by_running_app.rules[0].enabled = false;
+        let mut editor = SettingsEditor::with_settings(initial.clone());
+
+        // A pending UI event must not replace, append or remove a rule while comparison fails.
+        for requested in [Some("replacement".to_owned()), None] {
+            let mut rows = 0;
+            edit_plan_rules(
+                &mut editor,
+                TARGET,
+                &UnverifiedOther,
+                |_, value, disabled| {
+                    rows += 1;
+                    assert!(disabled);
+                    *value = requested.clone();
+                    true
+                },
+            );
+            assert_eq!(rows, 2);
+            assert_eq!(editor.by_focus, initial.by_focus);
+            assert_eq!(editor.by_running_app, initial.by_running_app);
+        }
+
+        edit_plan_rules(&mut editor, TARGET, &TestIdentity, |_, value, disabled| {
+            assert!(!disabled);
+            *value = Some("replacement".into());
+            true
+        });
+        assert_eq!(editor.by_focus.rules.len(), 2);
+        assert_eq!(editor.by_running_app.rules.len(), 2);
+        assert_eq!(
+            editor.by_focus.rules[0].configured_plan(),
+            Some("replacement")
+        );
+        assert_eq!(
+            editor.by_running_app.rules[1].configured_plan(),
+            Some("replacement")
+        );
+
+        edit_plan_rules(&mut editor, TARGET, &TestIdentity, |_, value, disabled| {
+            assert!(!disabled);
+            *value = None;
+            true
+        });
+        assert_eq!(editor.by_focus.rules, initial.by_focus.rules[1..]);
+        assert_eq!(editor.by_running_app, initial.by_running_app);
+    }
 }
