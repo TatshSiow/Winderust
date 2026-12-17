@@ -142,12 +142,18 @@ impl ObservedProcess {
         now: impl FnOnce() -> Instant,
     ) -> CpuLimiterAffinityStatus {
         self.previous_sample = None;
-        self.phase = Phase::Qualifying;
-        if owns_limit {
-            self.cool_down(now(), CpuLimiterAffinityStatus::CoolingDown);
-            CpuLimiterAffinityStatus::CoolingDown
-        } else {
-            CpuLimiterAffinityStatus::Qualifying
+        let sampled_at = (owns_limit || matches!(self.phase, Phase::CoolingDown(..))).then(now);
+        match (&self.phase, sampled_at) {
+            // A pending restoration must not restart an unexpired policy deadline.
+            (Phase::CoolingDown(until, status), Some(at)) if at < *until => *status,
+            (_, Some(at)) if owns_limit => {
+                self.cool_down(at, CpuLimiterAffinityStatus::CoolingDown);
+                CpuLimiterAffinityStatus::CoolingDown
+            }
+            _ => {
+                self.phase = Phase::Qualifying;
+                CpuLimiterAffinityStatus::Qualifying
+            }
         }
     }
 
@@ -230,18 +236,30 @@ mod tests {
             process.observe(sample(start, 29, 310_000_000), 8),
             Decision::Wait(CpuLimiterAffinityStatus::CoolingDown)
         ));
-        for second in 30..49 {
-            assert!(matches!(
-                process.observe(
-                    sample(start, second, 310_000_000 + (second - 29) * 30_000_000),
-                    8
+        assert_eq!(
+            process.missing_sample(false, || start + Duration::from_secs(30)),
+            CpuLimiterAffinityStatus::CoolingDown
+        );
+        assert!(process.previous_sample.is_none());
+        let busy = |second| sample(start, second, 310_000_000 + (second - 29) * 30_000_000);
+        for second in 31..49 {
+            assert!(
+                matches!(
+                    process.observe(busy(second), 8),
+                    Decision::Wait(CpuLimiterAffinityStatus::CoolingDown)
                 ),
-                Decision::Wait(CpuLimiterAffinityStatus::CoolingDown)
+                "expected cooldown at second {second}"
+            );
+        }
+        for second in 49..51 {
+            assert!(matches!(
+                process.observe(busy(second), 8),
+                Decision::Wait(CpuLimiterAffinityStatus::Qualifying)
             ));
         }
         assert!(matches!(
-            process.observe(sample(start, 49, 910_000_000), 8),
-            Decision::Wait(CpuLimiterAffinityStatus::Qualifying)
+            process.observe(busy(51), 8),
+            Decision::Claim(since) if since == start + Duration::from_secs(51)
         ));
     }
 
@@ -312,9 +330,20 @@ mod tests {
             Qualifying
         );
         assert!(p.previous_sample.is_none());
+        p.observe(sample(start, 1, 0), 8);
+        p.observe(sample(start, 2, 30_000_000), 8);
+        assert_eq!(
+            p.missing_sample(false, || panic!("still qualifying")),
+            Qualifying
+        );
         let since = start + Duration::from_secs(2);
         p.reconcile(since, since, CpuLimiterAffinityStatus::Active(2));
         assert_eq!(p.missing_sample(true, || since), CoolingDown);
+        // A pending restore may still be in the coordinator's confirmed ledger.
+        assert_eq!(
+            p.missing_sample(true, || start + Duration::from_secs(10)),
+            CoolingDown
+        );
         assert!(matches!(
             p.observe(sample(start, 21, 0), 8),
             Decision::Wait(CoolingDown)
@@ -335,7 +364,18 @@ mod tests {
             let mut p = ObservedProcess::new(&CpuLimiterAffinityLimit::default());
             let sampled = start + Duration::from_secs(4);
             p.reconcile(start, sampled, status);
-            assert!(matches!(p.observe(sample(start, 23, 0), 8),Decision::Wait(s) if s==status));
+            assert_eq!(
+                p.missing_sample(false, || start + Duration::from_secs(5)),
+                status
+            );
+            assert!(matches!(
+                p.observe(sample(start, 23, 0), 8),
+                Decision::Wait(s) if s == status
+            ));
+            assert_eq!(
+                p.missing_sample(false, || start + Duration::from_secs(24)),
+                CpuLimiterAffinityStatus::Qualifying
+            );
             assert!(matches!(
                 p.observe(sample(start, 24, 0), 8),
                 Decision::Wait(CpuLimiterAffinityStatus::Qualifying)
