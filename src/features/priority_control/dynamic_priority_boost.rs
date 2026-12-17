@@ -36,6 +36,7 @@ pub(crate) fn scan<'a>(
         allow_cross_session_process_control,
         foreground_process_id,
         PriorityDetection {
+            custom_rules: settings.exclusions.iter().any(|rule| rule.enabled),
             foreground: settings.foreground_detection_enabled,
             visible_window: settings.visible_window_detection_enabled,
             foreground_differs: settings.foreground_boost != settings.background_boost,
@@ -57,7 +58,7 @@ pub(crate) fn priority_policy(
             tier == PriorityProcessTier::VisibleWindow,
             &ExecutableObservations,
         )
-        .unwrap_or_else(|| {
+        .resolve(|| {
             allow_default.then(|| {
                 tier.select(
                     settings.foreground_boost,

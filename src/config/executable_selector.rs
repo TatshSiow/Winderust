@@ -3,7 +3,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    executable_identity::{executable_basename_may_match, path_has_executable_name},
+    executable_identity::{path_has_executable_name, try_executable_basename_match},
     ExecutableIdentity,
 };
 
@@ -20,6 +20,10 @@ pub enum ExecutableSelector {
         executable_name_pattern: ExecutableNamePattern,
     },
 }
+
+/// A rule that could outrank the fallback could not be checked this pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UnresolvedRule;
 
 #[derive(Deserialize)]
 pub(super) struct ExecutableSelectorFields {
@@ -114,12 +118,22 @@ impl ExecutableSelector {
         name: &str,
         identity: &impl ExecutableIdentity,
     ) -> bool {
+        self.try_basename_match(name, identity) == Some(true)
+    }
+
+    pub(crate) fn try_basename_match(
+        &self,
+        name: &str,
+        identity: &impl ExecutableIdentity,
+    ) -> Option<bool> {
         match self.exact_path() {
             Some(path) => Path::new(path.trim_start())
                 .file_name()
                 .and_then(|value| value.to_str())
-                .is_some_and(|value| executable_basename_may_match(name, value, identity)),
-            None => self.matches_name(name, identity),
+                .map_or(Some(false), |value| {
+                    try_executable_basename_match(name, value, identity)
+                }),
+            None => self.try_matches_name(name, identity),
         }
     }
 
@@ -181,6 +195,56 @@ impl ExecutableSelector {
             Self::ExactName { executable_name } => is_valid_executable_name(executable_name),
             Self::NamePattern { .. } => true,
         }
+    }
+
+    /// Resolve an edit against one snapshot, including disabled exact rules.
+    /// Do not append or remove anything if an existing path might be the same target.
+    pub(crate) fn exact_indices<'a>(
+        selectors: impl Iterator<Item = &'a Self>,
+        path: &Path,
+        identity: &impl ExecutableIdentity,
+    ) -> Result<Vec<usize>, UnresolvedRule> {
+        let mut indices = Vec::new();
+        for (index, selector) in selectors.enumerate() {
+            if selector.exact_path().is_some()
+                && selector
+                    .try_matches_path(path, identity)
+                    .ok_or(UnresolvedRule)?
+            {
+                indices.push(index);
+            }
+        }
+        Ok(indices)
+    }
+
+    /// Compare only candidates that could still win. Equal ranks keep the first
+    /// configured rule, including when its identity has not been verified.
+    pub(crate) fn select_rule<'a, R>(
+        rules: &'a [R],
+        path: &Path,
+        identity: &impl ExecutableIdentity,
+        selector: impl Fn(&R) -> Option<&Self>,
+    ) -> Result<Option<&'a R>, UnresolvedRule> {
+        let mut best = None;
+        for rule in rules {
+            let Some(candidate) = selector(rule) else {
+                continue;
+            };
+            let rank = candidate.specificity();
+            if best.as_ref().is_some_and(|(prior, _)| *prior <= rank) {
+                continue;
+            }
+            let result = match candidate.try_matches_path(path, identity) {
+                Some(false) => continue,
+                Some(true) => Ok(rule),
+                None => Err(UnresolvedRule),
+            };
+            best = Some((rank, result));
+            if candidate.exact_path().is_some() {
+                break;
+            }
+        }
+        best.map(|(_, result)| result).transpose()
     }
 
     pub(crate) fn specificity(&self) -> u8 {
@@ -302,6 +366,35 @@ impl ExecutableNamePattern {
 mod tests {
     use super::{ExecutableIdentity, ExecutableNamePattern, ExecutableSelector, Path};
     use crate::config::TestIdentity;
+
+    #[test]
+    fn unresolved_exact_rule_blocks_edit_and_wins_only_if_it_precedes_a_match() {
+        struct Partial;
+        impl ExecutableIdentity for Partial {
+            fn try_same_name(&self, _: &str, _: &str) -> Option<bool> {
+                panic!("exact comparison should not read names")
+            }
+            fn try_same_path(&self, target: &Path, actual: &Path) -> Option<bool> {
+                (target == actual).then_some(true)
+            }
+        }
+        let path = Path::new(r"C:\Apps\worker.exe");
+        let mut rules = [
+            ExecutableSelector::from(r"C:\Alias\worker.exe"),
+            ExecutableSelector::from(r"C:\Apps\worker.exe"),
+        ];
+        assert!(ExecutableSelector::select_rule(&rules, path, &Partial, |s| Some(s)).is_err());
+        rules.reverse();
+        assert_eq!(
+            ExecutableSelector::select_rule(&rules, path, &Partial, |s| Some(s)),
+            Ok(Some(&rules[0]))
+        );
+        assert!(ExecutableSelector::exact_indices(rules.iter(), path, &Partial).is_err());
+        assert_eq!(
+            ExecutableSelector::exact_indices(rules.iter(), path, &TestIdentity),
+            Ok(vec![0])
+        );
+    }
 
     #[test]
     fn selector_short_circuits_before_native_comparisons() {

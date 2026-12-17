@@ -139,10 +139,11 @@ fn efficiency_mode_enabled_for(
         } else {
             settings.background_efficiency_mode
         };
-    settings
-        .custom_rule_for(executable_path, &ExecutableObservations)
-        .map(|rule| rule.efficiency_mode_for(focus, visible_window, default_enabled))
-        .unwrap_or(default_enabled)
+    match settings.custom_rule_for(executable_path, &ExecutableObservations) {
+        Ok(Some(rule)) => rule.efficiency_mode_for(focus, visible_window, default_enabled),
+        Ok(None) => default_enabled,
+        Err(_) => false,
+    }
 }
 
 #[cfg(test)]

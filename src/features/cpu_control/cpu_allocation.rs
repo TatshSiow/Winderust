@@ -9,7 +9,7 @@ use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
     config::{
         normalize_path_slashes, CpuAllocationRule, CpuAllocationSettings, ExecutableIdentity,
-        ExecutableSelector, ProcessGuardSettings,
+        ExecutableSelector, ProcessGuardSettings, UnresolvedRule,
     },
     control::{
         cpu_allocation::{
@@ -1020,8 +1020,13 @@ fn cpu_allocation_request_label(
 
 pub(crate) fn contains_process(list: &[&[CpuAllocationRule]], executable_path: &str) -> bool {
     let executable_path = Path::new(executable_path);
-    list.iter()
-        .any(|rules| matching_rule(rules, executable_path).is_some())
+    // Instance Balancing and Adaptive Engine must yield to a possible explicit allocation.
+    list.iter().any(|rules| {
+        !matches!(
+            resolve_rule(rules, executable_path, &ExecutableObservations),
+            Ok(None)
+        )
+    })
 }
 
 pub(crate) fn hard_target_reserved_by_soft(
@@ -1212,29 +1217,17 @@ fn process_name_may_match(
     }
 }
 
-fn matching_rule<'a>(
+fn resolve_rule<'a>(
     rules: &'a [CpuAllocationRule],
     executable_path: &Path,
-) -> Option<&'a CpuAllocationRule> {
+    identity: &impl ExecutableIdentity,
+) -> Result<Option<&'a CpuAllocationRule>, UnresolvedRule> {
     // A disabled exact rule also preserves the per-path process guard exclusion.
-    if let Some(rule) = rules.iter().find(|rule| {
-        rule.selector.exact_path().is_some()
-            && rule
-                .selector
-                .matches_path(executable_path, &ExecutableObservations)
-    }) {
-        return cpu_allocation_rule_is_active(rule).then_some(rule);
-    }
-    rules
-        .iter()
-        .filter(|rule| {
-            rule.selector.exact_path().is_none()
-                && cpu_allocation_rule_is_active(rule)
-                && rule
-                    .selector
-                    .matches_path(executable_path, &ExecutableObservations)
-        })
-        .min_by_key(|rule| rule.selector.specificity())
+    let selected = ExecutableSelector::select_rule(rules, executable_path, identity, |rule| {
+        (rule.selector.exact_path().is_some() || cpu_allocation_rule_is_active(rule))
+            .then_some(&rule.selector)
+    })?;
+    Ok(selected.filter(|rule| cpu_allocation_rule_is_active(rule)))
 }
 
 pub(crate) fn cpu_allocation_rule_is_active(rule: &CpuAllocationRule) -> bool {
@@ -1252,6 +1245,13 @@ mod tests {
     use super::*;
     use crate::config::is_builtin_process_excluded;
     use crate::foreground::ProcessInfo;
+
+    fn matching_rule<'a>(
+        rules: &'a [CpuAllocationRule],
+        path: &Path,
+    ) -> Option<&'a CpuAllocationRule> {
+        selection::unreserved_rule(rules, &[], path, &ExecutableObservations)
+    }
 
     #[test]
     fn zoning_declines_unknown_multigroup_and_unrepresentable_domains() {
@@ -1314,6 +1314,39 @@ mod tests {
         assert!(
             matching_rule(&literal_rules, Path::new(literal_rules[0].selector.value())).is_some()
         );
+    }
+
+    #[test]
+    fn uncertain_path_neither_authorizes_a_name_rule_nor_yields_to_automatic_placement() {
+        use crate::config::executable_identity::ComparisonFixture;
+
+        let path = Path::new(r"C:\Apps\worker.exe");
+        let name = CpuAllocationRule {
+            enabled: true,
+            selector: ExecutableSelector::from_name("worker.exe").unwrap(),
+            focus_selection: crate::cpu_topology::test_selection(1),
+            visible_window_selection: crate::cpu_topology::test_selection(1),
+            background_selection: crate::cpu_topology::test_selection(1),
+        };
+        let blocked = CpuAllocationRule {
+            enabled: false,
+            selector: r"C:\Apps\WORKER.exe".into(),
+            ..name.clone()
+        };
+        let rules = [name, blocked];
+        let select = |matched| {
+            resolve_rule(
+                &rules,
+                path,
+                &ComparisonFixture {
+                    name: Some(true),
+                    path: matched,
+                },
+            )
+        };
+        assert!(select(None).is_err());
+        assert!(matches!(select(Some(true)), Ok(None)));
+        assert_eq!(select(Some(false)).unwrap(), Some(&rules[0]));
     }
 
     #[test]

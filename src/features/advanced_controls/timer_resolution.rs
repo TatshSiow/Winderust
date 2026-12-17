@@ -1,7 +1,6 @@
-use crate::runtime::observations::ExecutableObservations;
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    config::TimerResolutionSettings,
+    config::{ExecutableIdentity, TimerResolutionSettings, UnresolvedRule},
     control::timer_resolution::{
         TimerResolutionController, TimerResolutionInfo, TimerResolutionTransitionStage,
     },
@@ -39,7 +38,7 @@ impl TimerResolutionManager {
         settings: &TimerResolutionSettings,
         guard: &crate::config::ProcessGuardSettings,
         automation_enabled: bool,
-        foreground_executable_path: Option<&str>,
+        foreground: Option<(&str, &impl ExecutableIdentity)>,
         action_log: &mut ActionLog,
     ) -> TimerResolutionSnapshot {
         if !automation_enabled {
@@ -73,33 +72,25 @@ impl TimerResolutionManager {
             );
         }
 
-        let Some(foreground_executable_path) =
-            foreground_executable_path.filter(|path| !path.trim().is_empty())
-        else {
-            return self.release_inactive(
-                controller,
-                true,
-                true,
-                action_log,
-                "timer_resolution.log_unknown_foreground",
-                true,
-            );
+        let selection = match foreground {
+            Some((path, identity)) if !path.trim().is_empty() => {
+                settings.desired_resolution_for_foreground(path, guard, identity)
+            }
+            _ => Err(UnresolvedRule),
         };
-
-        let Some((rule_process_name, requested_100ns)) = settings
-            .desired_resolution_for_foreground(
-                foreground_executable_path,
-                guard,
-                &ExecutableObservations,
-            )
-        else {
+        let Ok(Some((rule_process_name, requested_100ns))) = selection else {
+            let paused = selection.is_err();
             return self.release_inactive(
                 controller,
                 true,
                 true,
                 action_log,
-                "timer_resolution.log_no_match",
-                false,
+                if paused {
+                    "timer_resolution.log_unknown_foreground"
+                } else {
+                    "timer_resolution.log_no_match"
+                },
+                paused,
             );
         };
 

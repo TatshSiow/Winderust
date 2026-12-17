@@ -1,10 +1,13 @@
 //! Select static CPU Sets and Processor Affinity targets before topology or controller work.
 use super::{
-    cpu_allocation_rule_is_active, enabled_rule_process_names, matching_rule,
-    process_name_may_match, rule_needs_foreground, CpuAllocationMode, CpuAllocationTarget,
+    cpu_allocation_rule_is_active, enabled_rule_process_names, process_name_may_match,
+    resolve_rule, rule_needs_foreground, CpuAllocationMode, CpuAllocationTarget,
 };
 use crate::{
-    config::{CpuAllocationRule, CpuAllocationSettings, ExecutableSelector, ProcessGuardSettings},
+    config::{
+        CpuAllocationRule, CpuAllocationSettings, ExecutableIdentity, ExecutableSelector,
+        ProcessGuardSettings,
+    },
     cpu_topology::CpuSelection,
     runtime::observations::{CycleObservations, ExecutableObservations},
 };
@@ -123,12 +126,6 @@ pub(super) fn select(
         let Some(executable_path) = verified_path(process) else {
             continue;
         };
-        if soft_reservations.iter().any(|rule| {
-            rule.selector
-                .matches_path(&executable_path, &ExecutableObservations)
-        }) {
-            continue;
-        }
         if allow_guard_exception && !process_guard.allows_listed_path(&executable_path) {
             continue;
         }
@@ -136,7 +133,12 @@ pub(super) fn select(
             continue;
         };
 
-        if let Some(rule) = matching_rule(&settings.rules, &executable_path) {
+        if let Some(rule) = unreserved_rule(
+            &settings.rules,
+            soft_reservations,
+            &executable_path,
+            &ExecutableObservations,
+        ) {
             let (foreground, visible_window) = observations.process_window_flags(
                 index,
                 process,
@@ -164,6 +166,22 @@ pub(super) fn select(
         targets,
         scanned_processes,
     }
+}
+
+pub(super) fn unreserved_rule<'a>(
+    rules: &'a [CpuAllocationRule],
+    soft_reservations: &[CpuAllocationRule],
+    path: &std::path::Path,
+    identity: &impl ExecutableIdentity,
+) -> Option<&'a CpuAllocationRule> {
+    // Hard Affinity requires a definite nonmatch for every Soft reservation.
+    if soft_reservations
+        .iter()
+        .any(|rule| rule.selector.try_matches_path(path, identity) != Some(false))
+    {
+        return None;
+    }
+    resolve_rule(rules, path, identity).ok().flatten()
 }
 
 fn cpu_allocation_observation_requirements(rules: &[CpuAllocationRule]) -> (bool, bool) {
@@ -276,6 +294,43 @@ mod tests {
         assert!(matches!(choose(false, true), Selection::AutomationDisabled));
         assert!(matches!(choose(true, false), Selection::FeatureDisabled));
         assert!(matches!(choose(true, true), Selection::NoRules));
+    }
+
+    #[test]
+    fn hard_name_rule_waits_for_a_verified_soft_path_mismatch_and_recovers() {
+        use crate::config::executable_identity::ComparisonFixture;
+        let path = std::path::Path::new(r"C:\Apps\worker.exe");
+        let soft = [CpuAllocationRule {
+            enabled: true,
+            selector: r"C:\APPS\WORKER.EXE".into(),
+            focus_selection: test_selection(1),
+            visible_window_selection: test_selection(1),
+            background_selection: test_selection(1),
+        }];
+        let hard = [CpuAllocationRule {
+            selector: ExecutableSelector::from_name("worker.exe").unwrap(),
+            ..soft[0].clone()
+        }];
+        for (evidence, expect_soft, expect_hard) in [
+            (Some(true), true, false),
+            (Some(false), false, true),
+            (None, false, false),
+            (Some(false), false, true),
+            (Some(true), true, false),
+        ] {
+            let identity = ComparisonFixture {
+                path: evidence,
+                name: Some(true),
+            };
+            assert_eq!(
+                unreserved_rule(&soft, &[], path, &identity),
+                expect_soft.then_some(&soft[0])
+            );
+            assert_eq!(
+                unreserved_rule(&hard, &soft, path, &identity),
+                expect_hard.then_some(&hard[0])
+            );
+        }
     }
 
     #[test]

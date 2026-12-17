@@ -52,7 +52,8 @@ impl AppSuspensionManager {
         let matches_enabled_name = |name: &str| {
             rules.clone().any(|rule| {
                 rule.selector
-                    .basename_may_match(name, &ExecutableObservations)
+                    .try_basename_match(name, &ExecutableObservations)
+                    != Some(false)
             })
         };
         let setup_policy = settings.window_policy();
@@ -142,11 +143,16 @@ impl AppSuspensionManager {
             let Some(executable_path) = executable_path.to_str() else {
                 continue;
             };
-            let Some(rule) =
-                settings.matching_suspendable_app(executable_path, &ExecutableObservations)
-            else {
-                continue;
-            };
+            let rule =
+                match settings.matching_suspendable_app(executable_path, &ExecutableObservations) {
+                    Ok(Some(rule)) => rule,
+                    Ok(None) => continue,
+                    Err(_) => {
+                        // No permission to suspend and no evidence that this application is absent.
+                        unresolved.push((name, None));
+                        continue;
+                    }
+                };
             let policy = rule.window_policy.unwrap_or(setup_policy);
 
             let focused = is_focused(process.id, executable_path);
@@ -191,9 +197,12 @@ impl AppSuspensionManager {
             .filter(|rule| {
                 !unresolved.iter().any(|(candidate, observed_path)| {
                     rule.selector
-                        .basename_may_match(candidate, &ExecutableObservations)
+                        .try_basename_match(candidate, &ExecutableObservations)
+                        != Some(false)
                         && observed_path.is_none_or(|path| {
-                            rule.selector.matches_path(path, &ExecutableObservations)
+                            rule.selector
+                                .try_matches_path(path, &ExecutableObservations)
+                                != Some(false)
                         })
                 })
             })
@@ -232,8 +241,10 @@ impl AppSuspensionManager {
                 }
                 let policy = settings
                     .window_policy_for(process.executable_path.to_str()?, &ExecutableObservations);
-                (!policy.suspend_visible_window_apps && !policy.suspend_background_apps)
-                    .then_some(id)
+                (!policy.is_ok_and(|policy| {
+                    policy.suspend_visible_window_apps || policy.suspend_background_apps
+                }))
+                .then_some(id)
             })
             .collect()
     }

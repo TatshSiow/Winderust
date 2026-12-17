@@ -156,6 +156,14 @@ substitutes typed controller results and compares 70 passes. Review the TSVs
 under `target/m6c/selection/` if the digests differ. The replay covers dispatch
 and retry decisions. Native readback and restoration still require live tests.
 
+Large-catalog release validation remains open. Compare the same process catalog
+with custom rules disabled and with exact aliases, Unicode names and wildcard
+rules enabled. Measure steady and focus-only passes. Record CPU time, sampling
+latency, allocations and bytes for temporary Thread Priority paths, including
+the owned executable path and path conversion for a new claim. Count live
+reads separately from reused checks. Small debug fixtures do not establish
+release performance.
+
 The native handoff check applies Process Priority and Efficiency Mode to one
 disposable child starting at Normal. It withdraws the claims in both orders and
 checks the priority class and complete power throttling state. When both rules
