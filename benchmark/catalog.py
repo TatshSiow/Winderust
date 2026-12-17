@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
 TARGET = ROOT / "target"
 TEST = "runtime::automation::tests::catalog::catalog_cost"
+CHECK = "runtime::automation::tests::catalog::catalog_requests"
 
 
 def digest(path):
@@ -37,7 +38,7 @@ def replace(path, pattern, subst):
     path.write_text(result, encoding="utf-8")
 
 
-def build(parent, rev, instrument, debug, profile):
+def build(parent, rev, instrument, debug, profile, check):
     sha = checked("git", "rev-parse", "--verify", "--end-of-options", rev + "^{commit}")
     dest = parent / sha[:12]
     dest.mkdir()
@@ -64,6 +65,8 @@ const PROFILE_SELECTION: bool = false;
 fn profile_reset() {}
 fn profile_write(_: &mut impl std::io::Write, _: &str, _: usize, _: usize, _: usize) {}
 """
+    if check:
+        source += "\n" + (HERE / "catalog_check.rs").read_text(encoding="utf-8")
     (runtime / "tests/catalog.rs").write_text(source, encoding="utf-8")
     # Both entry points must match before compiling or running anything.
     control = dest / "src/control"
@@ -83,6 +86,12 @@ fn profile_write(_: &mut impl std::io::Write, _: &str, _: usize, _: usize, _: us
         assert!(targets.iter().all(|t| t.allowed_cpu_time_percent == 50));
         Err("benchmark stop".into())
     }""")
+    if check:
+        # Keep recording and its allocation costs entirely out of measured exports.
+        replace(control / "thread_priority.rs", r"^        std::hint::black_box\(&claim\);$",
+                "        crate::runtime::automation::tests::catalog::record_thread(&claim);")
+        replace(control / "cpu_limiter.rs", r"^        std::hint::black_box\(&targets\);$",
+                "        crate::runtime::automation::tests::catalog::record_limiter(&targets);")
     # Distinct binary names avoid accidental reuse across identical Cargo package metadata.
     name = f"catalog_{sha[:12]}_{parent.name}"
     with (dest / "Cargo.toml").open("a", encoding="utf-8") as f:
@@ -105,6 +114,7 @@ fn profile_write(_: &mut impl std::io::Write, _: &str, _: usize, _: usize, _: us
     exe = artifacts[0]
     metadata = {
         "sha": sha,
+        "check": check,
         "heap": instrument,
         "selection": profile,
         "attribution": digest(HERE / "catalog_profile.py") if profile else None,
@@ -150,6 +160,30 @@ def key(row):
     return f"{row['mode']},{row['processes']},{row['rules']}", int(row["pass"])
 
 
+def verify_requests(folder, cases):
+    """Derive exact requests from the fixture inputs, independently of runtime selection."""
+    with (folder / "requests.csv").open() as stream:
+        rows = csv.reader(stream)
+        if next(rows, None) != ["mode", "processes", "rules", "pass", "pid", "creation_time",
+                                "operation", "value"]:
+            raise ValueError("Invalid request header")
+        for case in cases:
+            mode, size, rules = case.split(",")
+            for step in range(3):
+                count = 2 if mode == "focus" and step else int(size)
+                # The controllers receive ascending PIDs, the reverse of input order.
+                for i in reversed(range(count)):
+                    operation, value = ("CpuLimiter", "50") if mode == "limiter" else (
+                        "ThreadPriority", "Normal" if i == step % 2 else "Lowest")
+                    expected = [mode, size, rules, str(step), str(0xFFFFFFFF - 4 * i),
+                                str(1000 + i), operation, value]
+                    actual = next(rows, None)
+                    if actual != expected:
+                        raise ValueError(f"Expected request {expected}, got {actual}")
+        if next(rows, None) is not None:
+            raise ValueError("Unexpected extra request")
+
+
 def verify_round(folder, cases, args, selection):
     with (folder / "passes.csv").open() as f:
         rows = list(csv.DictReader(f))
@@ -181,13 +215,15 @@ def verify_round(folder, cases, args, selection):
 
 def run(dirs, args):
     metadata = [json.loads((d / "build.json").read_text()) for d in dirs]
+    if any(b.get("check", False) != args.check for b in metadata):
+        raise ValueError("Untimed check builds cannot produce measurements")
     for field in ["profile", "runner", "debug", "heap", "selection", "attribution",
                   "compiler", "os", "cpu", "logical", "plan", "fixture"]:
         if any(b[field] != metadata[0][field] for b in metadata):
             raise ValueError(f"Incompatible {field}")
     if args.heap and not metadata[0]["heap"] or args.profile_selection and not metadata[0]["selection"]:
         raise ValueError("Requested instrumentation is missing from the supplied build")
-    orders = [ordered_cases(args, i) for i in range(args.rounds)]
+    orders = [ordered_cases(args, i) for i in range(1 if args.check else args.rounds)]
     batch = TARGET / "catalog-results" / str(time.time_ns())
     pairs = []
     for d, b in zip(dirs, metadata):
@@ -206,6 +242,11 @@ def run(dirs, args):
         for exe, b, dest in (reversed(pairs) if i % 2 else pairs):
             if checked("powercfg", "/getactivescheme") != b["plan"] or digest(exe) != b["sha256"]:
                 raise RuntimeError("Power plan or binary changed")
+            if args.check:
+                subprocess.run([exe, "--exact", CHECK, "--test-threads=1"], cwd=dest, check=True,
+                               env=dict(os.environ, CATALOG_CASES=";".join(cases)), timeout=300)
+                verify_requests(dest, cases)
+                continue
             folder = dest / f"round-{i:03}"
             folder.mkdir()
             params = {"passes": args.passes, "warmups": args.warmups, "window": args.window,
@@ -219,8 +260,12 @@ def run(dirs, args):
                 raise RuntimeError("Power plan changed")
             verify_round(folder, cases, args, b["selection"])
     for _, _, dest in pairs:
-        (dest / "run.json").write_text(json.dumps(dict(vars(args), orders=orders,
-                                                       invoked_runner=digest(Path(__file__))), indent=2))
+        if args.check:
+            (dest / "check.json").write_text(json.dumps(dict(cases=orders[0], passes=3,
+                                                             requests=digest(dest / "requests.csv")), indent=2))
+        else:
+            (dest / "run.json").write_text(json.dumps(dict(vars(args), orders=orders,
+                                                           invoked_runner=digest(Path(__file__))), indent=2))
         print(dest, flush=True)
 
 
@@ -263,6 +308,7 @@ def main():
     action.add_argument("--summary", action="store_true", help="Summarize completed result directories")
     action.add_argument("--build-only", action="store_true")
     action.add_argument("--built", action="store_true", help="Use original build directories")
+    action.add_argument("--check", action="store_true", help="Verify exact controller requests without timing")
     p.add_argument("--heap", action="store_true")
     p.add_argument("--profile-selection", action="store_true", help="Attribute Thread Priority heap requests")
     p.add_argument("--debug", action="store_true")
@@ -290,6 +336,8 @@ def main():
         p.error("Use 0..1000 warmups and 0..10000 ms gaps")
     if a.profile_selection and not a.heap:
         p.error("--profile-selection requires --heap")
+    if a.check and (a.heap or a.telemetry or a.pause_ms or a.window is not None):
+        p.error("--check is separate from heap instrumentation, telemetry and timing windows")
     a.window = a.window or 100
     ordered_cases(a, 0)
     if a.built:
@@ -297,7 +345,7 @@ def main():
     else:
         parent = TARGET / "catalog" / str(time.time_ns())
         parent.mkdir(parents=True)
-        dirs = [build(parent, r, a.heap, a.debug, a.profile_selection) for r in a.revisions]
+        dirs = [build(parent, r, a.heap, a.debug, a.profile_selection, a.check) for r in a.revisions]
     if not a.build_only:
         run(dirs, a)
 

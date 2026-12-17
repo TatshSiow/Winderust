@@ -16,9 +16,19 @@ Fetch locked dependencies first. In a clean PowerShell session, set `$base` and
 `$candidate` to two distinct commits and run the following commands.
 
 ```powershell
+py -3 benchmark/catalog.py $base $candidate --check
 py -3 benchmark/catalog.py $base $candidate --rounds 4 --passes 100
 py -3 benchmark/catalog.py $base $candidate --heap --rounds 2 --passes 10
 ```
+
+Run `--check` before timing. A separate untimed build records the actual
+controller requests in `requests.csv`. Each case always runs three passes,
+regardless of the timing options. It checks a full selection and both focus
+transitions against independently derived PIDs, creation times, operations,
+values and dispatch order. CPU Limiter requests a 50% duty cycle. The fixture
+does not exercise its affinity mode. Use the same mode, size and rule filters
+as the timed workload. Only a complete match writes `check.json` in the result
+directory. Recording is absent from timing and heap builds.
 
 The default uses the release profile. For a shorter diagnostic build set
 `CARGO_PROFILE_RELEASE_LTO=off` and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`
@@ -87,8 +97,8 @@ Each archive intercepts both controller entries before native acquisition. The
 test supplies 100, 500 and 1,000 synthetic process generations with Unicode paths.
 Thread Priority alternates full checks and focus changes in separate cases with
 0 or 16 nonmatching exclusions. A full check must submit every instance. The
-focus-only case must submit two claims. The count checks workload size. Exact
-identity and ordering are verified separately in the controller tests. For the historical
+focus-only case must submit two claims. Timed passes check workload size.
+Controller tests cover authorization and effect ownership. For the historical
 path allocation comparison use the pre-migration commit `fa1c1272`. CPU Limiter
 matches the last of 1 or 16 rules, checks 50% targets and returns a controlled
 dispatch failure. The dispatched column reports selected targets from the failure

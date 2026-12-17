@@ -14,7 +14,7 @@ class CatalogTests(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
-        self.args = SimpleNamespace(mode=None, size=None, rules=None, order="original",
+        self.args = SimpleNamespace(mode=None, size=None, rules=None, order="original", check=False,
                                     seed=7, passes=3, window=2, telemetry=True)
 
     def test_filter_zero_rules_and_reject_empty_selection(self):
@@ -63,6 +63,49 @@ class CatalogTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     catalog.verify_round(self.root, [case], self.args, True)
                 (self.root / file).write_text(evidence[file])
+
+    def test_exact_requests_include_both_focus_transitions_and_full_passes(self):
+        path = self.root / "requests.csv"
+        header = "mode,processes,rules,pass,pid,creation_time,operation,value\n"
+        cases = ["thread,3,0", "focus,3,16", "limiter,3,1"]
+        rows = []
+        for case in cases:
+            for step in (0, 1, 2):
+                a, b = ("Lowest", "Normal") if step == 1 else ("Normal", "Lowest")
+                values = ["Lowest", b, a]
+                operation = "ThreadPriority"
+                if case == "limiter,3,1":
+                    values = ["50"] * 3
+                    operation = "CpuLimiter"
+                identities = ["4294967287,1002", "4294967291,1001", "4294967295,1000"]
+                for identity, value in zip(identities, values):
+                    if case == "focus,3,16" and step and identity == identities[0]:
+                        continue
+                    rows.append(f"{case},{step},{identity},{operation},{value}\n")
+        path.write_text(header + "".join(rows))
+        catalog.verify_requests(self.root, cases)
+        for old, new in [
+            ("4294967287", "4294967291"),
+            ("1002", "1003"),
+            ("ThreadPriority", "AdaptiveEngine"),
+            ("Normal", "Lowest"),
+            ("CpuLimiter", "ThreadPriority"),
+            ("50", "51"),
+        ]:
+            with self.subTest(field=old):
+                path.write_text(header + "".join(rows).replace(old, new, 1))
+                with self.assertRaisesRegex(ValueError, "Expected request"):
+                    catalog.verify_requests(self.root, cases)
+        for malformed in (rows[:-1], rows + rows[-1:], [rows[0]] + rows[:-1],
+                          [rows[1], rows[0]] + rows[2:]):
+            path.write_text(header + "".join(malformed))
+            with self.assertRaises(ValueError):
+                catalog.verify_requests(self.root, cases)
+
+    def test_check_binary_is_rejected_before_timing(self):
+        (self.root / "build.json").write_text(json.dumps({"check": True}))
+        with self.assertRaisesRegex(ValueError, "Untimed check"):
+            catalog.run([self.root], self.args)
 
     def test_changed_binary_is_rejected_before_launch(self):
         self.args.rounds, self.args.heap, self.args.profile_selection = 1, False, False
