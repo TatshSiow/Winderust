@@ -939,7 +939,7 @@ impl AdaptiveEngineProcessManager {
             &mut failures,
         );
         self.reset_pressure_observations(reason);
-        let cpu_allocation_snapshot = self.cpu_allocation.clear_discovered_targets(
+        let cpu_allocation_snapshot = self.cpu_allocation.release_snapshot(
             cpu_allocation_coordinator,
             ControlOwner::AdaptiveEngine,
             reason,

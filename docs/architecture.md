@@ -349,6 +349,12 @@ and limits of source analysis.
 
 ### Processor placement and topology
 
+- [Static placement](../src/runtime/automation/static_placement.rs) runs CPU Sets (Soft) and Processor
+  Affinity (Hard) with separate owner state. [Selection](../src/features/cpu_control/cpu_allocation/selection.rs)
+  chooses targets from the current observations. Runtime requests topology only for selected targets or
+  outstanding work. [CPU Allocation](../src/features/cpu_control/cpu_allocation.rs) filters Hard rules
+  against Soft reservations and identifies explicit rules across power profiles. Its shared manager
+  still reconciles generations for static placement and Adaptive Engine.
 - `src/control/cpu_allocation.rs` arbitrates all [placement claims](#safety-invariants).
   [`instance_balancing.rs`](../src/control/cpu_allocation/instance_balancing.rs) and `eligibility.rs` guard
   [Instance Balancing](runtime-cpu.md#instance-balancing-eligibility-and-pools).

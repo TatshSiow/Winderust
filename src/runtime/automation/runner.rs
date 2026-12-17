@@ -1,3 +1,4 @@
+use super::static_placement::StaticPlacements;
 use super::*;
 use crate::features::watchdog::sleep_prevention::SleepPreventionEnvironment;
 use crate::memory_trim_values::MemoryTrimStatus;
@@ -165,8 +166,7 @@ pub(super) struct RuntimeCore {
     pub(super) app_suspension_manager: AppSuspensionManager,
     pub(super) app_suspension_controller: Arc<Mutex<SuspensionController>>,
     last_app_suspension_shell_user_intent: Option<Instant>,
-    cpu_sets_soft_manager: CpuAllocationManager,
-    processor_affinity_hard_manager: CpuAllocationManager,
+    static_placement: StaticPlacements,
     pub(super) cpu_allocation_coordinator: CpuAllocationCoordinator,
     pub(super) instance_balancing: instance_balancing::Runtime,
     cpu_limiter_controller: Option<CpuLimiterController>,
@@ -242,8 +242,7 @@ impl RuntimeCore {
             app_suspension_manager: Default::default(),
             app_suspension_controller: Default::default(),
             last_app_suspension_shell_user_intent: None,
-            cpu_sets_soft_manager: Default::default(),
-            processor_affinity_hard_manager: Default::default(),
+            static_placement: StaticPlacements::default(),
             cpu_allocation_coordinator: Default::default(),
             instance_balancing: Default::default(),
             cpu_limiter_controller: None,
@@ -703,21 +702,17 @@ impl RuntimeCore {
     }
 
     pub(super) fn pause_cpu_sets_soft_for_power_source(&mut self) -> CpuAllocationSnapshot {
-        self.cpu_sets_soft_manager.pause_for_power_source(
-            &mut self.cpu_allocation_coordinator,
-            ControlOwner::CpuSetsSoft,
-            &mut self.action_log,
-        )
+        self.static_placement
+            .soft
+            .pause_for_power_source(&mut self.cpu_allocation_coordinator, &mut self.action_log)
     }
 
     pub(super) fn pause_processor_affinity_hard_for_power_source(
         &mut self,
     ) -> CpuAllocationSnapshot {
-        self.processor_affinity_hard_manager.pause_for_power_source(
-            &mut self.cpu_allocation_coordinator,
-            ControlOwner::ProcessorAffinityHard,
-            &mut self.action_log,
-        )
+        self.static_placement
+            .hard
+            .pause_for_power_source(&mut self.cpu_allocation_coordinator, &mut self.action_log)
     }
 
     pub(super) fn run_cpu_sets_soft_update(
@@ -725,16 +720,11 @@ impl RuntimeCore {
         settings: &Settings,
         observations: &mut CycleObservations,
     ) -> CpuAllocationSnapshot {
-        self.cpu_sets_soft_manager.update(
+        self.static_placement.soft.update(
             &mut self.cpu_allocation_coordinator,
-            ControlOwner::CpuSetsSoft,
             &settings.cpu_sets_soft,
             &[],
             &settings.advanced.process_guard,
-            (
-                cpu_allocation::CpuAllocationMode::SoftCpuSets,
-                ActionLogFeature::CpuSetsSoft,
-            ),
             settings.general.enabled,
             settings.general.allow_cross_session_process_control,
             observations,
@@ -748,16 +738,11 @@ impl RuntimeCore {
         observations: &mut CycleObservations,
     ) -> CpuAllocationSnapshot {
         let processor_affinity_hard = processor_affinity_hard_settings(settings);
-        self.processor_affinity_hard_manager.update(
+        self.static_placement.hard.update(
             &mut self.cpu_allocation_coordinator,
-            ControlOwner::ProcessorAffinityHard,
             &processor_affinity_hard,
             &settings.cpu_sets_soft.rules,
             &settings.advanced.process_guard,
-            (
-                cpu_allocation::CpuAllocationMode::HardAffinity,
-                ActionLogFeature::ProcessorAffinityHard,
-            ),
             settings.general.enabled,
             settings.general.allow_cross_session_process_control,
             observations,
@@ -883,18 +868,17 @@ impl RuntimeCore {
             reconciliation == CpuAllocationReconciliation::IncludeReleaseRetries,
         );
         record_cpu_allocation_reconciliation(summary, &mut self.action_log);
-        if let Some(status) = self.cpu_sets_soft_manager.take_settled_release_status(
-            &self.cpu_allocation_coordinator,
-            ControlOwner::CpuSetsSoft,
-        ) {
+        if let Some(status) = self
+            .static_placement
+            .soft
+            .take_settled_release_status(&self.cpu_allocation_coordinator)
+        {
             update_cpu_sets_soft_status(shared, status);
         }
         if let Some(status) = self
-            .processor_affinity_hard_manager
-            .take_settled_release_status(
-                &self.cpu_allocation_coordinator,
-                ControlOwner::ProcessorAffinityHard,
-            )
+            .static_placement
+            .hard
+            .take_settled_release_status(&self.cpu_allocation_coordinator)
         {
             update_processor_affinity_hard_status(shared, status);
         }
@@ -2216,32 +2200,6 @@ fn collect_restore_error(errors: &mut Vec<String>, feature: &str, error: Option<
     if let Some(error) = error {
         errors.push(format!("restore {feature}: {error}"));
     }
-}
-
-pub(super) fn processor_affinity_hard_settings(settings: &Settings) -> CpuAllocationSettings {
-    let mut processor_affinity_hard = settings.processor_affinity_hard.clone();
-    processor_affinity_hard.rules.retain(|rule| {
-        !cpu_allocation::hard_target_reserved_by_soft(&settings.cpu_sets_soft.rules, &rule.selector)
-    });
-    processor_affinity_hard
-}
-
-pub(super) fn explicit_cpu_allocation_rules<'a>(
-    settings: &'a Settings,
-    alternate: Option<&'a Settings>,
-) -> Vec<&'a [crate::config::CpuAllocationRule]> {
-    std::iter::once(settings)
-        .chain(alternate)
-        .flat_map(|profile| [&profile.cpu_sets_soft, &profile.processor_affinity_hard])
-        .filter(|feature| feature.enabled)
-        .filter(|feature| {
-            feature
-                .rules
-                .iter()
-                .any(cpu_allocation::cpu_allocation_rule_is_active)
-        })
-        .map(|feature| feature.rules.as_slice())
-        .collect()
 }
 
 impl Drop for RuntimeCore {

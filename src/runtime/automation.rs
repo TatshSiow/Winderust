@@ -54,8 +54,9 @@ use crate::{
     },
     cpu::{CpuUsageMonitor, PerProcessorUsageMonitor},
     cpu_allocation::{
-        self, record_cpu_allocation_reconciliation, CpuAllocationManager, CpuAllocationSnapshot,
-        LogicalProcessorInfo, LogicalProcessorKind,
+        self, explicit_cpu_allocation_rules, processor_affinity_hard_settings,
+        record_cpu_allocation_reconciliation, CpuAllocationSnapshot, LogicalProcessorInfo,
+        LogicalProcessorKind,
     },
     cpu_limiter::{CpuLimiterManager, CpuLimiterSnapshot},
     dashboard_metrics::IoUsageMonitor,
@@ -126,6 +127,7 @@ mod refresh_plan;
 mod requirements;
 mod runner;
 mod source_policy;
+mod static_placement;
 mod status;
 pub(crate) mod thread_priority;
 mod wake;
