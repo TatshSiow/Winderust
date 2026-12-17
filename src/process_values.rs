@@ -33,7 +33,9 @@ pub(crate) struct ProcessPathKey(String);
 
 impl ProcessPathKey {
     pub(crate) fn new(path: &Path) -> Self {
-        Self(executable_path_key(path).to_ascii_lowercase())
+        let mut key = executable_path_key(path);
+        key.make_ascii_lowercase();
+        Self(key)
     }
 }
 
@@ -261,4 +263,18 @@ pub(crate) struct ThreadPriorityApplyOutcome {
     pub(crate) applied_threads: usize,
     pub(crate) unchanged_threads: usize,
     pub(crate) preserved_threads: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ledger_keys_fold_only_ascii_and_keep_the_process_generation() {
+        let key = |created, path: &str| ProcessTargetKey::new(42, created, Path::new(path));
+        let original = key(7, "  C:/組件/ÉdIt.EXE  ");
+        assert_eq!(original, key(7, r"c:\組件\Édit.exe"));
+        assert_ne!(original, key(7, r"c:\組件\édit.exe"));
+        assert_ne!(original, key(8, r"c:\組件\Édit.exe"));
+    }
 }
