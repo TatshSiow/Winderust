@@ -58,6 +58,7 @@ struct FakePlatform {
     recovery_blocked: bool,
     fail_next_power_begin: bool,
     fail_next_priority_apply: bool,
+    fail_after_priority_write: bool,
     priority_after_apply: Option<u32>,
     power_after_apply: Option<PowerThrottlingState>,
     fail_next_power_apply: bool,
@@ -251,6 +252,11 @@ impl PriorityEfficiencyPlatform for FakePlatform {
             .ok_or(ProcessControlError::ProcessExited)?;
         state.priority = self.priority_after_apply.take().unwrap_or(priority);
         self.events.push(FakeEvent::Priority(*process, priority));
+        if std::mem::take(&mut self.fail_after_priority_write) {
+            return Err(ProcessControlError::Failed(
+                "injected failure after priority write".to_owned(),
+            ));
+        }
         Ok(())
     }
 
@@ -773,13 +779,40 @@ fn assert_unconfirmed_handoff(fail_readback: bool) {
         controller.platform.processes[&7].priority,
         ABOVE_NORMAL_PRIORITY_CLASS
     );
-    assert_eq!(
-        controller.effective_priority_claim(&key).unwrap().priority,
-        PriorityClassValue::BelowNormal
-    );
     let managed = &controller.managed_priorities[&identity(7, 1)];
     assert!(matches!(managed.ownership, PropertyOwnership::Unconfirmed));
+    assert_eq!(managed.owner, ControlOwner::ProcessPriority);
+    assert_eq!(managed.expected, ABOVE_NORMAL_PRIORITY_CLASS);
     assert_eq!(managed.baseline, NORMAL_PRIORITY_CLASS);
+    assert!(controller.effective_priority_claim(&key).is_none());
+
+    let due = controller.release_retry_at.unwrap();
+    controller.platform.events.clear();
+    controller.platform.open_sessions.clear();
+    if fail_readback {
+        // Unconfirmed work cannot use the verified-only helper-exit path.
+        controller.platform.recovery_helper_exited = true;
+        controller.retry_priority_after_helper_exit(due);
+        assert!(controller.platform.events.is_empty());
+        assert!(controller.platform.open_sessions.is_empty());
+        assert!(controller.has_managed_state());
+        assert_eq!(controller.efficiency_mode_release_failures().count(), 1);
+    } else {
+        // A live journal can restore the matching write after a fresh verification.
+        let retry = controller
+            .retry_pending_releases(due)
+            .efficiency_mode
+            .unwrap();
+        assert!(retry.failures.is_empty());
+        assert_eq!(retry.restored_processes, 1);
+        assert_eq!(controller.platform.open_sessions, [true]);
+        assert_eq!(
+            controller.platform.events,
+            [FakeEvent::Priority(7, NORMAL_PRIORITY_CLASS)]
+        );
+        assert_eq!(controller.platform.priority_begins, 2);
+        assert!(!controller.has_managed_state());
+    }
 }
 
 #[test]

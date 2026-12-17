@@ -95,30 +95,6 @@ struct ProcessPriorityHandoff<'a> {
     allow_cross_session: bool,
 }
 
-// The same error can occur before a setter, during verification or while
-// restoring a preserved baseline. Keep that distinction for direct handoffs.
-enum PriorityApplyFailure {
-    PreWriteCheck(ProcessControlError),
-    PreservationRelease(ProcessControlError),
-    Other(ProcessControlError),
-}
-
-impl From<ProcessControlError> for PriorityApplyFailure {
-    fn from(error: ProcessControlError) -> Self {
-        Self::Other(error)
-    }
-}
-
-impl From<PriorityApplyFailure> for ProcessControlError {
-    fn from(failure: PriorityApplyFailure) -> Self {
-        match failure {
-            PriorityApplyFailure::PreWriteCheck(error)
-            | PriorityApplyFailure::PreservationRelease(error)
-            | PriorityApplyFailure::Other(error) => error,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AdaptiveRestraintState {
     Verified,
@@ -620,15 +596,6 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         claim: PriorityClassClaim,
         allow_cross_session_process_control: bool,
     ) -> Result<ProcessPropertyApplyOutcome, ProcessControlError> {
-        self.try_priority_claim(claim, allow_cross_session_process_control)
-            .map_err(Into::into)
-    }
-
-    fn try_priority_claim(
-        &mut self,
-        claim: PriorityClassClaim,
-        allow_cross_session_process_control: bool,
-    ) -> Result<ProcessPropertyApplyOutcome, PriorityApplyFailure> {
         validate_priority_owner(claim.owner)?;
         let owner = claim.owner;
         let key = claim.target.key();
@@ -640,8 +607,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         let Some(effective) = self.effective_priority_claim(&key).cloned() else {
             return Err(ProcessControlError::Failed(
                 "Process Priority claim arbitration failed.".to_owned(),
-            )
-            .into());
+            ));
         };
         if effective.owner != owner {
             return Ok(ProcessPropertyApplyOutcome::Shadowed);
@@ -1218,7 +1184,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         &mut self,
         claim: PriorityClassClaim,
         allow_cross_session_process_control: bool,
-    ) -> Result<ProcessPropertyApplyOutcome, PriorityApplyFailure> {
+    ) -> Result<ProcessPropertyApplyOutcome, ProcessControlError> {
         if claim.owner == ControlOwner::AdaptiveEngine
             && self.adaptive_priority_yields.contains(&claim.target.key())
         {
@@ -1226,13 +1192,9 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         }
         let (identity, process) = self
             .platform
-            .open(&claim.target, allow_cross_session_process_control)
-            .map_err(PriorityApplyFailure::PreWriteCheck)?;
+            .open(&claim.target, allow_cross_session_process_control)?;
         self.relinquish_stale_priority_identities(&identity)?;
-        let current = self
-            .platform
-            .query_priority(&process)
-            .map_err(PriorityApplyFailure::PreWriteCheck)?;
+        let current = self.platform.query_priority(&process)?;
         if claim.owner == ControlOwner::AdaptiveEngine
             && self.adaptive_priority_changed(&identity, current)
         {
@@ -1259,9 +1221,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         if priority_is_preserved(claim.preservation, baseline, desired) {
             if let Some(managed) = managed {
                 self.managed_priorities.insert(identity.clone(), managed);
-                // Preservation withdraws the old policy even if restoration is still pending.
-                self.release_priority_identity(&identity)
-                    .map_err(PriorityApplyFailure::PreservationRelease)?;
+                self.release_priority_identity(&identity)?;
                 self.managed_priorities.remove(&identity);
             }
             return Ok(ProcessPropertyApplyOutcome::Preserved);
@@ -1294,23 +1254,15 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                 );
                 Ok(ProcessPropertyApplyOutcome::Applied)
             }
-            Err(failure) => {
-                let failed_recheck = failure.status == TransitionStatus::PreWriteReadFailed;
-                let error = self.finish_priority_failure(
-                    identity,
-                    baseline,
-                    desired,
-                    CompoundAction::Owner(claim.owner),
-                    sequence,
-                    managed,
-                    failure,
-                );
-                Err(if failed_recheck {
-                    PriorityApplyFailure::PreWriteCheck(error)
-                } else {
-                    PriorityApplyFailure::Other(error)
-                })
-            }
+            Err(failure) => Err(self.finish_priority_failure(
+                identity,
+                baseline,
+                desired,
+                CompoundAction::Owner(claim.owner),
+                sequence,
+                managed,
+                failure,
+            )),
         }
     }
 
@@ -1832,22 +1784,16 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                         .then_some((handoff, next))
                 });
             let result = if let Some((handoff, next)) = replacement {
-                let result = self.try_priority_claim(next, handoff.allow_cross_session);
-                if matches!(
-                    result,
-                    Err(PriorityApplyFailure::PreWriteCheck(_)
-                        | PriorityApplyFailure::PreservationRelease(_))
-                ) {
-                    // Release authority must not replay the shadowed claim. A replacement
-                    // needs a fresh authorized policy pass.
+                let result = self.apply_priority_claim(next, handoff.allow_cross_session);
+                if result.is_err() {
+                    // Ordinary apply rolls back to the prior claim. This handoff superseded
+                    // it. Keep recovery ownership in managed_priorities, never in stale policy.
                     restore_claim(&mut self.priority_claims, claim.owner, key.clone(), None);
                 }
-                let result = result.map_err(ProcessControlError::from);
                 handoff.results.insert(key.clone(), result.clone());
                 result
             } else {
                 self.apply_effective_priority(claim.clone(), true)
-                    .map_err(Into::into)
             };
             match result {
                 Ok(_) => summary.restored_processes += usize::from(was_owned),
@@ -2603,7 +2549,6 @@ struct TransitionFailure {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TransitionStatus {
-    PreWriteReadFailed,
     Rejected,
     Pending,
     CommitUnconfirmed,
@@ -2616,7 +2561,7 @@ impl TransitionStatus {
         match self {
             Self::Pending | Self::CommitUnconfirmed => Some(PropertyOwnership::Unconfirmed),
             Self::RelinquishPending => Some(PropertyOwnership::RelinquishPending),
-            Self::PreWriteReadFailed | Self::Rejected | Self::Relinquished => None,
+            Self::Rejected | Self::Relinquished => None,
         }
     }
 
@@ -2700,10 +2645,7 @@ where
     V: Copy + Eq + Debug,
 {
     // Begin waits for the helper, so its original value can become stale.
-    let current = query(platform).map_err(|error| TransitionFailure {
-        error,
-        status: TransitionStatus::PreWriteReadFailed,
-    })?;
+    let current = query(platform).map_err(transition_rejected)?;
     if current != original {
         return Err(transition_relinquished(
             property,

@@ -197,6 +197,21 @@ fn failed_priority_recheck_after_begin_never_replays_the_shadowed_priority() {
 }
 
 #[test]
+fn rejected_setter_retries_restoration_without_replaying_the_shadowed_priority() {
+    disable_with_changed_priority(Some(HandoffFailure::SetterRejected), false);
+}
+
+#[test]
+fn priority_drift_after_begin_survives_the_release_deadline() {
+    disable_with_changed_priority(Some(HandoffFailure::ExternalDrift), false);
+}
+
+#[test]
+fn compensated_handoff_retries_restoration_without_replaying_the_shadowed_priority() {
+    disable_with_changed_priority(Some(HandoffFailure::Compensated), false);
+}
+
+#[test]
 fn failed_preservation_release_never_replays_the_shadowed_priority() {
     for failure in [
         HandoffFailure::IdentityUnavailable,
@@ -248,9 +263,12 @@ fn disable_with_changed_priority(failure: Option<HandoffFailure>, preserve: bool
             .retry_pending_releases(due)
             .efficiency_mode
             .unwrap();
-        assert_eq!(retry.restored_processes, 1);
         assert!(retry.failures.is_empty());
         fixture.assert_handoff_released(failure, preserve);
+        assert_eq!(
+            retry.restored_processes,
+            usize::from(failure != HandoffFailure::ExternalDrift)
+        );
 
         if denied {
             // An ordinary access denial suppresses this path until the policy resets.
@@ -282,7 +300,7 @@ fn disable_with_changed_priority(failure: Option<HandoffFailure>, preserve: bool
     assert_eq!(priority.efficiency_mode_shadowed_processes, 0);
     assert_eq!(priority.failed_processes, 0);
     assert!(priority.auto_excluded_processes.is_empty());
-    fixture.assert_handed_off(failure.is_some());
+    fixture.assert_handed_off(failure);
     assert_eq!(replacements, usize::from(failure.is_none()));
 
     settings.process_priority.enabled = false;
@@ -290,5 +308,5 @@ fn disable_with_changed_priority(failure: Option<HandoffFailure>, preserve: bool
     assert!(!efficiency.enabled && !priority.enabled);
     assert_eq!(priority.failed_processes, 0);
     assert_eq!(replacements, 0);
-    fixture.assert_restored();
+    fixture.assert_restored(failure);
 }
