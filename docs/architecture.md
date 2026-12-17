@@ -161,6 +161,8 @@ evidence and the current executable. Only request evidence after the correspondi
 4. Check both allowed and forbidden uses. Prefer private modules and narrow Rust visibility. Extract a crate
    when a concrete forbidden call or independently testable dependency boundary justifies it. Record the evidence
    and costs in the change review. The architecture imposes no fixed crate count.
+5. Apply the [runtime cost review](performance.md#design-review). Identify how often the path
+   runs, which observations it can reuse and what it retains after withdrawal.
 
 Feature work can continue while older violations are removed. Never add a caller to an inherited shortcut,
 swap one violation for another or duplicate an owner. Review behavioral corrections independently of moves.

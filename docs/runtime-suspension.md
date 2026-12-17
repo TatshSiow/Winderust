@@ -70,6 +70,10 @@
 
 ### CPU Limiter methods
 
+- Measure selection separately from the [disposable-worker comparison](development.md#cpu-limiter-mechanism-comparison).
+  Verify overlapping owners, pending thaw and thread-count recovery before comparing
+  wake counts or latency. A duty-cycle deadline stays active until the owner releases it.
+
 - Efficiency Mode and CPU Limiter's CPU time rules use Focus, Visible Window, and Background columns with Focus >
   Visible Window > Background precedence. The selected power profile defines the 1% to 100% default targets. Each
   CPU time rule tier selects Profile Limit for Winderust's matching target, Custom for its own 1% to 100% target,

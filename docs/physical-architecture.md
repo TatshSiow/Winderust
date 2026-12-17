@@ -156,6 +156,11 @@ all alias resolution. Review public exports and rerun compiler probes on each pr
 
 ## Costs and verification limits
 
+For each proposed split, compare build time, binary size and hot-path allocations, calls
+and synchronization on both sides under the [same workload](performance.md#measurements).
+Record the compiler restriction gained and which CI rules must remain. A build-time
+improvement alone gives no evidence of lower runtime cost.
+
 Windows x64 MSVC, Rust and Cargo 1.99.1. The Desktop fixture used two jobs and fresh targets.
 First check and median of three unchanged checks in milliseconds were 959/55 for App-only Desktop
 and 1,242/85 for its workspace. With shell bindings they were 2,717/65 and 1,960/63 respectively.
