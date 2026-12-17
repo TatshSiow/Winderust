@@ -6,7 +6,7 @@ use crate::{
     action_log::ActionLog,
     config::{ProcessPrioritySetting, Settings},
     control::priority_efficiency::{BlockedHandoffFixture, HandoffFailure},
-    process_values::ProcessInfo,
+    process_values::{PriorityClassValue, ProcessInfo},
     runtime::{automation::PriorityPlan, observations::CycleObservations},
 };
 use std::time::Duration;
@@ -113,10 +113,21 @@ impl Managers {
                 results: &mut results,
             }),
         );
-        let replacements = results.len();
-        let priority =
-            self.priority
-                .apply_plan(controller, plan, guard, cross_session, &mut log, results);
+        let replacements = results.completed.len();
+        let priority = self.priority.apply_plan(
+            controller,
+            plan,
+            guard,
+            cross_session,
+            &mut log,
+            &mut results,
+        );
+        let efficiency = self.efficiency.finish_deferred_releases(
+            controller,
+            efficiency,
+            results.release,
+            &mut log,
+        );
         (efficiency, priority, replacements)
     }
 }
@@ -169,6 +180,118 @@ fn scheduled_withdrawal_during_recovery_keeps_the_siblings_claim_and_retry_order
         assert_eq!(status.throttled_processes, 0);
         fixture.assert_resumed();
     }
+}
+
+#[test]
+fn denied_first_handoff_cannot_revive_a_siblings_obsolete_priority() {
+    for (first, sibling) in [(7, 8), (8, 7)] {
+        same_path_handoff(first, sibling, true);
+    }
+}
+
+#[test]
+fn authorized_siblings_apply_the_new_priority_without_an_intermediate_write() {
+    for (first, sibling) in [(7, 8), (8, 7)] {
+        same_path_handoff(first, sibling, false);
+    }
+}
+
+#[test]
+fn an_unchanged_sibling_survives_denial_and_a_changed_sibling_survives_uncertainty() {
+    for (failure, requested, expected) in [
+        (
+            HandoffFailure::OpenDenied,
+            ProcessPrioritySetting::BelowNormal,
+            PriorityClassValue::BelowNormal,
+        ),
+        (
+            HandoffFailure::IdentityUnavailable,
+            ProcessPrioritySetting::AboveNormal,
+            PriorityClassValue::AboveNormal,
+        ),
+    ] {
+        let mut fixture = BlockedHandoffFixture::new();
+        let mut managers = Managers::default();
+        let mut settings = Managers::settings();
+        let rows = || vec![Managers::process(7, 1), Managers::process(8, 2)];
+        managers.run_pass(&mut fixture, &settings, rows(), false);
+        fixture.shadowed_siblings(None);
+        fixture.fail_handoff(failure, false);
+        settings.efficiency_mode.enabled = false;
+        settings.process_priority.background_priority = requested;
+        let (efficiency, priority, _) = managers.run_pass(&mut fixture, &settings, rows(), false);
+        assert_eq!(efficiency.failed_processes, 1);
+        assert_eq!(priority.adjusted_processes, 1);
+        assert_eq!(
+            priority.skipped_processes,
+            if failure == HandoffFailure::OpenDenied {
+                2
+            } else {
+                0
+            }
+        );
+        assert!(priority.auto_excluded_processes.is_empty());
+        fixture.assert_only_sibling_changed(expected);
+    }
+}
+
+fn same_path_handoff(first: u32, sibling: u32, deny_first: bool) {
+    let mut fixture = BlockedHandoffFixture::new();
+    let mut managers = Managers::default();
+    let mut settings = Managers::settings();
+    let mut pass = |fixture: &mut BlockedHandoffFixture, settings: &Settings| {
+        let rows = [first, sibling].map(|id| Managers::process(id, u64::from(id - 6)));
+        managers.run_pass(fixture, settings, rows.into(), false)
+    };
+    let (efficiency, priority, _) = pass(&mut fixture, &settings);
+    assert_eq!(efficiency.throttled_processes, 2);
+    assert_eq!(priority.efficiency_mode_shadowed_processes, 2);
+    fixture.shadowed_siblings(deny_first.then_some(first));
+    settings.efficiency_mode.enabled = false;
+    settings.general.allow_cross_session_process_control = false;
+    settings.process_priority.background_priority = ProcessPrioritySetting::AboveNormal;
+    let (efficiency, mut priority, _) = pass(&mut fixture, &settings);
+    if deny_first {
+        let due = fixture.sibling_pending(first, sibling);
+        assert_eq!(efficiency.failed_processes, 1);
+        assert_eq!(efficiency.throttled_processes, 1);
+        assert_eq!(priority.adjusted_processes, 0);
+        assert_eq!(priority.skipped_processes, 2);
+        assert_eq!(priority.failed_processes, 0);
+        assert!(priority.auto_excluded_processes.is_empty());
+        fixture
+            .controller()
+            .retry_pending_releases(due - Duration::from_millis(1));
+        assert_eq!(fixture.sibling_pending(first, sibling), due);
+        let retry = fixture
+            .controller()
+            .retry_pending_releases(due)
+            .efficiency_mode
+            .unwrap();
+        assert_eq!(retry.restored_processes, 1);
+        assert!(retry.failures.is_empty());
+        fixture.siblings_restored(first, sibling);
+
+        // A release retry does not clear ordinary path suppression.
+        let (_, suppressed, _) = pass(&mut fixture, &settings);
+        assert_eq!(suppressed.skipped_processes, 2);
+        assert_eq!(suppressed.adjusted_processes, 0);
+        assert!(suppressed.auto_excluded_processes.is_empty());
+        fixture.assert_siblings_at_baseline();
+        settings.process_priority.enabled = false;
+        pass(&mut fixture, &settings);
+        settings.process_priority.enabled = true;
+        priority = pass(&mut fixture, &settings).1;
+    }
+    assert_eq!(priority.failed_processes, 0);
+    assert_eq!(priority.adjusted_processes, 2);
+    fixture.assert_authorized_siblings(first, sibling);
+
+    settings.process_priority.enabled = false;
+    let (efficiency, priority, _) = pass(&mut fixture, &settings);
+    assert!(!efficiency.enabled && !priority.enabled);
+    assert_eq!(efficiency.failed_processes + priority.failed_processes, 0);
+    fixture.assert_siblings_at_baseline();
 }
 
 #[test]

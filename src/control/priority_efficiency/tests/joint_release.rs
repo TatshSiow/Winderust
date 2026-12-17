@@ -66,14 +66,14 @@ fn release(
 ) -> (PriorityEfficiencyReleaseSummary, ProcessPriorityResults) {
     let active = BTreeSet::from([b.key()]);
     let allow_replacement = !controller.platform.recovery_blocked;
-    let mut results = ProcessPriorityResults::new();
+    let mut results = ProcessPriorityResults::default();
     let summary = controller.release_efficiency_policy_except_with_process_priority(
         &BTreeSet::new(),
         &active,
         |key, previous| {
             assert_eq!(key, &b.key());
             assert_eq!(previous.priority, BelowNormal);
-            allow_replacement.then(|| claim(b, AboveNormal))
+            allow_replacement.then(|| PriorityReplacement::Immediate(claim(b, AboveNormal)))
         },
         &mut results,
         false,
@@ -130,7 +130,10 @@ fn dual_withdrawal_keeps_the_other_process_handoff_current() {
             [handoff, withdrawn]
         };
         assert_eq!(controller.platform.events, ordered.concat());
-        assert_eq!(results[&b.key()], Ok(ProcessPropertyApplyOutcome::Applied));
+        assert_eq!(
+            results.completed[&b.key()],
+            Ok(ProcessPropertyApplyOutcome::Applied)
+        );
         assert_only_b(controller, a, b);
     });
 }
@@ -147,7 +150,10 @@ fn failed_dual_withdrawal_retries_only_the_withdrawn_process() {
             controller.platform.events,
             writes(b.id, ABOVE_NORMAL_PRIORITY_CLASS)
         );
-        assert_eq!(results[&b.key()], Ok(ProcessPropertyApplyOutcome::Applied));
+        assert_eq!(
+            results.completed[&b.key()],
+            Ok(ProcessPropertyApplyOutcome::Applied)
+        );
         assert_eq!(controller.managed_priorities[a].owner, EfficiencyMode);
         assert_eq!(controller.managed_priorities[b].owner, ProcessPriority);
         assert!(controller.effective_priority_claim(&a.key()).is_none());

@@ -58,7 +58,11 @@
   can apply the current Process Priority target directly and report its result once. This requires an active
   Process Priority schedule. Paused observations, uncertain ownership and pending releases prevent early
   handoff. A stale Process Priority release can suppress another target on the same path, so it also disables
-  early handoff. Later targets on a shared executable path keep their normal suppression checks.
+  early handoff. Only the first eligible instance on a path can receive an early replacement.
+  If a later instance's priority or preservation rule changed, its old shadow expires immediately.
+  The ordered Process Priority pass checks suppression before applying its new rule. If suppressed,
+  the controller releases that instance to a remaining owner or its verified baseline. Unchanged
+  sibling claims survive.
   A direct handoff supersedes the old shadowed priority even if the replacement fails. The controller
   keeps any unresolved write and its recovery journal separate from policy claims. A release retry
   reconciles remaining claims or restores the baseline after checking identity and ownership. It

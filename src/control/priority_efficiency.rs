@@ -84,13 +84,35 @@ pub(crate) enum ProcessPropertyApplyOutcome {
     Shadowed,
 }
 
-pub(crate) type ProcessPriorityResults =
-    BTreeMap<ProcessTargetKey, Result<ProcessPropertyApplyOutcome, ProcessControlError>>;
+pub(crate) enum PriorityReplacement {
+    Immediate(PriorityClassClaim),
+    AfterSuppressionCheck(PriorityClassClaim),
+}
+
+pub(crate) struct DeferredPriority {
+    claim: PriorityClassClaim,
+    allow_cross_session: bool,
+    release_power: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct ProcessPriorityResults {
+    pub(crate) completed:
+        BTreeMap<ProcessTargetKey, Result<ProcessPropertyApplyOutcome, ProcessControlError>>,
+    pub(crate) deferred: BTreeMap<ProcessTargetKey, DeferredPriority>,
+    pub(crate) release: Option<PriorityEfficiencyReleaseSummary>,
+}
+
+impl ProcessPriorityResults {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.completed.is_empty() && self.deferred.is_empty()
+    }
+}
 
 struct ProcessPriorityHandoff<'a> {
     active_targets: &'a BTreeSet<ProcessTargetKey>,
     has_stale_targets: Option<bool>,
-    find: &'a mut dyn FnMut(&ProcessTargetKey, &PriorityClassClaim) -> Option<PriorityClassClaim>,
+    find: &'a mut dyn FnMut(&ProcessTargetKey, &PriorityClassClaim) -> Option<PriorityReplacement>,
     results: &'a mut ProcessPriorityResults,
     allow_cross_session: bool,
 }
@@ -1602,7 +1624,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         &mut self,
         active_targets: &BTreeSet<ProcessTargetKey>,
         active_priority_targets: &BTreeSet<ProcessTargetKey>,
-        mut find: impl FnMut(&ProcessTargetKey, &PriorityClassClaim) -> Option<PriorityClassClaim>,
+        mut find: impl FnMut(&ProcessTargetKey, &PriorityClassClaim) -> Option<PriorityReplacement>,
         results: &mut ProcessPriorityResults,
         allow_cross_session_process_control: bool,
     ) -> PriorityEfficiencyReleaseSummary {
@@ -1660,6 +1682,14 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
             let before = summary.restored_processes;
             if priority_keys.contains(key) {
                 self.reconcile_priority_key(owner, key, &mut summary, handoff.as_deref_mut());
+                if let Some(deferred) = handoff
+                    .as_mut()
+                    .and_then(|h| h.results.deferred.get_mut(key))
+                {
+                    // Finish the pair together, in the usual priority then power order.
+                    deferred.release_power = power_keys.contains(key);
+                    continue;
+                }
             }
             if power_keys.contains(key) {
                 self.reconcile_power_key(owner, key, &mut summary);
@@ -1767,7 +1797,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                 })
                 .and_then(|handoff| {
                     // A failed Process Priority release can suppress a sibling before its turn.
-                    if *handoff.has_stale_targets.get_or_insert_with(|| {
+                    let stale = *handoff.has_stale_targets.get_or_insert_with(|| {
                         !stale_policy_keys(
                             &self.priority_claims,
                             &self.managed_priorities,
@@ -1776,36 +1806,50 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                             handoff.active_targets,
                         )
                         .is_empty()
-                    }) {
-                        return None;
-                    }
-                    let next = (handoff.find)(key, &claim)?;
-                    (next.owner == claim.owner && next.target == claim.target)
-                        .then_some((handoff, next))
+                    });
+                    let (next, defer) = match (handoff.find)(key, &claim)? {
+                        PriorityReplacement::Immediate(next) => (next, stale),
+                        PriorityReplacement::AfterSuppressionCheck(next) => (next, true),
+                    };
+                    let changed =
+                        next.priority != claim.priority || next.preservation != claim.preservation;
+                    (next.owner == claim.owner
+                        && next.target == claim.target
+                        && (!defer || changed))
+                        .then_some((handoff, next, defer))
                 });
-            let result = if let Some((handoff, next)) = replacement {
-                let result = self.apply_priority_claim(next, handoff.allow_cross_session);
-                if result.is_err() {
-                    // Ordinary apply rolls back to the prior claim. This handoff superseded
-                    // it. Keep recovery ownership in managed_priorities, never in stale policy.
-                    restore_claim(&mut self.priority_claims, claim.owner, key.clone(), None);
+            let result = if let Some((handoff, next, defer)) = replacement {
+                // The verified selection supersedes this exact shadow, even if an
+                // earlier sibling will suppress its replacement. Keep ownership
+                // until the ordered pass either applies the claim or releases it.
+                restore_claim(&mut self.priority_claims, claim.owner, key.clone(), None);
+                if defer {
+                    handoff.results.deferred.insert(
+                        key.clone(),
+                        DeferredPriority {
+                            claim: next,
+                            allow_cross_session: handoff.allow_cross_session,
+                            release_power: false,
+                        },
+                    );
+                    return;
                 }
-                handoff.results.insert(key.clone(), result.clone());
+                let result = self.apply_priority_claim(next, handoff.allow_cross_session);
+                handoff
+                    .results
+                    .completed
+                    .insert(key.clone(), result.clone());
                 result
             } else {
                 self.apply_effective_priority(claim.clone(), true)
             };
-            match result {
-                Ok(_) => summary.restored_processes += usize::from(was_owned),
-                Err(ProcessControlError::ProcessExited) => {
-                    self.drop_exited_priority(identity, summary)
-                }
-                Err(error) => summary.failures.push(release_failure_for_target(
-                    &claim.target,
-                    "Process Priority",
-                    error,
-                )),
-            }
+            self.record_priority_reconciliation(
+                result,
+                &claim.target,
+                identity,
+                was_owned,
+                summary,
+            );
             return;
         }
         let Some(identity) = identity else {
@@ -1834,6 +1878,68 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                 error,
             )),
         }
+    }
+
+    fn record_priority_reconciliation(
+        &mut self,
+        result: Result<ProcessPropertyApplyOutcome, ProcessControlError>,
+        target: &ProcessControlTarget,
+        identity: Option<&ProcessIdentity>,
+        was_owned: bool,
+        summary: &mut PriorityEfficiencyReleaseSummary,
+    ) {
+        match result {
+            Ok(_) => summary.restored_processes += usize::from(was_owned),
+            Err(ProcessControlError::ProcessExited) => self.drop_exited_priority(identity, summary),
+            Err(error) => summary.failures.push(release_failure_for_target(
+                target,
+                "Process Priority",
+                error,
+            )),
+        }
+    }
+
+    pub(crate) fn finish_deferred_priority(
+        &mut self,
+        deferred: DeferredPriority,
+        authorized: bool,
+        summary: &mut PriorityEfficiencyReleaseSummary,
+    ) -> Option<Result<ProcessPropertyApplyOutcome, ProcessControlError>> {
+        let owner = ControlOwner::EfficiencyMode;
+        let DeferredPriority {
+            claim,
+            allow_cross_session,
+            release_power,
+        } = deferred;
+        let key = claim.target.key();
+        let before = summary.restored_processes;
+        let outcome = if authorized {
+            let failures = summary.failures.len();
+            let identity = key.managed_identity(&self.managed_priorities).cloned();
+            let result = self.apply_priority_claim(claim.clone(), allow_cross_session);
+            self.record_priority_reconciliation(
+                result.clone(),
+                &claim.target,
+                identity.as_ref(),
+                true,
+                summary,
+            );
+            if let Some(failure) = summary.failures.get(failures) {
+                self.defer_priority_release(owner, &key, failure.clone(), None);
+            }
+            Some(result)
+        } else {
+            self.reconcile_priority_key(owner, &key, summary, None);
+            None
+        };
+        if release_power {
+            self.reconcile_power_key(owner, &key, summary);
+        }
+        summary.restored_processes = before
+            + usize::from(
+                summary.restored_processes > before && !self.release_pending_for(owner, &key),
+            );
+        outcome
     }
 
     fn reconcile_power_key(

@@ -26,14 +26,16 @@ pub(crate) struct ProcessPriorityTarget {
 
 pub(crate) fn handoff_candidates(
     targets: &[ProcessPriorityTarget],
-) -> BTreeMap<u32, &ProcessPriorityTarget> {
+) -> BTreeMap<u32, (&ProcessPriorityTarget, bool)> {
     // A later sibling must still see the first target's path suppression outcome.
     // The controller verifies the full identity before using a PID match.
     let mut paths = BTreeSet::new();
     targets
         .iter()
-        .filter(|target| paths.insert(normalize_path_slashes(&target.executable_path)))
-        .map(|target| (target.process_id, target))
+        .map(|target| {
+            let first = paths.insert(normalize_path_slashes(&target.executable_path));
+            (target.process_id, (target, first))
+        })
         .collect()
 }
 
@@ -272,9 +274,9 @@ mod tests {
         let other = prepared_target(5, r"C:\Other\test.exe");
         let targets = [first, sibling, other];
         let candidates = handoff_candidates(&targets);
-        assert!(candidates.contains_key(&8));
-        assert!(candidates.contains_key(&5));
-        assert!(!candidates.contains_key(&3));
+        assert!(candidates[&8].1);
+        assert!(candidates[&5].1);
+        assert!(!candidates[&3].1);
     }
 
     #[test]

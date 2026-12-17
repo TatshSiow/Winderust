@@ -73,6 +73,155 @@ impl BlockedHandoffFixture {
         self.0.platform.recovery_blocked = true;
     }
 
+    pub(crate) fn shadowed_siblings(&mut self, deny_once_for: Option<u32>) {
+        let c = &mut self.0;
+        for process in c.platform.processes.values() {
+            assert_eq!(process.priority, IDLE_PRIORITY_CLASS);
+            assert_eq!(
+                c.managed_priorities[&process.identity].owner,
+                ControlOwner::EfficiencyMode
+            );
+            assert_eq!(
+                c.priority_claims[&ControlOwner::ProcessPriority][&process.identity.key()].priority,
+                PriorityClassValue::BelowNormal
+            );
+        }
+        c.platform.events.clear();
+        c.platform.open_sessions.clear();
+        c.platform.priority_begins = 0;
+        c.platform.deny_once_for = deny_once_for;
+    }
+
+    pub(crate) fn sibling_pending(&self, denied: u32, sibling: u32) -> Instant {
+        let c = &self.0;
+        assert_eq!(self.priority_writes(), [(sibling, NORMAL_PRIORITY_CLASS)]);
+        assert!(c.platform.deny_once_for.is_none());
+        assert_eq!(c.platform.priority_begins, 1);
+        assert_eq!(
+            c.platform
+                .open_sessions
+                .iter()
+                .filter(|&&cross| !cross)
+                .count(),
+            1
+        );
+        assert_eq!(c.platform.open_sessions.len(), 4);
+        assert_eq!(c.platform.processes[&denied].priority, IDLE_PRIORITY_CLASS);
+        assert_eq!(
+            c.platform.processes[&sibling].priority,
+            NORMAL_PRIORITY_CLASS
+        );
+        for pid in [denied, sibling] {
+            assert!(c.platform.events.contains(&Power(pid, baseline_power())));
+        }
+        assert_eq!(c.platform.events.len(), 3);
+        assert!(c.managed_power.is_empty() && c.priority_claims.is_empty());
+        assert_eq!(c.managed_priorities.len(), 1);
+        let entry = &c.managed_priorities[&c.platform.processes[&denied].identity];
+        assert_eq!(entry.owner, ControlOwner::EfficiencyMode);
+        assert_eq!(entry.baseline, NORMAL_PRIORITY_CLASS);
+        assert!(entry.ownership == PropertyOwnership::Verified);
+        let mut pending = c.efficiency_mode_release_failures();
+        let failure = pending.next().unwrap();
+        assert_eq!(failure.process_id, denied);
+        assert!(matches!(
+            failure.error,
+            ProcessControlError::AccessDenied(_)
+        ));
+        assert!(pending.next().is_none());
+        c.release_retry_at.unwrap()
+    }
+
+    fn priority_writes(&self) -> Vec<(u32, u32)> {
+        self.0
+            .platform
+            .events
+            .iter()
+            .filter_map(|event| match *event {
+                Priority(pid, class) => Some((pid, class)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn siblings_restored(&mut self, denied: u32, sibling: u32) {
+        assert_eq!(
+            self.priority_writes(),
+            [
+                (sibling, NORMAL_PRIORITY_CLASS),
+                (denied, NORMAL_PRIORITY_CLASS)
+            ]
+        );
+        self.assert_siblings_at_baseline();
+        let c = &mut self.0;
+        assert_eq!(c.platform.open_sessions.len(), 5);
+        assert_eq!(c.platform.open_sessions.last(), Some(&true));
+        assert_eq!(c.platform.priority_begins, 2);
+        c.platform.events.clear();
+        c.platform.open_sessions.clear();
+        c.platform.priority_begins = 0;
+    }
+
+    pub(crate) fn assert_siblings_at_baseline(&self) {
+        let c = &self.0;
+        for pid in [7, 8] {
+            let process = &c.platform.processes[&pid];
+            assert_eq!(process.priority, NORMAL_PRIORITY_CLASS);
+            assert_eq!(process.power, baseline_power());
+        }
+        assert!(!c.has_managed_state());
+        assert!(c.priority_claims.is_empty() && c.power_claims.is_empty());
+        assert_eq!(c.release_retry_delay(Instant::now()), None);
+    }
+
+    pub(crate) fn assert_authorized_siblings(&self, first: u32, sibling: u32) {
+        let c = &self.0;
+        assert_eq!(
+            self.priority_writes(),
+            [
+                (first, ABOVE_NORMAL_PRIORITY_CLASS),
+                (sibling, ABOVE_NORMAL_PRIORITY_CLASS)
+            ]
+        );
+        assert_eq!(c.platform.priority_begins, 2);
+        assert_eq!(
+            c.platform
+                .open_sessions
+                .iter()
+                .filter(|&&cross| !cross)
+                .count(),
+            2
+        );
+        for pid in [first, sibling] {
+            let process = &c.platform.processes[&pid];
+            assert_eq!(process.priority, ABOVE_NORMAL_PRIORITY_CLASS);
+            assert_eq!(process.power, baseline_power());
+            let entry = &c.managed_priorities[&process.identity];
+            assert_eq!(entry.owner, ControlOwner::ProcessPriority);
+            assert_eq!(entry.baseline, NORMAL_PRIORITY_CLASS);
+            assert_eq!(entry.expected, ABOVE_NORMAL_PRIORITY_CLASS);
+            assert!(entry.ownership == PropertyOwnership::Verified);
+        }
+    }
+
+    pub(crate) fn assert_only_sibling_changed(&self, priority: PriorityClassValue) {
+        let c = &self.0;
+        let sibling = &c.platform.processes[&8];
+        assert_eq!(self.priority_writes(), [(8, priority.raw())]);
+        assert_eq!(sibling.priority, priority.raw());
+        assert_eq!(
+            c.effective_priority_claim(&sibling.identity.key())
+                .unwrap()
+                .priority,
+            priority
+        );
+        assert_eq!(
+            c.managed_priorities[&sibling.identity].owner,
+            ControlOwner::ProcessPriority
+        );
+        assert_eq!(c.platform.processes[&7].priority, IDLE_PRIORITY_CLASS);
+    }
+
     pub(crate) fn assert_pending(&self) -> Instant {
         let c = &self.0;
         assert!(c.platform.events.is_empty());
