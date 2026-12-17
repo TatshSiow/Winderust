@@ -9,7 +9,8 @@ use crate::{
     control::{
         priority_efficiency::{
             PriorityClassClaim, PriorityEfficiencyController, PriorityEfficiencyPlatform,
-            PriorityEfficiencyReleaseSummary, ProcessPriorityResults, ProcessPropertyApplyOutcome,
+            PriorityEfficiencyReleaseSummary, PriorityReplacement, ProcessPriorityResults,
+            ProcessPropertyApplyOutcome,
         },
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
@@ -127,16 +128,20 @@ impl ProcessPriorityHandoff<'_> {
                 let Selection::Ready { targets, .. } = &plan.selection else {
                     return None;
                 };
-                let target = candidates
+                let &(target, first) = candidates
                     .get_or_insert_with(|| handoff_candidates(targets))
                     .get(&key.id)?;
-                if !target.may_handoff(
-                    manager.guarded_access_denials.contains_key(key),
-                    &manager.failure_suppression,
-                ) {
-                    return None;
-                }
-                Some(priority_claim(target, process_guard))
+                let immediate = first
+                    && target.may_handoff(
+                        manager.guarded_access_denials.contains_key(key),
+                        &manager.failure_suppression,
+                    );
+                let claim = priority_claim(target, process_guard);
+                Some(if immediate {
+                    PriorityReplacement::Immediate(claim)
+                } else {
+                    PriorityReplacement::AfterSuppressionCheck(claim)
+                })
             },
             results,
             replacement.is_some_and(|(_, cross_session)| cross_session),
@@ -174,7 +179,7 @@ impl ProcessPriorityManager {
             process_guard,
             allow_cross_session_process_control,
             action_log,
-            ProcessPriorityResults::new(),
+            &mut ProcessPriorityResults::default(),
         )
     }
 
@@ -203,7 +208,7 @@ impl ProcessPriorityManager {
         process_guard: &ProcessGuardSettings,
         allow_cross_session_process_control: bool,
         action_log: &mut ActionLog,
-        mut handoff_results: ProcessPriorityResults,
+        handoff_results: &mut ProcessPriorityResults,
     ) -> ProcessPrioritySnapshot {
         self.non_release_failures = PriorityFailures::default();
         let ProcessPriorityPlan {
@@ -242,37 +247,48 @@ impl ProcessPriorityManager {
         let mut auto_excluded_processes = BTreeSet::new();
 
         for target in targets {
-            let handoff = if handoff_results.is_empty() {
-                None
-            } else {
-                handoff_results.remove(&process_priority_target_key(&target))
-            };
+            let key = (!handoff_results.is_empty()).then(|| process_priority_target_key(&target));
+            let handoff = key
+                .as_ref()
+                .and_then(|key| handoff_results.completed.remove(key));
             let guard_key = target
                 .denial_is_instance_scoped()
                 .then(|| process_priority_target_key(&target));
             let outcome = match handoff {
                 Some(outcome) => outcome,
                 None => {
-                    if guard_key
+                    let guarded_denial = guard_key
                         .as_ref()
-                        .is_some_and(|key| self.guarded_access_denials.contains_key(key))
+                        .is_some_and(|key| self.guarded_access_denials.contains_key(key));
+                    let suppressed = !guarded_denial
+                        && self.is_process_suppressed(
+                            target.process_id,
+                            &target.process_name,
+                            &target.executable_path,
+                            action_log,
+                            &mut auto_excluded_processes,
+                        );
+                    skipped_processes += usize::from(suppressed);
+                    let allowed = !guarded_denial && !suppressed;
+                    if let Some(deferred) =
+                        key.and_then(|key| handoff_results.deferred.remove(&key))
                     {
+                        let Some(outcome) = controller.finish_deferred_priority(
+                            deferred,
+                            allowed,
+                            handoff_results.release.get_or_insert_default(),
+                        ) else {
+                            continue;
+                        };
+                        outcome
+                    } else if allowed {
+                        controller.apply_priority_claim(
+                            priority_claim(&target, process_guard),
+                            allow_cross_session_process_control,
+                        )
+                    } else {
                         continue;
                     }
-                    if self.is_process_suppressed(
-                        target.process_id,
-                        &target.process_name,
-                        &target.executable_path,
-                        action_log,
-                        &mut auto_excluded_processes,
-                    ) {
-                        skipped_processes += 1;
-                        continue;
-                    }
-                    controller.apply_priority_claim(
-                        priority_claim(&target, process_guard),
-                        allow_cross_session_process_control,
-                    )
                 }
             };
             match outcome {

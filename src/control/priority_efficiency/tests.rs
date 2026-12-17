@@ -46,6 +46,7 @@ struct FakePlatform {
     deny_open: bool,
     denied_opens: VecDeque<bool>,
     deny_open_for: Option<u32>,
+    deny_once_for: Option<u32>,
     processes: BTreeMap<u32, FakeProcess>,
     events: Vec<FakeEvent>,
     open_sessions: Vec<bool>,
@@ -117,6 +118,10 @@ impl PriorityEfficiencyPlatform for FakePlatform {
         if self.denied_opens.pop_front() == Some(true)
             || self.deny_open
             || self.deny_open_for == Some(target.id)
+            || self
+                .deny_once_for
+                .take_if(|pid| *pid == target.id)
+                .is_some()
         {
             return Err(ProcessControlError::AccessDenied("open denied".into()));
         }
@@ -576,20 +581,20 @@ fn joint_release_uses_the_current_priority_once_and_keeps_the_baseline() {
             let mut controller = shadowed_priority(old);
             let claim = priority_claim(7, 1, ControlOwner::ProcessPriority, next);
             let summary = if joint {
-                let mut results = ProcessPriorityResults::new();
+                let mut results = ProcessPriorityResults::default();
                 let summary = controller.release_efficiency_policy_except_with_process_priority(
                     &BTreeSet::new(),
                     &BTreeSet::from([claim.target.key()]),
                     |key, previous| {
                         assert_eq!(key, &claim.target.key());
                         assert_eq!(previous.priority, old);
-                        Some(claim.clone())
+                        Some(PriorityReplacement::Immediate(claim.clone()))
                     },
                     &mut results,
                     false,
                 );
                 assert_eq!(
-                    results[&claim.target.key()],
+                    results.completed[&claim.target.key()],
                     Ok(if joint_writes == 0 {
                         ProcessPropertyApplyOutcome::Unchanged
                     } else {
@@ -653,7 +658,7 @@ fn withdraw_both(
     controller: &mut PriorityEfficiencyController<FakePlatform>,
     active_priority: &BTreeSet<ProcessTargetKey>,
 ) -> PriorityEfficiencyReleaseSummary {
-    let mut results = ProcessPriorityResults::new();
+    let mut results = ProcessPriorityResults::default();
     let release = controller.release_efficiency_policy_except_with_process_priority(
         &BTreeSet::new(),
         active_priority,
@@ -741,15 +746,15 @@ fn assert_unconfirmed_handoff(fail_readback: bool) {
     } else {
         controller.platform.fail_next_priority_commit = true;
     }
-    let mut results = ProcessPriorityResults::new();
+    let mut results = ProcessPriorityResults::default();
     let summary = controller.release_efficiency_policy_except_with_process_priority(
         &BTreeSet::new(),
         &BTreeSet::from([target(7, 1).key()]),
         |_, old| {
-            Some(PriorityClassClaim {
+            Some(PriorityReplacement::Immediate(PriorityClassClaim {
                 priority: PriorityClassValue::AboveNormal,
                 ..old.clone()
-            })
+            }))
         },
         &mut results,
         false,
@@ -757,12 +762,15 @@ fn assert_unconfirmed_handoff(fail_readback: bool) {
     let key = target(7, 1).key();
     if fail_readback {
         assert!(matches!(
-            results[&key],
+            results.completed[&key],
             Err(ProcessControlError::Recovery(_))
         ));
         assert_eq!(controller.platform.retained_intents.get(), 1);
     } else {
-        assert!(matches!(results[&key], Err(ProcessControlError::Failed(_))));
+        assert!(matches!(
+            results.completed[&key],
+            Err(ProcessControlError::Failed(_))
+        ));
     }
     assert_eq!(
         controller.platform.events,
@@ -830,7 +838,7 @@ fn joint_release_does_not_replace_a_pending_efficiency_release() {
     );
     let due = controller.release_retry_at.unwrap();
     controller.platform.fail_next_power_begin = true;
-    let mut results = ProcessPriorityResults::new();
+    let mut results = ProcessPriorityResults::default();
     let summary = controller.release_efficiency_policy_except_with_process_priority(
         &BTreeSet::new(),
         &BTreeSet::from([key]),
@@ -864,26 +872,89 @@ fn joint_release_waits_for_a_stale_siblings_priority_failure_before_new_applicat
     let mut claim = priority_claim(7, 1, owner, PriorityClassValue::AboveNormal);
     claim.target = sibling.target();
     controller.apply_priority_claim(claim, false).unwrap();
+    controller.platform.events.clear();
 
     let active = BTreeSet::from([target(7, 1).key()]);
-    let mut results = ProcessPriorityResults::new();
+    let mut results = ProcessPriorityResults::default();
     let summary = controller.release_efficiency_policy_except_with_process_priority(
         &BTreeSet::new(),
         &active,
-        |_, _| panic!("the stale sibling may still suppress this path"),
+        |_, previous| {
+            Some(PriorityReplacement::Immediate(PriorityClassClaim {
+                priority: PriorityClassValue::AboveNormal,
+                ..previous.clone()
+            }))
+        },
         &mut results,
         false,
     );
-    assert!(results.is_empty());
+    assert!(results.completed.is_empty());
     assert!(summary.failures.is_empty());
+    assert_eq!(summary.restored_processes, 0);
+    assert!(controller.platform.events.is_empty());
     controller.platform.fail_next_priority_begin = true;
     let failed = controller.release_priority_policy_except(owner, &active);
     assert_eq!(failed.failures.len(), 1);
     assert_eq!(failed.failures[0].process_id, sibling.id);
+    assert!(controller.platform.events.is_empty());
+    let deferred = results.deferred.remove(&target(7, 1).key()).unwrap();
+    let mut release = PriorityEfficiencyReleaseSummary::default();
+    assert!(controller
+        .finish_deferred_priority(deferred, false, &mut release)
+        .is_none());
+    assert_eq!(release.restored_processes, 1);
+    assert_eq!(
+        controller.platform.events,
+        [
+            FakeEvent::Priority(7, NORMAL_PRIORITY_CLASS),
+            FakeEvent::Power(7, baseline_power()),
+        ]
+    );
+    assert!(controller
+        .effective_priority_claim(&target(7, 1).key())
+        .is_none());
+}
+
+#[test]
+fn suppressed_preservation_change_relinquishes_external_drift_without_replaying_the_shadow() {
+    let mut controller = shadowed_priority(PriorityClassValue::BelowNormal);
+    let key = target(7, 1).key();
+    let mut results = ProcessPriorityResults::default();
+    let mut summary = controller.release_efficiency_policy_except_with_process_priority(
+        &BTreeSet::new(),
+        &BTreeSet::from([key.clone()]),
+        |_, previous| {
+            Some(PriorityReplacement::AfterSuppressionCheck(
+                PriorityClassClaim {
+                    preservation: PriorityClassPreservation::PreserveLower,
+                    ..previous.clone()
+                },
+            ))
+        },
+        &mut results,
+        false,
+    );
+    assert!(controller.platform.events.is_empty());
+    controller.platform.processes.get_mut(&7).unwrap().priority = HIGH_PRIORITY_CLASS;
+    let deferred = results.deferred.remove(&key).unwrap();
+    assert!(controller
+        .finish_deferred_priority(deferred, false, &mut summary)
+        .is_none());
+    assert_eq!(
+        controller.platform.events,
+        [
+            FakeEvent::RelinquishPriority(7, 1),
+            FakeEvent::Power(7, baseline_power()),
+        ]
+    );
+    assert_eq!(summary.restored_processes, 1);
+    assert!(summary.failures.is_empty());
     assert_eq!(
         controller.platform.processes[&7].priority,
-        BELOW_NORMAL_PRIORITY_CLASS
+        HIGH_PRIORITY_CLASS
     );
+    assert!(controller.effective_priority_claim(&key).is_none());
+    assert!(!controller.has_managed_state());
 }
 
 #[test]
@@ -899,11 +970,11 @@ fn joint_release_keeps_the_original_fallback_for_missing_or_mismatched_targets()
         Some(restraint_claim(7, 1)),
     ] {
         let mut controller = shadowed_priority(PriorityClassValue::BelowNormal);
-        let mut results = ProcessPriorityResults::new();
+        let mut results = ProcessPriorityResults::default();
         let summary = controller.release_efficiency_policy_except_with_process_priority(
             &BTreeSet::new(),
             &BTreeSet::from([target(7, 1).key()]),
-            |_, _| replacement.clone(),
+            |_, _| replacement.clone().map(PriorityReplacement::Immediate),
             &mut results,
             false,
         );
