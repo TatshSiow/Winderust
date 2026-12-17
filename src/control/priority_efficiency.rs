@@ -1784,9 +1784,13 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                         .then_some((handoff, next))
                 });
             let result = if let Some((handoff, next)) = replacement {
-                // A failed replacement keeps the previous claim and the normal release retry.
-                // Never immediately overwrite a possibly unconfirmed transition.
                 let result = self.apply_priority_claim(next, handoff.allow_cross_session);
+                if matches!(result, Err(ProcessControlError::IdentityUnavailable(_))) {
+                    // The open failed before the write. Discard the shadowed claim that
+                    // apply_priority_claim rolled back to. A release retry may restore the
+                    // baseline, but a replacement needs a fresh authorized policy pass.
+                    restore_claim(&mut self.priority_claims, claim.owner, key.clone(), None);
+                }
                 handoff.results.insert(key.clone(), result.clone());
                 result
             } else {
