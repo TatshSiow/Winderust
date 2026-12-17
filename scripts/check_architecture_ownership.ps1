@@ -76,6 +76,7 @@ $processList = @(
     'src/ui/process_list.rs', 'src/ui/process_list',
     'src/application/process_list_values.rs', 'src/application/process_list_values'
 )
+$cpuAllocation = @('src/features/cpu_control/cpu_allocation.rs', 'src/features/cpu_control/cpu_allocation')
 $adaptiveEngine = @('src/features/cpu_control/adaptive_engine_process.rs', 'src/features/cpu_control/adaptive_engine_process')
 
 Assert-NoUnexpectedWriter `
@@ -383,12 +384,12 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'CPU Allocation policy does not parse native topology' `
     -Pattern 'GetLogicalProcessorInformationEx|SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX|PROCESSOR_RELATIONSHIP|GROUP_AFFINITY' `
-    -Paths @('src/features/cpu_control/cpu_allocation.rs', 'src/control/cpu_allocation.rs')
+    -Paths ($cpuAllocation + @('src/control/cpu_allocation.rs'))
 
 Assert-NoSourceMatch `
     -Boundary 'legacy CPU allocation feature mutation or restore owner' `
     -Pattern 'SetProcessAffinityMask|SetProcessDefaultCpuSets|record_(?:affinity|cpu_sets)_change|previous_(?:affinity|cpu_sets)|applied_(?:affinity|cpu_sets)|adjusted_process_ids|struct AffinityAdjustment|struct AdjustedProcess' `
-    -Paths (@('src/features/cpu_control/cpu_allocation.rs', 'src/features/cpu_control/cpu_limiter.rs') + $adaptiveEngine)
+    -Paths ($cpuAllocation + @('src/features/cpu_control/cpu_limiter.rs') + $adaptiveEngine)
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'Job Object information' `

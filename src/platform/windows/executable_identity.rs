@@ -102,10 +102,6 @@ fn compare_paths(
 }
 
 // Ordinal equality makes Unicode spellings candidates for full path verification.
-pub(crate) fn unicode_case_match(left: &str, right: &str) -> bool {
-    try_unicode_case_match(left, right) == Some(true)
-}
-
 fn try_unicode_case_match(left: &str, right: &str) -> Option<bool> {
     if left.is_ascii() && right.is_ascii() {
         return Some(false);
