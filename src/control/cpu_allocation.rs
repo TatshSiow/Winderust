@@ -2458,3 +2458,6 @@ fn map_cpu_allocation_error(error: ProcessOperationError) -> ProcessControlError
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::placement_fixture;
