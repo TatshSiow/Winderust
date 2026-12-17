@@ -5,7 +5,7 @@ use super::{
 use crate::{
     action_log::ActionLog,
     config::{ProcessPrioritySetting, Settings},
-    control::priority_efficiency::BlockedHandoffFixture,
+    control::priority_efficiency::{BlockedHandoffFixture, HandoffFailure},
     process_values::ProcessInfo,
     runtime::{automation::PriorityPlan, observations::CycleObservations},
 };
@@ -82,13 +82,15 @@ impl Managers {
         );
         let mut observations = CycleObservations::with_processes(rows)
             .with_session_source(|| Some(1))
+            .with_process_session_source(|_| Some(1))
             .with_audio_source(|| Ok(Default::default()));
         let guard = &settings.advanced.process_guard;
+        let cross_session = settings.general.allow_cross_session_process_control;
         let plan = ProcessPriorityManager::plan(
             &settings.process_priority,
             guard,
             true,
-            true,
+            cross_session,
             None,
             &mut observations,
         )
@@ -101,7 +103,7 @@ impl Managers {
             &settings.efficiency_mode,
             guard,
             true,
-            true,
+            cross_session,
             None,
             &mut observations,
             &mut log,
@@ -112,9 +114,9 @@ impl Managers {
             }),
         );
         let replacements = results.len();
-        let priority = self
-            .priority
-            .apply_plan(controller, plan, guard, true, &mut log, results);
+        let priority =
+            self.priority
+                .apply_plan(controller, plan, guard, cross_session, &mut log, results);
         (efficiency, priority, replacements)
     }
 }
@@ -171,6 +173,42 @@ fn scheduled_withdrawal_during_recovery_keeps_the_siblings_claim_and_retry_order
 
 #[test]
 fn disabling_efficiency_mode_hands_off_directly_to_the_changed_priority() {
+    disable_with_changed_priority(None, false);
+}
+
+#[test]
+fn unverified_handoff_retry_never_replays_the_shadowed_priority() {
+    disable_with_changed_priority(Some(HandoffFailure::IdentityUnavailable), false);
+}
+
+#[test]
+fn denied_handoff_retry_never_replays_the_shadowed_priority() {
+    disable_with_changed_priority(Some(HandoffFailure::OpenDenied), false);
+}
+
+#[test]
+fn failed_initial_priority_read_never_replays_the_shadowed_priority() {
+    disable_with_changed_priority(Some(HandoffFailure::PriorityRead), false);
+}
+
+#[test]
+fn failed_priority_recheck_after_begin_never_replays_the_shadowed_priority() {
+    disable_with_changed_priority(Some(HandoffFailure::PriorityRecheck), false);
+}
+
+#[test]
+fn failed_preservation_release_never_replays_the_shadowed_priority() {
+    for failure in [
+        HandoffFailure::IdentityUnavailable,
+        HandoffFailure::OpenDenied,
+        HandoffFailure::PriorityRead,
+        HandoffFailure::PriorityRecheck,
+    ] {
+        disable_with_changed_priority(Some(failure), true);
+    }
+}
+
+fn disable_with_changed_priority(failure: Option<HandoffFailure>, preserve: bool) {
     let mut fixture = BlockedHandoffFixture::new();
     let mut managers = Managers::default();
     let mut pass = |fixture: &mut BlockedHandoffFixture, settings: &Settings| {
@@ -184,7 +222,58 @@ fn disabling_efficiency_mode_hands_off_directly_to_the_changed_priority() {
     fixture.assert_shadowed();
 
     settings.efficiency_mode.enabled = false;
+    settings.general.allow_cross_session_process_control = false;
     settings.process_priority.background_priority = ProcessPrioritySetting::AboveNormal;
+    settings.process_priority.preserve_background_priority = preserve;
+    if let Some(failure) = failure {
+        fixture.fail_handoff(failure, preserve);
+        let (efficiency, priority, replacements) = pass(&mut fixture, &settings);
+        assert!(!efficiency.enabled);
+        assert_eq!(efficiency.failed_processes, 1);
+        let denied = failure == HandoffFailure::OpenDenied;
+        assert_eq!(priority.failed_processes, usize::from(!denied));
+        assert_eq!(priority.skipped_processes, usize::from(denied));
+        assert_eq!(priority.adjusted_processes, 0);
+        assert!(priority.auto_excluded_processes.is_empty());
+        assert_eq!(replacements, 1);
+
+        // The release timer can fire before another ordinary policy pass.
+        let due = fixture.assert_handoff_pending(failure, preserve);
+        fixture
+            .controller()
+            .retry_pending_releases(due - Duration::from_millis(1));
+        assert_eq!(fixture.assert_handoff_pending(failure, preserve), due);
+        let retry = fixture
+            .controller()
+            .retry_pending_releases(due)
+            .efficiency_mode
+            .unwrap();
+        assert_eq!(retry.restored_processes, 1);
+        assert!(retry.failures.is_empty());
+        fixture.assert_handoff_released(failure, preserve);
+
+        if denied {
+            // An ordinary access denial suppresses this path until the policy resets.
+            // The release retry cannot grant permission to apply either priority.
+            let (_, priority, replacements) = pass(&mut fixture, &settings);
+            assert_eq!(priority.skipped_processes, 1);
+            assert_eq!(priority.adjusted_processes, 0);
+            assert!(priority.auto_excluded_processes.is_empty());
+            assert_eq!(replacements, 0);
+            settings.process_priority.enabled = false;
+            pass(&mut fixture, &settings);
+            settings.process_priority.enabled = true;
+        }
+    }
+    if preserve {
+        let (_, priority, replacements) = pass(&mut fixture, &settings);
+        assert_eq!(priority.skipped_processes, 1);
+        assert_eq!(priority.failed_processes, 0);
+        assert_eq!(priority.adjusted_processes, 0);
+        assert_eq!(replacements, 0);
+        fixture.assert_baseline_preserved();
+        settings.process_priority.preserve_background_priority = false;
+    }
     let (efficiency, priority, replacements) = pass(&mut fixture, &settings);
     assert!(!efficiency.enabled);
     assert_eq!(efficiency.throttled_processes, 0);
@@ -192,8 +281,9 @@ fn disabling_efficiency_mode_hands_off_directly_to_the_changed_priority() {
     assert_eq!(priority.adjusted_processes, 1);
     assert_eq!(priority.efficiency_mode_shadowed_processes, 0);
     assert_eq!(priority.failed_processes, 0);
-    fixture.assert_handed_off();
-    assert_eq!(replacements, 1);
+    assert!(priority.auto_excluded_processes.is_empty());
+    fixture.assert_handed_off(failure.is_some());
+    assert_eq!(replacements, usize::from(failure.is_none()));
 
     settings.process_priority.enabled = false;
     let (efficiency, priority, replacements) = pass(&mut fixture, &settings);

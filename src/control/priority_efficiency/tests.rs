@@ -44,6 +44,7 @@ struct FakePlatform {
     exit_on_apply: bool,
     exit_on_priority_apply: bool,
     deny_open: bool,
+    denied_opens: VecDeque<bool>,
     deny_open_for: Option<u32>,
     processes: BTreeMap<u32, FakeProcess>,
     events: Vec<FakeEvent>,
@@ -112,7 +113,10 @@ impl PriorityEfficiencyPlatform for FakePlatform {
         allow_cross_session_process_control: bool,
     ) -> Result<(ProcessIdentity, Self::Process), ProcessControlError> {
         self.open_sessions.push(allow_cross_session_process_control);
-        if self.deny_open || self.deny_open_for == Some(target.id) {
+        if self.denied_opens.pop_front() == Some(true)
+            || self.deny_open
+            || self.deny_open_for == Some(target.id)
+        {
             return Err(ProcessControlError::AccessDenied("open denied".into()));
         }
         let process = self
@@ -715,8 +719,22 @@ fn joint_withdrawal_respects_an_external_priority_change() {
 
 #[test]
 fn failed_joint_commit_never_writes_the_old_priority_over_an_unconfirmed_change() {
+    assert_unconfirmed_handoff(false);
+}
+
+#[test]
+fn failed_joint_readback_keeps_unconfirmed_ownership_and_the_journal() {
+    assert_unconfirmed_handoff(true);
+}
+
+fn assert_unconfirmed_handoff(fail_readback: bool) {
     let mut controller = shadowed_priority(PriorityClassValue::BelowNormal);
-    controller.platform.fail_next_priority_commit = true;
+    if fail_readback {
+        // The initial read and the journal recheck succeed. Both reads after the setter fail.
+        controller.platform.priority_query_failures = [false, false, true, true].into();
+    } else {
+        controller.platform.fail_next_priority_commit = true;
+    }
     let mut results = ProcessPriorityResults::new();
     let summary = controller.release_efficiency_policy_except_with_process_priority(
         &BTreeSet::new(),
@@ -731,7 +749,22 @@ fn failed_joint_commit_never_writes_the_old_priority_over_an_unconfirmed_change(
         false,
     );
     let key = target(7, 1).key();
-    assert!(results[&key].is_err());
+    if fail_readback {
+        assert!(matches!(
+            results[&key],
+            Err(ProcessControlError::Recovery(_))
+        ));
+        assert_eq!(controller.platform.retained_intents.get(), 1);
+    } else {
+        assert!(matches!(results[&key], Err(ProcessControlError::Failed(_))));
+    }
+    assert_eq!(
+        controller.platform.events,
+        [
+            FakeEvent::Priority(7, ABOVE_NORMAL_PRIORITY_CLASS),
+            FakeEvent::Power(7, baseline_power()),
+        ]
+    );
     assert_eq!(summary.restored_processes, 0);
     assert_eq!(summary.failures.len(), 1);
     assert_eq!(controller.efficiency_mode_release_failures().count(), 1);
