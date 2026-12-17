@@ -28,6 +28,7 @@ use the [source map](architecture.md#source-map) to identify other callers.
 | Win32, NT, and WDK implementation evidence | [Windows API reference](windows-api-reference.md) |
 | Release preparation, packaging, tagging, and publication | [Release checklist](release-checklist.md) |
 | Adaptive Engine policy and presets | [Adaptive Engine implementation](adaptive-engine-implementation.md) |
+| Runtime costs, benchmark controls and certification | [Performance engineering](performance.md) |
 | Performance measurement and limitations | [Adaptive Engine benchmarks](adaptive-engine-benchmark.md) |
 
 Before changing runtime policy or Windows state, read both the feature's runtime

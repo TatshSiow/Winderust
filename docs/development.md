@@ -350,6 +350,10 @@ For every change, apply the [PStack verification workflow](https://github.com/cu
 
 ## Rendering and performance
 
+Use the [performance contract](performance.md) for runtime and UI changes. Select
+applicable cases before editing and include baseline, candidate and unresolved
+measurements in the review. Keep profiling and optimizations independently reviewable.
+
 - CPUI tables share `src/ui/table.rs`. Keep large lists virtualized and avoid per-page animation timers or
   continuous idle redraws.
 - `[profile.dev.package."*"] opt-level = 2` optimizes dependencies for debug use. Release settings are separate;
@@ -369,6 +373,20 @@ documentation before writing custom code. Evaluate maintenance, licensing, versi
 Record concrete gaps. Reuse applicable findings for routine edits.
 
 Keep native tray ownership until a replacement handles Resource Thresholds balloons, click-to-restore and registration failure before hiding. The evaluated [`tray-icon` API](https://docs.rs/tray-icon/0.26.1/tray_icon/struct.TrayIcon.html) lacked the first two.
+
+## Migration evidence
+
+For each architecture PR, identify the milestone, verified base, candidate and CI
+artifacts. Describe what moved, the owner of each effect, new work per pass,
+regression results, remaining checks, next slice and rollback within retired boundaries.
+
+Report original, before, after and change for distinct violations (original 3,072),
+locations (3,497), forbidden component directions (32) and mutually reachable pairs
+(36). Count locations within a violation separately. Report remaining totals by milestone,
+new violation keys and duplicate resource owners. Both additions must stay at zero.
+Eliminated = 3,072 minus remaining. Cleanup percentage = eliminated × 100 / 3,072.
+Use that fixed denominator even as CI tightens the retirement limit. Keep timing,
+resource costs and outstanding behavioral checks separate from this percentage.
 
 ## Architecture checks
 

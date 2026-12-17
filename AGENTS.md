@@ -44,6 +44,11 @@ the rules. Keep the map in sync with `Page` and run
 
 ## Change Checklist
 
+- Follow the [performance contract](docs/performance.md) when changing a hot path.
+  State the work added per wake, pass and target. Verify idle behavior, ownership,
+  recovery and the affected workload on equivalent optimized builds.
+- Include [migration evidence](docs/development.md#migration-evidence) for each architecture PR.
+
 - Follow the [component dependency rules](docs/architecture.md#component-dependencies)
   for every feature, test and fix. Route new work through existing owners. Add no
   new callers to inherited violations. Review correctness fixes separately from moves.
