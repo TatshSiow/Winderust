@@ -9,7 +9,7 @@ use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
     config::{
         normalize_path_slashes, CpuAllocationRule, CpuAllocationSettings, ExecutableIdentity,
-        ExecutableSelector, ProcessGuardSettings, UnresolvedRule,
+        ExecutableSelector, ProcessGuardSettings, Settings, UnresolvedRule,
     },
     control::{
         cpu_allocation::{
@@ -24,11 +24,9 @@ use crate::{
     rules::{
         execution_failure_suppression_threshold, ExecutionFailureTracker, ExecutionSuppression,
     },
-    runtime::observations::CycleObservations,
 };
 
-mod selection;
-use selection::Selection;
+pub(crate) mod selection;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CpuAllocationSnapshot {
@@ -83,7 +81,7 @@ pub(crate) struct CpuAllocationGeneration {
     pub zone_failure: ZoneAllocationFailure,
 }
 
-pub struct CpuAllocationManager {
+pub(crate) struct CpuAllocationManager {
     failure_suppression: ExecutionFailureTracker,
     guarded_access_denials: BTreeMap<ProcessTargetKey, String>,
     action_log_feature: ActionLogFeature,
@@ -91,7 +89,6 @@ pub struct CpuAllocationManager {
     zone_retry_after: Option<Instant>,
     zone_error: Option<String>,
     zone_failure: ZoneAllocationFailure,
-    status_after_release: Option<CpuAllocationSnapshot>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,7 +109,7 @@ impl CpuAllocationManager {
         self.zone_error = None;
     }
 
-    pub fn with_action_log_feature(action_log_feature: ActionLogFeature) -> Self {
+    pub(crate) fn with_action_log_feature(action_log_feature: ActionLogFeature) -> Self {
         Self {
             failure_suppression: ExecutionFailureTracker::default(),
             guarded_access_denials: BTreeMap::new(),
@@ -121,95 +118,31 @@ impl CpuAllocationManager {
             zone_retry_after: None,
             zone_error: None,
             zone_failure: ZoneAllocationFailure::Waiting,
-            status_after_release: None,
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the policy boundary receives the shared runtime observations and coordinator"
-    )]
-    pub fn update(
-        &mut self,
-        coordinator: &mut CpuAllocationCoordinator,
-        owner: ControlOwner,
-        settings: &CpuAllocationSettings,
-        soft_reservations: &[CpuAllocationRule],
-        process_guard: &ProcessGuardSettings,
-        allocation: (CpuAllocationMode, ActionLogFeature),
-        automation_enabled: bool,
-        allow_cross_session_process_control: bool,
-        observations: &mut CycleObservations,
-        action_log: &mut ActionLog,
-    ) -> CpuAllocationSnapshot {
-        let (mode, action_log_feature) = allocation;
-        self.action_log_feature = action_log_feature;
-        self.status_after_release = None;
-        let (targets, scanned_processes) = match selection::select(
-            settings,
-            soft_reservations,
-            process_guard,
-            mode,
-            automation_enabled,
-            allow_cross_session_process_control,
-            observations,
-        ) {
-            Selection::AutomationDisabled => {
-                return self.disabled_snapshot(
-                    coordinator,
-                    owner,
-                    false,
-                    "automation disabled",
-                    action_log,
-                );
-            }
-            Selection::FeatureDisabled => {
-                let reason = format!("{} disabled", self.feature_label());
-                return self.disabled_snapshot(coordinator, owner, false, &reason, action_log);
-            }
-            Selection::NoRules => {
-                let reason = format!("no {} rules configured", self.feature_label());
-                return self.disabled_snapshot(coordinator, owner, true, &reason, action_log);
-            }
-            Selection::Paused(reason, error) => {
-                return self.paused_snapshot(coordinator, owner, reason, error, action_log);
-            }
-            Selection::Ready {
-                targets,
-                scanned_processes,
-            } => (targets, scanned_processes),
-        };
-
-        if targets.is_empty() && !coordinator.needs_topology_observation() {
-            return self
-                .reconcile_empty_generation(coordinator, owner, scanned_processes, action_log)
-                .snapshot;
-        }
-
-        let topology = observations.cpu_topology();
-        self.reconcile_targets(
-            coordinator,
-            topology.as_deref().map_err(String::as_str),
-            owner,
-            process_guard,
-            targets,
-            None,
-            None,
-            scanned_processes,
-            allow_cross_session_process_control,
-            action_log,
-        )
-        .snapshot
-    }
-
-    pub(crate) fn clear_discovered_targets<P: CpuAllocationPlatform>(
+    pub(crate) fn release_snapshot<P: CpuAllocationPlatform>(
         &mut self,
         coordinator: &mut CpuAllocationCoordinator<P>,
         owner: ControlOwner,
         reason: &str,
         action_log: &mut ActionLog,
     ) -> CpuAllocationSnapshot {
-        self.disabled_snapshot(coordinator, owner, false, reason, action_log)
+        let mut failures = CpuAllocationFailures::default();
+        self.merge_release_summary(
+            coordinator.release_all_policy(owner),
+            owner,
+            action_log,
+            reason,
+            &mut failures,
+        );
+        self.failure_suppression.clear();
+        self.guarded_access_denials.clear();
+        CpuAllocationSnapshot {
+            failed_processes: failures.count,
+            last_error: failures.last_error,
+            ..Default::default()
+        }
     }
 
     pub(crate) fn reconcile_empty_generation<P: CpuAllocationPlatform>(
@@ -221,7 +154,7 @@ impl CpuAllocationManager {
     ) -> CpuAllocationGeneration {
         self.invalidate_zone_generation();
         self.zone_failure = ZoneAllocationFailure::Waiting;
-        let mut snapshot = self.clear_discovered_targets(
+        let mut snapshot = self.release_snapshot(
             coordinator,
             owner,
             "process no longer matches a CPU allocation rule",
@@ -671,114 +604,6 @@ impl CpuAllocationManager {
         pending
     }
 
-    pub(crate) fn pause_for_power_source<P: CpuAllocationPlatform>(
-        &mut self,
-        coordinator: &mut CpuAllocationCoordinator<P>,
-        owner: ControlOwner,
-        action_log: &mut ActionLog,
-    ) -> CpuAllocationSnapshot {
-        self.status_after_release = None;
-        self.release_snapshot(
-            coordinator,
-            owner,
-            CpuAllocationSnapshot {
-                enabled: true,
-                observation_paused: true,
-                waiting_for_power_source: true,
-                ..Default::default()
-            },
-            "Windows power source is unavailable",
-            action_log,
-        )
-    }
-
-    pub(crate) fn take_settled_release_status<P: CpuAllocationPlatform>(
-        &mut self,
-        coordinator: &CpuAllocationCoordinator<P>,
-        owner: ControlOwner,
-    ) -> Option<CpuAllocationSnapshot> {
-        if self.status_after_release.is_some()
-            && coordinator.policy_managed_process_count(owner) == 0
-        {
-            return self.status_after_release.take();
-        }
-        None
-    }
-
-    fn disabled_snapshot<P: CpuAllocationPlatform>(
-        &mut self,
-        coordinator: &mut CpuAllocationCoordinator<P>,
-        owner: ControlOwner,
-        enabled: bool,
-        reason: &str,
-        action_log: &mut ActionLog,
-    ) -> CpuAllocationSnapshot {
-        self.release_snapshot(
-            coordinator,
-            owner,
-            CpuAllocationSnapshot {
-                enabled,
-                ..Default::default()
-            },
-            reason,
-            action_log,
-        )
-    }
-
-    fn paused_snapshot(
-        &mut self,
-        coordinator: &mut CpuAllocationCoordinator,
-        owner: ControlOwner,
-        reason: &str,
-        observation_error: Option<String>,
-        action_log: &mut ActionLog,
-    ) -> CpuAllocationSnapshot {
-        self.release_snapshot(
-            coordinator,
-            owner,
-            CpuAllocationSnapshot {
-                enabled: true,
-                observation_paused: true,
-                last_error: observation_error,
-                ..Default::default()
-            },
-            reason,
-            action_log,
-        )
-    }
-
-    fn release_snapshot<P: CpuAllocationPlatform>(
-        &mut self,
-        coordinator: &mut CpuAllocationCoordinator<P>,
-        owner: ControlOwner,
-        mut snapshot: CpuAllocationSnapshot,
-        reason: &str,
-        action_log: &mut ActionLog,
-    ) -> CpuAllocationSnapshot {
-        let mut failures = CpuAllocationFailures::default();
-        self.merge_release_summary(
-            coordinator.release_all_policy(owner),
-            owner,
-            action_log,
-            reason,
-            &mut failures,
-        );
-        self.failure_suppression.clear();
-        self.guarded_access_denials.clear();
-        if let Some(error) = failures.last_error {
-            if matches!(
-                owner,
-                ControlOwner::CpuSetsSoft | ControlOwner::ProcessorAffinityHard
-            ) {
-                // The release error takes precedence until this static owner has settled.
-                self.status_after_release = Some(snapshot.clone());
-            }
-            snapshot.failed_processes = failures.count;
-            snapshot.last_error = Some(error);
-        }
-        snapshot
-    }
-
     fn merge_release_summary(
         &mut self,
         summary: CpuAllocationReleaseSummary,
@@ -1018,6 +843,27 @@ fn cpu_allocation_request_label(
     }
 }
 
+pub(crate) fn processor_affinity_hard_settings(settings: &Settings) -> CpuAllocationSettings {
+    let mut processor_affinity_hard = settings.processor_affinity_hard.clone();
+    processor_affinity_hard.rules.retain(|rule| {
+        !hard_target_reserved_by_soft(&settings.cpu_sets_soft.rules, &rule.selector)
+    });
+    processor_affinity_hard
+}
+
+pub(crate) fn explicit_cpu_allocation_rules<'a>(
+    settings: &'a Settings,
+    alternate: Option<&'a Settings>,
+) -> Vec<&'a [CpuAllocationRule]> {
+    std::iter::once(settings)
+        .chain(alternate)
+        .flat_map(|profile| [&profile.cpu_sets_soft, &profile.processor_affinity_hard])
+        .filter(|feature| feature.enabled)
+        .filter(|feature| feature.rules.iter().any(cpu_allocation_rule_is_active))
+        .map(|feature| feature.rules.as_slice())
+        .collect()
+}
+
 pub(crate) fn contains_process(list: &[&[CpuAllocationRule]], executable_path: &str) -> bool {
     let executable_path = Path::new(executable_path);
     // Instance Balancing and Adaptive Engine must yield to a possible explicit allocation.
@@ -1244,7 +1090,6 @@ pub(crate) fn rule_needs_foreground(rule: &CpuAllocationRule) -> bool {
 mod tests {
     use super::*;
     use crate::config::is_builtin_process_excluded;
-    use crate::foreground::ProcessInfo;
 
     fn matching_rule<'a>(
         rules: &'a [CpuAllocationRule],
@@ -1384,72 +1229,6 @@ mod tests {
             "different.exe"
         ));
         assert!(matching_rule(&rules, Path::new(r"D:\Other\éditeur.exe")).is_none());
-    }
-
-    #[test]
-    fn changed_foreground_identity_pauses_both_allocation_modes() {
-        let foreground_process = ProcessInfo {
-            id: std::process::id(),
-            creation_time: Some(0),
-            parent_id: None,
-            session_id: None,
-            user_name: None,
-            is_service_account: None,
-            is_critical: None,
-            can_set_information: false,
-            name: "test process".to_owned(),
-            image_path: None,
-        };
-        for (owner, mode, feature) in [
-            (
-                ControlOwner::CpuSetsSoft,
-                CpuAllocationMode::SoftCpuSets,
-                ActionLogFeature::CpuSetsSoft,
-            ),
-            (
-                ControlOwner::ProcessorAffinityHard,
-                CpuAllocationMode::HardAffinity,
-                ActionLogFeature::ProcessorAffinityHard,
-            ),
-        ] {
-            let mut observations =
-                CycleObservations::with_processes(vec![foreground_process.clone()])
-                    .with_foreground_source(|| Some(std::process::id()));
-            let mut manager = CpuAllocationManager::with_action_log_feature(feature);
-            let mut coordinator = CpuAllocationCoordinator::default();
-            let mut action_log = ActionLog::default();
-            let mut settings = CpuAllocationSettings {
-                enabled: true,
-                rules: vec![CpuAllocationRule {
-                    enabled: true,
-                    selector: r"C:\Apps\Worker\worker.exe".into(),
-                    focus_selection: crate::cpu_topology::test_selection(1),
-                    visible_window_selection: crate::cpu_topology::test_selection(2),
-                    background_selection: crate::cpu_topology::test_selection(2),
-                }],
-            };
-            let mut update = |settings: &CpuAllocationSettings| {
-                manager.update(
-                    &mut coordinator,
-                    owner,
-                    settings,
-                    &[],
-                    &ProcessGuardSettings::default(),
-                    (mode, feature),
-                    true,
-                    true,
-                    &mut observations,
-                    &mut action_log,
-                )
-            };
-
-            assert!(update(&settings).observation_paused);
-
-            settings.rules[0].focus_selection = settings.rules[0].background_selection.clone();
-            let independent = update(&settings);
-            assert!(!independent.observation_paused);
-            assert_eq!(independent.scanned_processes, 1);
-        }
     }
 
     #[test]

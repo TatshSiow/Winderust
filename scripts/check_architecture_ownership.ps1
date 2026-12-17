@@ -76,7 +76,10 @@ $processList = @(
     'src/ui/process_list.rs', 'src/ui/process_list',
     'src/application/process_list_values.rs', 'src/application/process_list_values'
 )
-$cpuAllocation = @('src/features/cpu_control/cpu_allocation.rs', 'src/features/cpu_control/cpu_allocation')
+$cpuAllocation = @(
+    'src/features/cpu_control/cpu_allocation.rs', 'src/features/cpu_control/cpu_allocation',
+    'src/runtime/automation/static_placement.rs'
+)
 $adaptiveEngine = @('src/features/cpu_control/adaptive_engine_process.rs', 'src/features/cpu_control/adaptive_engine_process')
 
 Assert-NoUnexpectedWriter `

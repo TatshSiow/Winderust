@@ -78,6 +78,14 @@ impl PlacementFixture {
             .insert(id);
     }
 
+    pub(crate) fn fail_next_affinity_apply(&mut self) {
+        self.0
+            .platform
+            .state
+            .borrow_mut()
+            .affinity_apply_failures_remaining = 1;
+    }
+
     pub(crate) fn fail_next_cpu_sets_apply(&mut self) {
         self.0.platform.state.borrow_mut().fail_next_cpu_sets_apply = true;
     }

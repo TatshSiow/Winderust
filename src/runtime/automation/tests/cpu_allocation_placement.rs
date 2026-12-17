@@ -1,6 +1,7 @@
+use super::super::static_placement::StaticPlacement;
 use crate::{
     action_log::{ActionLog, ActionLogFeature},
-    config::ProcessGuardSettings,
+    config::{CpuAllocationRule, CpuAllocationSettings, ProcessGuardSettings},
     control::{
         cpu_allocation::{
             placement_fixture::{
@@ -12,6 +13,8 @@ use crate::{
     },
     cpu_allocation::{CpuAllocationManager, CpuAllocationMode, CpuAllocationTarget},
     cpu_topology::{test_selection, test_topology, CpuSelection},
+    process_values::ProcessInfo,
+    runtime::observations::{CycleObservations, ObservationSources},
 };
 use std::path::Path;
 
@@ -239,7 +242,7 @@ fn disabling_adaptive_allocation_preserves_an_explicit_cpu_owner() {
     }
     let mut manager =
         CpuAllocationManager::with_action_log_feature(ActionLogFeature::AdaptiveEngine);
-    let result = manager.clear_discovered_targets(
+    let result = manager.release_snapshot(
         fixture.coordinator(),
         ControlOwner::AdaptiveEngine,
         "Adaptive Engine disabled.",
@@ -542,14 +545,216 @@ fn partial_foreground_failure_withdraws_successful_zone_roles() {
     fixture.assert_no_other_adaptive_claims(42);
 }
 
+fn fixed_worker_placement() -> CpuAllocationSettings {
+    CpuAllocationSettings {
+        enabled: true,
+        rules: vec![CpuAllocationRule {
+            enabled: true,
+            selector: r"C:\Apps\worker.exe".into(),
+            focus_selection: test_selection(1),
+            visible_window_selection: test_selection(1),
+            background_selection: test_selection(1),
+        }],
+    }
+}
+
+#[test]
+fn empty_static_pass_keeps_scan_count_without_topology_or_path_reads() {
+    for mut placement in [
+        StaticPlacement::cpu_sets_soft(),
+        StaticPlacement::processor_affinity_hard(),
+    ] {
+        let mut fixture = PlacementFixture::new();
+        let mut observations = CycleObservations::with_sources(ObservationSources {
+            process_entries: || {
+                Ok(vec![ProcessInfo {
+                    creation_time: Some(7),
+                    is_critical: Some(false),
+                    can_set_information: true,
+                    ..ProcessInfo::from_entry(42, 0, "unrelated.exe".into())
+                }])
+            },
+            current_process_id: || 1,
+            current_session_id: || Some(3),
+            process_metadata: |_, paths| assert!(!paths),
+            verified_path: |_| panic!("unrelated process"),
+            cpu_topology: || panic!("nothing to reconcile"),
+            ..Default::default()
+        });
+        let status = placement.update(
+            fixture.coordinator(),
+            &fixed_worker_placement(),
+            &[],
+            &ProcessGuardSettings::default(),
+            true,
+            true,
+            &mut observations,
+            &mut ActionLog::default(),
+        );
+        assert_eq!(
+            status,
+            crate::cpu_allocation::CpuAllocationSnapshot {
+                enabled: true,
+                scanned_processes: 1,
+                ..Default::default()
+            }
+        );
+        assert!(placement
+            .take_settled_release_status(fixture.coordinator())
+            .is_none());
+    }
+}
+
+#[test]
+fn static_release_error_masks_the_original_pause_until_the_owning_coordinator_settles() {
+    for (mut placement, owner, request) in [
+        (
+            StaticPlacement::cpu_sets_soft(),
+            ControlOwner::CpuSetsSoft,
+            CpuAllocationRequest::SoftCpuSets {
+                selection: test_selection(1),
+            },
+        ),
+        (
+            StaticPlacement::processor_affinity_hard(),
+            ControlOwner::ProcessorAffinityHard,
+            CpuAllocationRequest::HardAffinity {
+                selection: test_selection(1),
+            },
+        ),
+    ] {
+        let mut fixture = PlacementFixture::new();
+        let topology = test_topology();
+        fixture
+            .coordinator()
+            .apply_policy_claim(
+                &mut CpuSetInventory::default(),
+                Ok(&topology),
+                claim(owner, request, 7),
+                true,
+            )
+            .unwrap();
+        if owner == ControlOwner::CpuSetsSoft {
+            fixture.fail_next_cpu_sets_apply();
+        } else {
+            fixture.fail_next_affinity_apply();
+        }
+        let power_pause = owner == ControlOwner::CpuSetsSoft;
+        let failed = if power_pause {
+            placement.pause_for_power_source(fixture.coordinator(), &mut ActionLog::default())
+        } else {
+            let mut observations = CycleObservations::with_sources(ObservationSources {
+                current_session_id: || Some(3),
+                process_entries: || Err("catalog unavailable".into()),
+                cpu_topology: || panic!("missing catalog"),
+                ..Default::default()
+            });
+            placement.update(
+                fixture.coordinator(),
+                &fixed_worker_placement(),
+                &[],
+                &ProcessGuardSettings::default(),
+                true,
+                true,
+                &mut observations,
+                &mut ActionLog::default(),
+            )
+        };
+        assert_eq!(failed.failed_processes, 1);
+        assert!(failed.last_error.is_some());
+        assert!(failed.observation_paused);
+        assert_eq!(failed.waiting_for_power_source, power_pause);
+        assert_ne!(failed.last_error.as_deref(), Some("catalog unavailable"));
+        assert!(fixture.coordinator().has_pending_release_retry());
+        assert!(placement
+            .take_settled_release_status(fixture.coordinator())
+            .is_none());
+
+        // A focus-only pass cannot bypass the coordinator's pending release.
+        fixture
+            .coordinator()
+            .reconcile_pending(Ok(&topology), true, false);
+        assert!(placement
+            .take_settled_release_status(fixture.coordinator())
+            .is_none());
+        let retry = fixture
+            .coordinator()
+            .reconcile_pending(Ok(&topology), true, true);
+        assert_eq!(retry.releases.restored_owners, [owner]);
+        assert!(!fixture.coordinator().has_pending_release_retry());
+        let settled = placement
+            .take_settled_release_status(fixture.coordinator())
+            .unwrap();
+        assert!(settled.enabled && settled.observation_paused);
+        assert_eq!(settled.waiting_for_power_source, power_pause);
+        assert_eq!(
+            settled.last_error.as_deref(),
+            (!power_pause).then_some("catalog unavailable")
+        );
+        assert_eq!(settled.failed_processes, 0);
+        assert!(placement
+            .take_settled_release_status(fixture.coordinator())
+            .is_none());
+    }
+}
+
+#[test]
+fn changed_foreground_identity_pauses_both_allocation_modes() {
+    let foreground_process = ProcessInfo {
+        id: std::process::id(),
+        creation_time: Some(0),
+        parent_id: None,
+        session_id: None,
+        user_name: None,
+        is_service_account: None,
+        is_critical: None,
+        can_set_information: false,
+        name: "test process".to_owned(),
+        image_path: None,
+    };
+    for mut manager in [
+        StaticPlacement::cpu_sets_soft(),
+        StaticPlacement::processor_affinity_hard(),
+    ] {
+        let mut observations = CycleObservations::with_processes(vec![foreground_process.clone()])
+            .with_foreground_source(|| Some(std::process::id()));
+        let mut coordinator = CpuAllocationCoordinator::default();
+        let mut action_log = ActionLog::default();
+        let mut settings = CpuAllocationSettings {
+            enabled: true,
+            rules: vec![CpuAllocationRule {
+                enabled: true,
+                selector: r"C:\Apps\Worker\worker.exe".into(),
+                focus_selection: test_selection(1),
+                visible_window_selection: test_selection(2),
+                background_selection: test_selection(2),
+            }],
+        };
+        let mut update = |settings: &CpuAllocationSettings| {
+            manager.update(
+                &mut coordinator,
+                settings,
+                &[],
+                &ProcessGuardSettings::default(),
+                true,
+                true,
+                &mut observations,
+                &mut action_log,
+            )
+        };
+
+        assert!(update(&settings).observation_paused);
+
+        settings.rules[0].focus_selection = settings.rules[0].background_selection.clone();
+        let independent = update(&settings);
+        assert!(!independent.observation_paused);
+        assert_eq!(independent.scanned_processes, 1);
+    }
+}
+
 #[test]
 #[ignore = "requires Windows group 0 with two available processors; modifies a disposable process"]
 fn native_guarded_hard_affinity_applies_and_restores_an_owned_process() {
-    use crate::{
-        config::{CpuAllocationRule, CpuAllocationSettings},
-        runtime::observations::CycleObservations,
-    };
-
     with_guarded_affinity(|process, path, selection, baseline, requested, read_mask| {
         let settings = CpuAllocationSettings {
             enabled: true,
@@ -562,18 +767,15 @@ fn native_guarded_hard_affinity_applies_and_restores_an_owned_process() {
             }],
         };
         let mut guard = ProcessGuardSettings::default();
-        let feature = ActionLogFeature::ProcessorAffinityHard;
-        let mut manager = CpuAllocationManager::with_action_log_feature(feature);
+        let mut manager = StaticPlacement::processor_affinity_hard();
         let mut coordinator = CpuAllocationCoordinator::default();
         let mut log = ActionLog::default();
         let mut update = |guard: &ProcessGuardSettings| {
             let snapshot = manager.update(
                 &mut coordinator,
-                ControlOwner::ProcessorAffinityHard,
                 &settings,
                 &[],
                 guard,
-                (CpuAllocationMode::HardAffinity, feature),
                 true,
                 true,
                 &mut CycleObservations::with_processes(vec![process.clone()]),

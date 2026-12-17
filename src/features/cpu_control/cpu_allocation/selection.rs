@@ -12,7 +12,7 @@ use crate::{
     runtime::observations::{CycleObservations, ExecutableObservations},
 };
 
-pub(super) enum Selection {
+pub(crate) enum Selection {
     AutomationDisabled,
     FeatureDisabled,
     NoRules,
@@ -23,7 +23,7 @@ pub(super) enum Selection {
     },
 }
 
-pub(super) fn select(
+pub(crate) fn select(
     settings: &CpuAllocationSettings,
     soft_reservations: &[CpuAllocationRule],
     process_guard: &ProcessGuardSettings,
