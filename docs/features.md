@@ -37,7 +37,7 @@ has no separate Windows boundary listed here.
 | Keep Running (`KeepRunning`) | [keep_running.rs](../src/features/watchdog/keep_running.rs) | [tests.rs](../src/features/watchdog/keep_running/tests.rs) | [Keep Running](runtime-watchdog.md#keep-running) | [Keep Running](windows-watchdog.md#keep-running) |
 | Sleep Prevention (`SleepPrevention`) | [sleep_prevention.rs](../src/features/watchdog/sleep_prevention.rs) | [tests.rs](../src/features/watchdog/sleep_prevention/tests.rs) | [Sleep Prevention](runtime-power.md#sleep-prevention) | [Sleep Prevention](windows-power.md#sleep-prevention) |
 | Instance Limits (`InstanceLimits`) | [instance_limits.rs](../src/features/watchdog/instance_limits.rs) | [tests.rs](../src/features/watchdog/instance_limits/tests.rs) | [Instance Limits](runtime-watchdog.md#instance-limits) | [Instance Limits](windows-watchdog.md#instance-limits) |
-| App Suspension (`AppSuspension`) | [app_suspension.rs](../src/features/watchdog/app_suspension.rs) | [app_suspension.rs](../src/features/watchdog/app_suspension.rs) | [App Suspension and CPU Limiter](runtime-suspension.md#app-suspension-and-cpu-limiter) | [App Suspension](windows-suspension.md#app-suspension) |
+| App Suspension (`AppSuspension`) | [Policy](../src/features/watchdog/app_suspension.rs) and [Runtime](../src/runtime/automation/app_suspension.rs) | [Lifecycle](../src/runtime/automation/app_suspension/tests.rs) and [wake sampling](../src/runtime/automation/app_suspension/wake_activity/tests.rs) | [App Suspension and CPU Limiter](runtime-suspension.md#app-suspension-and-cpu-limiter) | [App Suspension](windows-suspension.md#app-suspension) |
 
 ## CPU Control
 

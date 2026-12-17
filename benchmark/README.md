@@ -114,6 +114,53 @@ and rejection of a changed executable without starting a workload. Use the same
 runner revision to build and replay a study. Retain the original runner with
 earlier studies that wrote their results directly in the build directory.
 
+## App Suspension replay
+
+From the repository root, run these commands on Windows with the two scripts
+in the same directory. Use trusted local revisions and the same compiler,
+machine, power source, settings and available load. Change the labels for each
+new build and result set. Replace BASE and HEAD with the full Git revisions.
+
+```powershell
+$env:CARGO_PROFILE_RELEASE_LTO = 'off'
+$env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '16'
+$study = 'benchmark/suspension.py'
+py -3 -B $study build before BASE
+py -3 -B $study build after HEAD
+py -3 -B $study run timing before after --pairs 12 --warm 20 --passes 600
+py -3 -B $study build beforeHeap BASE --heap
+py -3 -B $study build afterHeap HEAD --heap
+py -3 -B $study run heap beforeHeap afterHeap --pairs 2 --warm 4 --passes 20
+```
+
+Each build injects the same test into the exported manager and makes Windows
+Job assignment fail immediately. The script reuses the repository's catalog
+CPU and cycle counters and optional heap instrumentation. It checks SHA-256
+before running, alternates revision order and independently reverses the order
+of 100, 500 and 1,000 process catalogs. Each case starts in a new process.
+Build records and raw results stay under `target/m6d/suspension-study`.
+
+Two processes share each synthetic path. One enabled basename rule matches
+90% of rows. The focused and visible owners alternate between two sets of
+groups on each update. A one-day grace interval keeps all eligible processes
+in grace. The untimed preflight checks exact ordered snapshots and provider
+calls across focus changes, unavailable visibility, recovery and disable.
+Every measured update checks its snapshot after timing.
+
+Only the actual `AppSuspensionManager::update` call and a compiler barrier are
+inside the elapsed interval. Counter readings bracket the timer. Input copying,
+output assertions, destruction of the returned snapshot, and logging stay outside.
+The CPU column is the average per pass from Windows process times. Quantization
+can dominate short runs. Cycle counts apply to the test thread. Read latency
+percentiles as per-run estimates. The summary reports the median and range of
+run metrics and the median paired relative change. The heap build reports the
+number and total bytes of Rust allocation requests and the process-wide peak
+live requested bytes during a pass. Avoid timing conclusions from that build.
+
+This exercises selection and grace with injected evidence. It does not measure
+live Windows probes, TCP or audio activity, actual freezes, journal writes,
+timer wakes, desktop rendering, startup, application-wide CPU or energy.
+
 ## CPU, allocation and I/O comparisons
 
 Use the same optimized profile and inputs for both revisions. Warm each

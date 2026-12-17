@@ -128,6 +128,8 @@ pub(crate) mod service_hosts;
 pub(crate) mod sleep_prevention;
 pub(crate) mod suspension;
 pub(crate) mod system_memory;
+pub(crate) mod tcp_activity;
+pub(crate) mod tcp_statistics;
 mod thread_inventory;
 pub(crate) mod thread_priority;
 pub(crate) mod thread_suspension;

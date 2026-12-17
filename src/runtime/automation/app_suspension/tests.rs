@@ -1,31 +1,5 @@
 use super::*;
-
-fn network_snapshot(
-    process_name: &str,
-    connections: &[(&str, Option<NetworkActivityCounters>)],
-) -> NetworkConnectionSnapshot {
-    BTreeMap::from([(
-        process_name.to_owned(),
-        connections
-            .iter()
-            .map(|(connection, activity)| ((*connection).to_owned(), *activity))
-            .collect(),
-    )])
-}
-
-fn network_thresholds(
-    process_name: &str,
-    bytes_in: u64,
-    bytes_out: u64,
-) -> NetworkActivityThresholdsByProcess {
-    BTreeMap::from([(
-        process_name.to_owned(),
-        NetworkActivityThresholds {
-            bytes_in,
-            bytes_out,
-        },
-    )])
-}
+use crate::control::suspension::process_is_suspendable;
 
 fn inert_target(process_id: u32, name: &str, executable_path: &str) -> SuspensionTarget {
     SuspensionTarget::automatic(
@@ -332,8 +306,8 @@ fn target_churn_does_not_release_manual_suspension() {
 fn manual_freeze_matching_handles_path_case_and_slashes() {
     let suspendable_apps = vec![r"C:\Apps\chat.exe".to_owned()];
 
-    assert!(contains_process(&suspendable_apps, r"c:/apps/CHAT.exe"));
-    assert!(!contains_process(&suspendable_apps, r"C:\Other\chat.exe"));
+    assert!(matching_process_path(&suspendable_apps, r"c:/apps/CHAT.exe").is_some());
+    assert!(matching_process_path(&suspendable_apps, r"C:\Other\chat.exe").is_none());
 }
 
 #[test]
@@ -1482,193 +1456,6 @@ fn interactive_release_returns_none_without_matching_controlled_process() {
 }
 
 #[test]
-fn network_wake_duration_requires_toggle_and_positive_duration() {
-    let mut settings = AppSuspensionSettings::default();
-
-    assert_eq!(network_wake_duration(&settings), None);
-
-    settings.network_wake_enabled = true;
-    settings.network_wake_duration_seconds = 30;
-    assert_eq!(
-        network_wake_duration(&settings),
-        Some(Duration::from_secs(30))
-    );
-
-    settings.network_wake_duration_seconds = u64::MAX;
-    assert_eq!(
-        network_wake_duration(&settings),
-        Some(Duration::from_secs(MAX_SUSPENSION_DURATION_SECONDS))
-    );
-
-    settings.network_wake_duration_seconds = 0;
-    assert_eq!(network_wake_duration(&settings), None);
-}
-
-#[test]
-fn audio_wake_duration_requires_toggle_and_positive_duration() {
-    let mut settings = AppSuspensionSettings::default();
-
-    assert_eq!(audio_wake_duration(&settings), None);
-
-    settings.audio_wake_enabled = true;
-    settings.audio_wake_duration_seconds = 10;
-    assert_eq!(
-        audio_wake_duration(&settings),
-        Some(Duration::from_secs(10))
-    );
-
-    settings.audio_wake_duration_seconds = 0;
-    assert_eq!(audio_wake_duration(&settings), None);
-}
-
-#[test]
-fn network_process_names_with_activity_ignores_steady_sockets() {
-    let counters = NetworkActivityCounters {
-        bytes_in: 120,
-        bytes_out: 20,
-    };
-    let previous = network_snapshot("chrome.exe", &[("tcp4:1:2:3:4", Some(counters))]);
-    let current = previous.clone();
-    let thresholds = network_thresholds("chrome.exe", 1, 0);
-
-    let names = network_process_names_with_activity(&previous, &current, &thresholds);
-
-    assert!(names.is_empty());
-}
-
-#[test]
-fn network_process_names_with_activity_ignores_socket_presence_without_payload() {
-    let previous = network_snapshot("chrome.exe", &[("tcp4:1:2:3:4", None)]);
-    let current = network_snapshot(
-        "chrome.exe",
-        &[("tcp4:1:2:3:4", None), ("tcp4:1:6:7:8", None)],
-    );
-    let thresholds = network_thresholds("chrome.exe", 1, 0);
-
-    let names = network_process_names_with_activity(&previous, &current, &thresholds);
-
-    assert!(names.is_empty());
-}
-
-#[test]
-fn network_process_names_with_activity_uses_first_seen_process_as_baseline() {
-    let previous = BTreeMap::new();
-    let counters = NetworkActivityCounters {
-        bytes_in: 120,
-        bytes_out: 20,
-    };
-    let current = network_snapshot("chrome.exe", &[("tcp4:1:2:3:4", Some(counters))]);
-    let thresholds = network_thresholds("chrome.exe", 1, 0);
-
-    let names = network_process_names_with_activity(&previous, &current, &thresholds);
-
-    assert!(names.is_empty());
-}
-
-#[test]
-fn network_process_names_with_activity_ignores_first_socket_after_baseline() {
-    let previous = network_snapshot("chrome.exe", &[]);
-    let counters = NetworkActivityCounters {
-        bytes_in: 120,
-        bytes_out: 20,
-    };
-    let current = network_snapshot("chrome.exe", &[("tcp4:1:2:3:4", Some(counters))]);
-    let thresholds = network_thresholds("chrome.exe", 1, 0);
-
-    let names = network_process_names_with_activity(&previous, &current, &thresholds);
-
-    assert!(names.is_empty());
-}
-
-#[test]
-fn network_process_names_with_activity_applies_tcp_thresholds_by_direction() {
-    let snapshot = |bytes_in, bytes_out| {
-        network_snapshot(
-            "chrome.exe",
-            &[(
-                "tcp4:1:2:3:4",
-                Some(NetworkActivityCounters {
-                    bytes_in,
-                    bytes_out,
-                }),
-            )],
-        )
-    };
-    let active = BTreeSet::from(["chrome.exe".to_owned()]);
-    let idle = BTreeSet::new();
-    for (case, (bytes_in, bytes_out), (download, upload), expected) in [
-        ("download at threshold", (11, 5), (1, 0), &active),
-        ("download below threshold", (14, 5), (5, 0), &idle),
-        ("upload ignored", (10, 6), (1, 0), &idle),
-        ("upload at threshold", (10, 9), (0, 4), &active),
-        ("any activity", (10, 6), (0, 0), &active),
-    ] {
-        let previous = snapshot(10, 5);
-        let current = snapshot(bytes_in, bytes_out);
-        let thresholds = network_thresholds("chrome.exe", download, upload);
-        let names = network_process_names_with_activity(&previous, &current, &thresholds);
-        assert_eq!(&names, expected, "{case}");
-    }
-}
-
-#[test]
-fn network_events_only_wake_targets_with_configured_thresholds() {
-    let snapshot = |bytes_in| {
-        ["chat.exe", "mail.exe", "browser.exe"]
-            .into_iter()
-            .flat_map(|name| {
-                network_snapshot(
-                    name,
-                    &[(
-                        "tcp4:1:2:3:4",
-                        Some(NetworkActivityCounters {
-                            bytes_in,
-                            bytes_out: 0,
-                        }),
-                    )],
-                )
-            })
-            .collect()
-    };
-    let mut thresholds = network_thresholds("chat.exe", 0, 0);
-    thresholds.extend(network_thresholds("mail.exe", 0, 0));
-    assert_eq!(
-        network_process_names_with_activity(&snapshot(0), &snapshot(10), &thresholds),
-        BTreeSet::from(["chat.exe".to_owned(), "mail.exe".to_owned()])
-    );
-}
-
-#[test]
-fn tcp_connection_key_ignores_state_transitions_and_listeners() {
-    let established = MIB_TCPROW_OWNER_PID {
-        dwState: TCP_STATE_ESTABLISHED,
-        dwLocalAddr: 1,
-        dwLocalPort: 2,
-        dwRemoteAddr: 3,
-        dwRemotePort: 4,
-        dwOwningPid: 42,
-    };
-    let syn_sent = MIB_TCPROW_OWNER_PID {
-        dwState: TCP_STATE_SYN_SENT,
-        ..established
-    };
-    let listener = MIB_TCPROW_OWNER_PID {
-        dwState: 2,
-        ..established
-    };
-
-    assert_eq!(
-        tcp4_connection_key(&established),
-        Some("tcp4:1:2:3:4".to_owned())
-    );
-    assert_eq!(
-        tcp4_connection_key(&syn_sent),
-        tcp4_connection_key(&established)
-    );
-    assert_eq!(tcp4_connection_key(&listener), None);
-}
-
-#[test]
 fn network_wake_window_extends_until_quiet_or_cycle_cap() {
     let mut manager = AppSuspensionManager::default();
     let settings = AppSuspensionSettings {
@@ -1799,35 +1586,6 @@ fn activity_wake_thaws_once_and_extends_the_later_deadline() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].result, ActionLogResult::Restored);
     assert_eq!(entries[0].reason, "Resumed: network activity.");
-}
-
-#[test]
-fn table_rows_reads_tcp_owner_pid_rows() {
-    // Each IPv4 TCP row contains state, local endpoint, remote endpoint, and owner PID.
-    let rows = [
-        [TCP_STATE_ESTABLISHED, 1, 2, 3, 4, 42],
-        [TCP_STATE_ESTABLISHED, 5, 6, 7, 8, 99],
-    ];
-    let mut buffer = vec![0; MIB_TCPROW_OWNER_PID::TABLE_OFFSET];
-    buffer[..4].copy_from_slice(&(rows.len() as u32).to_ne_bytes());
-    for field in rows.into_iter().flatten() {
-        buffer.extend_from_slice(&field.to_ne_bytes());
-    }
-
-    let parsed = table_rows::<MIB_TCPROW_OWNER_PID>(&buffer)
-        .unwrap()
-        .collect::<Vec<_>>();
-
-    assert_eq!(parsed.len(), 2);
-    assert_eq!(parsed[0].dwOwningPid, 42);
-    assert_eq!(parsed[1].dwOwningPid, 99);
-}
-
-#[test]
-fn table_rows_rejects_row_count_beyond_the_buffer() {
-    let buffer = u32::MAX.to_ne_bytes();
-
-    assert!(table_rows::<MIB_TCPROW_OWNER_PID>(&buffer).is_err());
 }
 
 #[test]

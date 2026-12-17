@@ -386,11 +386,15 @@ and limits of source analysis.
   parent edges only with known creation times and children no older than parents.
 - `src/control/timer_resolution.rs` owns WinMM capabilities, period changes, exact begin/end pairing, shutdown and
   Drop cleanup. Matching and logging stay with Timer Resolution.
-- `src/features/watchdog/app_suspension/targets.rs` matches verified process
-  observations to rules and applies the focus and window policy. The chosen
-  rule supplies the wake settings for that pass. `wake_activity.rs` samples
-  audio and network activity. `app_suspension.rs` coordinates grace periods,
-  temporary resumes, suspension requests and reporting.
+- [App Suspension policy](../src/features/watchdog/app_suspension.rs) decides
+  [eligibility](../src/features/watchdog/app_suspension/targets.rs), grace,
+  thaw deadlines and [wake thresholds](../src/features/watchdog/app_suspension/wake.rs).
+  [Runtime](../src/runtime/automation/app_suspension.rs) supplies one pass timestamp,
+  coordinates [target evidence](../src/runtime/automation/app_suspension/targets.rs)
+  and [wake sampling](../src/runtime/automation/app_suspension/wake_activity.rs),
+  and reports [status](../src/process_values/app_suspension.rs). [Observe](../src/runtime/observations/tcp_activity.rs)
+  compares per-connection counters. [Windows reads and enrollment](windows-suspension.md#app-suspension-implementation)
+  have separate owners.
 - [CPU Limiter policy](../src/features/cpu_control/cpu_limiter.rs) resolves per-tier caps,
   rule specificity, power-profile equivalence and verified ancestry. Its [affinity policy](../src/features/cpu_control/cpu_limiter/affinity.rs)
   evaluates eligibility, qualification, confirmed holds and cooldown. [Runtime](../src/runtime/automation/cpu_limiter.rs)

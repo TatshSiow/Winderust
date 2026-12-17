@@ -68,10 +68,6 @@ Each worker also queries `IsProcessInJob` and [`QueryInformationJobObject`](http
 
 ## App Suspension
 
-- `src/features/watchdog/app_suspension.rs` coordinates suspension, grace periods, suppression, snapshots and the Action Log.
-- `src/features/watchdog/app_suspension/targets.rs` matches process identities, rules and window observations.
-
-
 Winderust App Suspension is manual Win32 Job Object freezing. It is not the same as Windows-managed UWP app
 suspension shown by Task Manager for some Store apps.
 
@@ -79,8 +75,14 @@ suspension shown by Task Manager for some Store apps.
 
 See [freeze ownership](architecture.md#process-actions-timers-and-suspension) and
 [rule policy](runtime-suspension.md).
-`src/features/watchdog/app_suspension/wake_activity.rs` detects audio and network wakes.
-`src/backend/crash_recovery.rs` holds jobs independently.
+`src/runtime/automation/app_suspension/wake_activity.rs` requests audio and network evidence
+only for enabled targets. `src/backend/crash_recovery.rs` holds jobs independently.
+
+Control owns TCP counter enrollment in `src/platform/windows/tcp_statistics.rs`.
+For each eligible connection Runtime requests [IPv4 enrollment](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-setpertcpconnectionestats)
+or [IPv6 enrollment](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-setpertcp6connectionestats)
+immediately before reading the counters. Enrollment is best effort. Only readback
+with collection enabled supplies evidence of payload activity.
 
 Network wake reads [GetExtendedTcpTable](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable) into aligned storage with bounded size and growth retries. It checks the declared entry count against the available bytes and uses the first-row offset and stride from the [IPv4 owner PID table](https://learn.microsoft.com/en-us/windows/win32/api/tcpmib/ns-tcpmib-mib_tcptable_owner_pid) or [IPv6 owner PID table](https://learn.microsoft.com/en-us/windows/win32/api/tcpmib/ns-tcpmib-mib_tcp6table_owner_pid) layout. An incomplete table reports network detection unavailable.
 
@@ -108,7 +110,9 @@ Network wake reads [GetExtendedTcpTable](https://learn.microsoft.com/en-us/windo
 - App switching temporarily thaws top-level window owners. Taskbar or tray interactions can thaw all App Suspension
   jobs, including windowless apps. Repeated interactions retain the existing interval.
 
-Network wake in `src/features/watchdog/app_suspension/wake_activity.rs` enumerates IPv4 and IPv6 TCP connections with their owning PIDs. It compares the per-connection payload byte counters between successive observations after verifying that each EStats query succeeded and `EnableCollection` is set. [TCP tables](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable), [IPv4 counters](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getpertcpconnectionestats), [IPv6 counters](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getpertcp6connectionestats)
+Network wake in `src/platform/windows/tcp_activity.rs` enumerates IPv4 and IPv6 TCP connections with their owning PIDs. It returns counters only when the EStats query succeeds and `EnableCollection` is set.
+Observe computes per-connection payload deltas in `src/runtime/observations/tcp_activity.rs`.
+Policy applies the configured thresholds in `src/features/watchdog/app_suspension/wake.rs`. [TCP tables](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable), [IPv4 counters](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getpertcpconnectionestats), [IPv6 counters](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getpertcp6connectionestats)
 
 ### Job Object freeze APIs
 

@@ -929,6 +929,15 @@ pub fn same_executable_path(left: &Path, right: &Path) -> bool {
     WindowsIdentity.same_path(left, right)
 }
 
+pub(crate) fn matching_process_path<'a>(
+    list: &'a [String],
+    executable_path: &str,
+) -> Option<&'a str> {
+    list.iter()
+        .map(String::as_str)
+        .find(|path| same_executable_path(Path::new(path), Path::new(executable_path)))
+}
+
 pub(crate) fn same_executable_name(left: &str, right: &str) -> bool {
     WindowsIdentity.same_name(left, right)
 }

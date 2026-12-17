@@ -189,6 +189,32 @@ fn desktop_and_application_cannot_open_native_process_or_thread_handles() {
 }
 
 #[test]
+fn tcp_statistics_enrollment_is_a_control_write_even_through_an_alias() {
+    for setter in ["SetPerTcpConnectionEStats", "SetPerTcp6ConnectionEStats"] {
+        let scan = graph(&format!(
+            r#"
+            mod platform {{ mod windows {{
+                mod tcp_activity {{
+                    use windows_sys::Win32::NetworkManagement::IpHelper::{setter} as enable;
+                    fn read() {{ let _ = enable; }}
+                }}
+                mod tcp_statistics {{
+                    fn enroll() {{ let _ = windows_sys::Win32::NetworkManagement::IpHelper::{setter}; }}
+                }}
+            }} }}
+        "#
+        ));
+        assert!(scan.violations.keys().any(|key| key
+            .contains("winread\tnative\tplatform::windows::tcp_activity#read")
+            && key.ends_with(setter)));
+        assert!(!scan
+            .violations
+            .keys()
+            .any(|key| key.contains("tcp_statistics#enroll")));
+    }
+}
+
+#[test]
 fn w1_follows_grouped_imports_reexports_and_relative_aliases() {
     let scan = graph(
         r#"

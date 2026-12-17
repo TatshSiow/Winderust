@@ -31,7 +31,11 @@
 - If an enabled audio or network wake detector reports a failure, App Suspension waits for a successful observation
   before automatically suspending apps that use that detector. Affected rules show **Wake detection unavailable**
   when ready to suspend. Manual Suspend and existing resume signals remain available.
-- Network wake compares payload byte counts across two samples of the same IPv4 or IPv6 TCP connection.
+- Network wake requires usable payload counters for the same application path and TCP connection in both
+  samples. A failed table read keeps the last usable snapshot and pauses new automatic freezes for affected
+  rules. An intentionally skipped network read clears the baseline. An unavailable individual counter cannot
+  establish activity or bridge a gap. The next usable counter starts a new baseline for that connection.
+  [App Suspension replay](../benchmark/README.md#app-suspension-replay) covers observation demand and grace.
 - App Suspension shares one policy across power sources. Power-source changes preserve suspension grace, rule-owned
   freezes, and active thaw holds.
 - App Suspension uses the Priority Control order of Focus, Visible Window, and Background. A verified executable
