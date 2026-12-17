@@ -6,6 +6,56 @@ Keep machine-specific reports, raw results, and captures local under ignored
 methodology; retain hardware, build, settings, test conditions, and limitations
 alongside each local run.
 
+See the [performance contract](../docs/performance.md) for workloads and review thresholds.
+
+## Large process catalogs
+
+Use 64-bit Python 3.10 or newer from the repository root on Windows. Choose **trusted**
+local commit IDs. The runner builds and executes code from the supplied revisions.
+Fetch locked dependencies first. In a clean PowerShell session, set `$base` and
+`$candidate` to two distinct commits and run the following commands.
+
+```powershell
+py -3 benchmark/catalog.py $base $candidate --rounds 4 --passes 100
+py -3 benchmark/catalog.py $base $candidate --heap --rounds 2 --passes 10
+```
+
+The default uses the release profile. To shorten profiling builds, use the same
+`CARGO_PROFILE_RELEASE_LTO=off` and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` overrides
+on both sides and report them. Keep shipping-profile controls separate. `--debug`
+is for testing the fixture. `--build-only` prints each build directory. Use
+`--built` with those directories in place of revisions to separate compilation
+and measurement. Each output directory supports one run. Use
+`py -3 benchmark/catalog.py --summary <directory> <directory>` to emit per-round CSV
+including the median, range and nearest-rank P95/P99 for at least 100 samples.
+Keep the raw rows and build metadata in ignored `target/catalog/`.
+
+Each archive intercepts both controller entries before native acquisition. The
+test supplies 100, 500 and 1,000 synthetic process generations with Unicode paths.
+Thread Priority alternates full checks and focus changes in separate cases with
+0 or 16 nonmatching exclusions. A full check must submit every instance. The
+focus-only case must submit two claims. The count checks workload size. Exact
+identity and ordering are verified separately in the controller tests. For the historical
+path allocation comparison use the pre-migration commit `fa1c1272`. CPU Limiter
+matches the last of 1 or 16 rules, checks 50% targets and returns a controlled
+dispatch failure. The dispatched column reports selected targets from the failure
+snapshot for CPU Limiter and intercepted calls for Thread Priority. Both interceptors
+keep full targets observable to the optimizer. This includes failure reporting and
+excludes duty cycling.
+Run the [live comparison](../docs/development.md#cpu-limiter-mechanism-comparison)
+for verified effects and release.
+
+Ten passes warm each case. The runner reverses revision order on alternate rounds.
+The interval includes selection, coordination and status generation, excludes input
+construction and uses a simulated clock for focus deadlines. Report elapsed ns,
+test-thread cycles and summed process CPU ticks (100 ns units) separately. CPU
+accounting can be much coarser than a pass. A zero delta does not establish zero cost.
+Name matching may still use Windows comparisons. No live catalog, thread discovery
+or production mutation cost can be inferred. The heap build counts process-wide Rust
+allocation and resize requests, cumulative requested bytes and maximum live requested
+bytes during each pass, including retained Rust state. It excludes allocator overhead
+and native heaps. Compare only allocation fields from this build.
+
 ## CPU, allocation and I/O comparisons
 
 Use the same optimized profile and inputs for both revisions. Warm each

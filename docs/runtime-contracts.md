@@ -266,6 +266,11 @@ evidence lives in [Windows API reference](windows-api-reference.md); UI presenta
 
 ## Runtime observations
 
+Share evidence only within its documented generation, freshness and authorization scope.
+Name the invalidating event and the safe action for unavailable or stale evidence.
+Dashboard, preview, automation and command confirmation have independent lifetimes.
+[Measure acquisition and evaluation separately](performance.md#measurements).
+
 - Per-processor placement samples are complete-or-unavailable: invalid intervals never become zero load or shift
   processor indices. Counter regression, overflow, inconsistent idle deltas and zero-length intervals are
   unavailable; failed/empty captures clear the baseline and domain-size changes re-prime it.

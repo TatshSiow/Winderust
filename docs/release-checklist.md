@@ -17,6 +17,9 @@
    and signing material are absent from tracked files and release artifacts. If UI
    automation is unavailable, obtain the user's explicit smoke-test confirmation
    before tagging.
+   Review [runtime evidence](performance.md#certification) for affected workloads.
+   Record unresolved regressions and missing measurements. Milestone 9 certification
+   requires the three-checkpoint comparison and recovery evidence.
 4. Submit the release preparation through a [validated PR to `dev`](development.md#branch-workflow).
    Recheck the changelog against the merged `dev` and wait for CI to pass.
    Only with explicit release authorization, promote `dev` to `main` through a PR.
