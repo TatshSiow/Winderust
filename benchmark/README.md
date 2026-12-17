@@ -34,10 +34,14 @@ Each archive intercepts both controller entries before native acquisition. The
 test supplies 100, 500 and 1,000 synthetic process generations with Unicode paths.
 Thread Priority alternates full checks and focus changes in separate cases with
 0 or 16 nonmatching exclusions. A full check must submit every instance. The
-focus-only case must submit exactly the two changed targets. For the historical
+focus-only case must submit two claims. The count checks workload size. Exact
+identity and ordering are verified separately in the controller tests. For the historical
 path allocation comparison use the pre-migration commit `fa1c1272`. CPU Limiter
 matches the last of 1 or 16 rules, checks 50% targets and returns a controlled
-dispatch failure. This includes failure reporting and excludes duty cycling.
+dispatch failure. The dispatched column reports selected targets from the failure
+snapshot for CPU Limiter and intercepted calls for Thread Priority. Both interceptors
+keep full targets observable to the optimizer. This includes failure reporting and
+excludes duty cycling.
 Run the [live comparison](../docs/development.md#cpu-limiter-mechanism-comparison)
 for verified effects and release.
 

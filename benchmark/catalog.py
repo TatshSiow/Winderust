@@ -52,12 +52,15 @@ def build(parent, rev, instrument, debug):
     replace(control / "thread_priority.rs",
             r"^(    pub\(crate\) fn apply_policy_claim\([^{]+?-> Result<ThreadPriorityApplyOutcome, ProcessControlError> \{).*?^    \}",
             r"""\1
+        // Retain every field and temporary path even when the optimizer sees the test controller.
+        std::hint::black_box(&claim);
         crate::runtime::automation::tests::catalog::CALLS.with(|n| n.set(n.get()+1));
         Ok(ThreadPriorityApplyOutcome { unchanged_threads: 1, ..Default::default() })
     }""")
     replace(control / "cpu_limiter.rs",
             r"^(    pub\(crate\) fn replace_targets_with_inventory\([^{]+?-> Result<Vec<ProcessTargetKey>, String> \{).*?^    \}",
             r"""\1
+        std::hint::black_box(&targets);
         if targets.is_empty() { return Ok(Vec::new()); }
         assert!(targets.iter().all(|t| t.allowed_cpu_time_percent == 50));
         Err("benchmark stop".into())
@@ -87,6 +90,7 @@ def build(parent, rev, instrument, debug):
         "heap": instrument,
         "debug": debug,
         "fixture": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+        "runner": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "binary": str(exe),
         "sha256": hashlib.sha256(exe.read_bytes()).hexdigest(),
         "profile": {k: v for k, v in os.environ.items()
@@ -104,7 +108,7 @@ def build(parent, rev, instrument, debug):
 
 def run(dirs, passes, rounds):
     metadata = [json.loads((d / "build.json").read_text()) for d in dirs]
-    for key in ["profile", "debug", "heap", "compiler", "os", "cpu", "logical", "plan"]:
+    for key in ["profile", "runner", "debug", "heap", "compiler", "os", "cpu", "logical", "plan"]:
         if any(b[key] != metadata[0][key] for b in metadata[1:]):
             raise ValueError(f"Incompatible {key}")
     if len({b["fixture"] for b in metadata}) != 1:
