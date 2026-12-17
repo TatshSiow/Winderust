@@ -108,8 +108,17 @@ impl RuntimeCore {
             guard,
             cross_session,
             &mut self.action_log,
-            results,
+            &mut results,
         );
+        let efficiency = self
+            .priority_control
+            .efficiency_mode
+            .finish_deferred_releases(
+                &self.priority_efficiency_controller,
+                efficiency,
+                results.release,
+                &mut self.action_log,
+            );
         process.waiting_for_power_source = process_waiting;
         (efficiency, process)
     }

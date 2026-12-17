@@ -370,6 +370,32 @@ impl EfficiencyModeManager {
         status
     }
 
+    pub(crate) fn finish_deferred_releases(
+        &mut self,
+        controller: &PriorityEfficiencyController<impl PriorityEfficiencyPlatform>,
+        status: EfficiencyModeSnapshot,
+        summary: Option<PriorityEfficiencyReleaseSummary>,
+        action_log: &mut ActionLog,
+    ) -> EfficiencyModeSnapshot {
+        let Some(summary) = summary else {
+            return status;
+        };
+        if status.enabled {
+            self.record_policy_release(
+                summary,
+                action_log,
+                "efficiency_mode.release_reason_no_longer_matches",
+            );
+        } else {
+            Self::record_release_summary(
+                summary,
+                action_log,
+                "efficiency_mode.release_reason_feature_disabled",
+            );
+        }
+        self.with_release_status(controller, status)
+    }
+
     fn record_policy_release(
         &mut self,
         summary: PriorityEfficiencyReleaseSummary,

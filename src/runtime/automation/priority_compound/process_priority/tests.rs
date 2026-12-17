@@ -22,9 +22,9 @@ fn uncertain_handoff_and_direct_priority_checks_retry_without_auto_exclusion() {
         target.creation_time = 1;
         // First consume a failed handoff without a second acquisition. Subsequent
         // eligible passes use the ordinary apply path against the same instance.
-        let mut results = ProcessPriorityResults::new();
+        let mut results = ProcessPriorityResults::default();
         if attempt == 0 {
-            results.insert(
+            results.completed.insert(
                 process_priority_target_key(&target),
                 Err(ProcessControlError::IdentityUnavailable(
                     "unverified".into(),
@@ -40,7 +40,7 @@ fn uncertain_handoff_and_direct_priority_checks_retry_without_auto_exclusion() {
             &ProcessGuardSettings::default(),
             true,
             &mut log,
-            results,
+            &mut results,
         );
         assert!(manager.failure_suppression.is_empty());
         assert!(status.auto_excluded_processes.is_empty());
@@ -59,13 +59,70 @@ fn uncertain_handoff_and_direct_priority_checks_retry_without_auto_exclusion() {
 }
 
 #[test]
+fn an_already_suppressed_path_cannot_replay_a_changed_shadow_on_release() {
+    use crate::control::priority_efficiency::{
+        BlockedHandoffFixture, EfficiencyModeClaim, PriorityClassValue,
+    };
+    let mut fixture = BlockedHandoffFixture::new();
+    let controller = fixture.controller();
+    let guard = ProcessGuardSettings::default();
+    let path = r"C:\Apps\app7.exe";
+    let mut target = prepared_target(7, path);
+    target.process_name = "app7.exe".into();
+    target.creation_time = 1;
+    let mut old = priority_claim(&target, &guard);
+    old.priority = PriorityClassValue::BelowNormal;
+    controller
+        .apply_efficiency_claim(
+            EfficiencyModeClaim {
+                target: old.target.clone(),
+                owner: ControlOwner::EfficiencyMode,
+                ignore_timer_resolution: false,
+            },
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        controller.apply_priority_claim(old, false),
+        Ok(ProcessPropertyApplyOutcome::Shadowed)
+    );
+    let mut manager = ProcessPriorityManager::default();
+    manager.failure_suppression.suppress_process_failure(path);
+    let plan = ProcessPriorityPlan::new(Selection::Ready {
+        targets: vec![target],
+        scanned_processes: 1,
+    });
+    let mut results = ProcessPriorityResults::default();
+    ProcessPriorityHandoff {
+        manager: &manager,
+        plan: &plan,
+        results: &mut results,
+    }
+    .release_efficiency_mode(controller, &BTreeSet::new(), Some((&guard, false)));
+    assert!(results.completed.is_empty());
+    assert_eq!(results.deferred.len(), 1);
+    let status = manager.apply_plan(
+        controller,
+        plan,
+        &guard,
+        false,
+        &mut ActionLog::default(),
+        &mut results,
+    );
+    assert_eq!(status.skipped_processes, 1);
+    assert_eq!(status.adjusted_processes, 0);
+    assert_eq!(results.release.unwrap().restored_processes, 1);
+}
+
+#[test]
 fn completed_handoff_is_reported_even_if_subsequent_suppression_is_present() {
     let path = r"C:\Apps\test.exe";
     let target = prepared_target(8, path);
-    let results = ProcessPriorityResults::from([(
+    let mut results = ProcessPriorityResults::default();
+    results.completed.insert(
         process_priority_target_key(&target),
         Ok(ProcessPropertyApplyOutcome::Applied),
-    )]);
+    );
     let mut manager = ProcessPriorityManager::default();
     manager.failure_suppression.suppress_process_failure(path);
     let mut action_log = ActionLog::new(8);
@@ -78,7 +135,7 @@ fn completed_handoff_is_reported_even_if_subsequent_suppression_is_present() {
         &ProcessGuardSettings::default(),
         true,
         &mut action_log,
-        results,
+        &mut results,
     );
     assert_eq!(status.skipped_processes, 0);
     let entries = action_log.entries();
