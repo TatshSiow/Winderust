@@ -939,10 +939,6 @@ pub fn same_executable_path(left: &Path, right: &Path) -> bool {
     WindowsIdentity.same_path(left, right)
 }
 
-pub(crate) fn unicode_case_match(left: &str, right: &str) -> bool {
-    crate::platform::windows::executable_identity::unicode_case_match(left, right)
-}
-
 pub(crate) fn same_executable_name(left: &str, right: &str) -> bool {
     WindowsIdentity.same_name(left, right)
 }

@@ -7,7 +7,10 @@ use std::{
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    config::{CpuAllocationRule, CpuAllocationSettings, ExecutableSelector, ProcessGuardSettings},
+    config::{
+        normalize_path_slashes, CpuAllocationRule, CpuAllocationSettings, ExecutableIdentity,
+        ExecutableSelector, ProcessGuardSettings,
+    },
     control::{
         cpu_allocation::{
             CpuAllocationApplyError, CpuAllocationApplyOutcome, CpuAllocationClaim,
@@ -17,17 +20,15 @@ use crate::{
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessTargetKey},
     },
     cpu_topology::{CpuSelection, CpuTopology, ProcessorId},
-    features::priority_control::PriorityProcessTier,
     features::record_process_mutation_failure,
-    foreground::{
-        process_executable_path, process_failure_key, process_list::unicode_case_match,
-        process_session_id,
-    },
     rules::{
         execution_failure_suppression_threshold, ExecutionFailureTracker, ExecutionSuppression,
     },
     runtime::observations::CycleObservations,
 };
+
+mod selection;
+use selection::Selection;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CpuAllocationSnapshot {
@@ -144,179 +145,40 @@ impl CpuAllocationManager {
         let (mode, action_log_feature) = allocation;
         self.action_log_feature = action_log_feature;
         self.status_after_release = None;
-        if !automation_enabled {
-            return self.disabled_snapshot(
-                coordinator,
-                owner,
-                false,
-                "automation disabled",
-                action_log,
-            );
-        }
-
-        if !settings.enabled {
-            return self.disabled_snapshot(
-                coordinator,
-                owner,
-                false,
-                &format!("{} disabled", self.feature_label()),
-                action_log,
-            );
-        }
-
-        let enabled_process_names = enabled_rule_process_names(&settings.rules);
-        let enabled_patterns = settings
-            .rules
-            .iter()
-            .filter_map(|rule| match &rule.selector {
-                ExecutableSelector::NamePattern {
-                    executable_name_pattern,
-                } if cpu_allocation_rule_is_active(rule) => Some(executable_name_pattern),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let unicode_process_names = enabled_process_names
-            .iter()
-            .map(String::as_str)
-            .filter(|name| !name.is_ascii())
-            .collect::<Vec<_>>();
-        if enabled_process_names.is_empty() && enabled_patterns.is_empty() {
-            let reason = format!("no {} rules configured", self.feature_label());
-            return self.disabled_snapshot(coordinator, owner, true, &reason, action_log);
-        }
-
-        let (needs_foreground, needs_visible_windows) =
-            cpu_allocation_observation_requirements(&settings.rules);
-        let foreground_process_id = needs_foreground
-            .then(|| observations.foreground_process_id())
-            .flatten();
-        if needs_foreground && foreground_process_id.is_none() {
-            return self.paused_snapshot(
-                coordinator,
-                owner,
-                "foreground app is unknown",
-                None,
-                action_log,
-            );
-        }
-
-        let visible_window_process_ids = if needs_visible_windows {
-            let Ok(process_ids) = observations.visible_window_process_ids() else {
-                return self.paused_snapshot(
+        let (targets, scanned_processes) = match selection::select(
+            settings,
+            soft_reservations,
+            process_guard,
+            mode,
+            automation_enabled,
+            allow_cross_session_process_control,
+            observations,
+        ) {
+            Selection::AutomationDisabled => {
+                return self.disabled_snapshot(
                     coordinator,
                     owner,
-                    "visible windows are unavailable",
-                    None,
-                    action_log,
-                );
-            };
-            Some(process_ids)
-        } else {
-            None
-        };
-
-        let current_process_id = std::process::id();
-        let Some(current_session_id) = observations.current_session_id() else {
-            return self.paused_snapshot(
-                coordinator,
-                owner,
-                "current Windows session is unknown",
-                None,
-                action_log,
-            );
-        };
-
-        let processes = match observations.processes() {
-            Ok(processes) => processes,
-            Err(err) => {
-                return self.paused_snapshot(
-                    coordinator,
-                    owner,
-                    "process list unavailable",
-                    Some(err),
+                    false,
+                    "automation disabled",
                     action_log,
                 );
             }
+            Selection::FeatureDisabled => {
+                let reason = format!("{} disabled", self.feature_label());
+                return self.disabled_snapshot(coordinator, owner, false, &reason, action_log);
+            }
+            Selection::NoRules => {
+                let reason = format!("no {} rules configured", self.feature_label());
+                return self.disabled_snapshot(coordinator, owner, true, &reason, action_log);
+            }
+            Selection::Paused(reason, error) => {
+                return self.paused_snapshot(coordinator, owner, reason, error, action_log);
+            }
+            Selection::Ready {
+                targets,
+                scanned_processes,
+            } => (targets, scanned_processes),
         };
-
-        let foreground_executable_path =
-            foreground_process_id.and_then(|id| observations.foreground_path_in(&processes, id));
-        if needs_foreground && foreground_executable_path.is_none() {
-            return self.paused_snapshot(
-                coordinator,
-                owner,
-                "foreground app is unknown",
-                None,
-                action_log,
-            );
-        }
-        let scanned_processes = processes.len();
-        let visible_processes = visible_window_process_ids
-            .map(|owners| observations.visible_apps_for_owners(&processes, owners));
-        let mut targets = Vec::new();
-        for (index, process) in processes.iter().enumerate() {
-            let allow_guard_exception = !process_guard.is_enabled(&process.name);
-            if process.id == 0
-                || process.is_critical != Some(false)
-                || process.id == current_process_id
-                || process_guard.excludes(&process.name)
-                || (!process.can_set_information && !allow_guard_exception)
-                || (!process_name_may_match(
-                    &enabled_process_names,
-                    &unicode_process_names,
-                    &process.name,
-                ) && !enabled_patterns
-                    .iter()
-                    .any(|pattern| pattern.matches(&process.name, &ExecutableObservations)))
-            {
-                continue;
-            }
-
-            if !allow_cross_session_process_control
-                && process_session_id(process.id) != Some(current_session_id)
-            {
-                continue;
-            }
-
-            let Some(executable_path) = process_executable_path(process) else {
-                continue;
-            };
-            if soft_reservations.iter().any(|rule| {
-                rule.selector
-                    .matches_path(&executable_path, &ExecutableObservations)
-            }) {
-                continue;
-            }
-            if allow_guard_exception && !process_guard.allows_listed_path(&executable_path) {
-                continue;
-            }
-            let Some(creation_time) = process.creation_time else {
-                continue;
-            };
-
-            if let Some(rule) = matching_rule(&settings.rules, &executable_path) {
-                let (foreground, visible_window) = observations.process_window_flags(
-                    index,
-                    process,
-                    &executable_path,
-                    foreground_process_id,
-                    foreground_executable_path.as_deref(),
-                    visible_processes.as_deref(),
-                );
-                let selection = cpu_allocation_rule_selection(rule, foreground, visible_window);
-                if selection.is_empty() {
-                    continue;
-                }
-                targets.push(CpuAllocationTarget {
-                    process_id: process.id,
-                    process_name: process.name.clone(),
-                    executable_path: executable_path.to_string_lossy().into_owned(),
-                    mode,
-                    selection: selection.clone(),
-                    creation_time,
-                });
-            }
-        }
 
         if targets.is_empty() && !coordinator.needs_topology_observation() {
             return self
@@ -411,7 +273,7 @@ impl CpuAllocationManager {
             .iter()
             .chain(&background)
             .chain(&foreground)
-            .map(|target| process_failure_key(&target.executable_path))
+            .map(|target| normalize_path_slashes(&target.executable_path).into_owned())
             .collect();
         self.failure_suppression.retain_keys(&active_target_names);
         let generation = background
@@ -431,7 +293,7 @@ impl CpuAllocationManager {
             .is_none_or(|deadline| Instant::now() >= deadline)
             && !foreground.iter().any(|target| {
                 self.failure_suppression
-                    .is_key_suppressed(&process_failure_key(&target.executable_path))
+                    .is_key_suppressed(normalize_path_slashes(&target.executable_path).as_ref())
             });
         let mut inventory = CpuSetInventory::default();
         let desired_keys = targets
@@ -1342,11 +1204,11 @@ fn process_name_may_match(
     if process_name.is_ascii() {
         unicode_names
             .iter()
-            .any(|name| unicode_case_match(name, process_name))
+            .any(|name| ExecutableObservations.same_name(name, process_name))
     } else {
         names
             .iter()
-            .any(|name| unicode_case_match(name, process_name))
+            .any(|name| ExecutableObservations.same_name(name, process_name))
     }
 }
 
@@ -1383,29 +1245,6 @@ pub(crate) fn rule_needs_foreground(rule: &CpuAllocationRule) -> bool {
     cpu_allocation_rule_is_active(rule)
         && (rule.focus_selection != rule.visible_window_selection
             || rule.focus_selection != rule.background_selection)
-}
-
-fn cpu_allocation_observation_requirements(rules: &[CpuAllocationRule]) -> (bool, bool) {
-    let mut needs_foreground = false;
-    for rule in rules.iter().filter(|rule| rule_needs_foreground(rule)) {
-        needs_foreground = true;
-        if rule.visible_window_selection != rule.background_selection {
-            return (true, true);
-        }
-    }
-    (needs_foreground, false)
-}
-
-fn cpu_allocation_rule_selection(
-    rule: &CpuAllocationRule,
-    foreground: bool,
-    visible_window: bool,
-) -> &CpuSelection {
-    PriorityProcessTier::from_flags(foreground, visible_window).select(
-        &rule.focus_selection,
-        &rule.visible_window_selection,
-        &rule.background_selection,
-    )
 }
 
 #[cfg(test)]
@@ -1512,55 +1351,6 @@ mod tests {
             "different.exe"
         ));
         assert!(matching_rule(&rules, Path::new(r"D:\Other\éditeur.exe")).is_none());
-    }
-
-    #[test]
-    fn cpu_allocation_rule_prefers_focus_then_visible_window_then_background() {
-        let rule = CpuAllocationRule {
-            enabled: true,
-            selector: r"C:\Apps\Worker\worker.exe".into(),
-            focus_selection: crate::cpu_topology::test_selection(0b001),
-            visible_window_selection: crate::cpu_topology::test_selection(0b010),
-            background_selection: crate::cpu_topology::test_selection(0b100),
-        };
-
-        assert_eq!(
-            cpu_allocation_rule_selection(&rule, true, true)
-                .resolve_group_zero(&crate::cpu_topology::test_topology())
-                .unwrap(),
-            0b001
-        );
-        assert_eq!(
-            cpu_allocation_rule_selection(&rule, false, true)
-                .resolve_group_zero(&crate::cpu_topology::test_topology())
-                .unwrap(),
-            0b010
-        );
-        assert_eq!(
-            cpu_allocation_rule_selection(&rule, false, false)
-                .resolve_group_zero(&crate::cpu_topology::test_topology())
-                .unwrap(),
-            0b100
-        );
-    }
-
-    #[test]
-    fn cpu_allocation_observations_are_required_only_when_tiers_differ() {
-        for (focus, visible, background, expected) in [
-            (1, 1, 1, (false, false)),
-            (2, 1, 1, (true, false)),
-            (1, 1, 2, (true, true)),
-            (2, 1, 2, (true, true)),
-        ] {
-            let rule = CpuAllocationRule {
-                enabled: true,
-                selector: r"C:\Apps\Worker\worker.exe".into(),
-                focus_selection: crate::cpu_topology::test_selection(focus),
-                visible_window_selection: crate::cpu_topology::test_selection(visible),
-                background_selection: crate::cpu_topology::test_selection(background),
-            };
-            assert_eq!(cpu_allocation_observation_requirements(&[rule]), expected);
-        }
     }
 
     #[test]
