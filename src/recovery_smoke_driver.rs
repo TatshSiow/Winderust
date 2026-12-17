@@ -44,6 +44,7 @@ fn run_clean_exit_parent(fixture: CleanExit) -> Result<(), String> {
     settings.general.allow_cross_session_process_control = false;
     let runtime = RuntimeHandle::start(RuntimeStartup {
         report_active_plan_read_error: crate::report_active_plan_read_error,
+        report_suspension_cleanup_error: crate::report_suspension_cleanup_error,
         settings: &RuntimeSettingsSnapshot {
             runtime_revision: SettingsRevision::initial(),
             persisted_revision: SettingsRevision::initial(),

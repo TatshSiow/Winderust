@@ -81,6 +81,10 @@ $cpuAllocation = @(
     'src/runtime/automation/static_placement.rs', 'src/runtime/automation/placement_generation.rs',
     'src/runtime/automation/placement_generation'
 )
+$cpuLimiter = @(
+    'src/features/cpu_control/cpu_limiter.rs', 'src/features/cpu_control/cpu_limiter',
+    'src/runtime/automation/cpu_limiter.rs', 'src/runtime/automation/cpu_limiter'
+)
 $adaptiveEngine = @(
     'src/features/cpu_control/adaptive_engine_process.rs', 'src/features/cpu_control/adaptive_engine_process',
     'src/runtime/automation/adaptive_engine.rs', 'src/runtime/automation/adaptive_engine'
@@ -396,7 +400,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'legacy CPU allocation feature mutation or restore owner' `
     -Pattern 'SetProcessAffinityMask|SetProcessDefaultCpuSets|record_(?:affinity|cpu_sets)_change|previous_(?:affinity|cpu_sets)|applied_(?:affinity|cpu_sets)|adjusted_process_ids|struct AffinityAdjustment|struct AdjustedProcess' `
-    -Paths ($cpuAllocation + @('src/features/cpu_control/cpu_limiter.rs') + $adaptiveEngine)
+    -Paths ($cpuAllocation + $cpuLimiter + $adaptiveEngine)
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'Job Object information' `
@@ -465,11 +469,10 @@ Assert-SourceMatchCount `
 Assert-NoSourceMatch `
     -Boundary 'CPU Limiter policy uses only the typed thread-suspension adapter' `
     -Pattern '(?:PssCaptureSnapshot|PssWalkSnapshot|SuspendThread|ResumeThread)\s*\(' `
-    -Paths @(
+    -Paths ($cpuLimiter + @(
         'src/control/cpu_limiter.rs',
-        'src/control/cpu_limiter/thread_fallback.rs',
-        'src/features/cpu_control/cpu_limiter.rs'
-    )
+        'src/control/cpu_limiter/thread_fallback.rs'
+    ))
 
 Assert-NoSourceMatch `
     -Boundary 'CPU Limiter controller owns timing without raw Win32' `

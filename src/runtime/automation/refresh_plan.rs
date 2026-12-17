@@ -420,7 +420,9 @@ impl RefreshPlan {
         }
         if self.cpu_limiter_release_pending
             || (self.source.cpu_limiter_active
-                && crate::cpu_limiter::requires_foreground_observation(&settings.cpu_limiter))
+                && crate::features::cpu_control::cpu_limiter::requires_foreground_observation(
+                    &settings.cpu_limiter,
+                ))
         {
             scheduler.schedule_now(RefreshDomain::CpuLimiter, now);
         }

@@ -1,4 +1,5 @@
 use super::adaptive_engine::{focus_and_launch_profile_eligible, focus_process_priority_eligible};
+use super::cpu_limiter::{AffinityLimiter, AffinityLimiterCycle, DutyLimiterCycle};
 use super::static_placement::StaticPlacements;
 use super::*;
 use crate::features::watchdog::sleep_prevention::SleepPreventionEnvironment;
@@ -26,10 +27,7 @@ use crate::{
         },
         process::{ProcessControlError, ProcessControlTarget},
     },
-    features::cpu_control::cpu_limiter::{
-        has_affinity_rules, has_duty_cycle_limits, AffinityLimiter, AffinityLimiterCycle,
-        DutyLimiterCycle,
-    },
+    features::cpu_control::cpu_limiter::{has_affinity_rules, has_duty_cycle_limits},
     foreground::{list_process_ids, process_count_label, ProcessInfo},
 };
 use std::{collections::BTreeSet, path::PathBuf};
@@ -240,7 +238,9 @@ impl RuntimeCore {
             priority_control: Default::default(),
             priority_checks: None,
             app_suspension_manager: Default::default(),
-            app_suspension_controller: Default::default(),
+            app_suspension_controller: Arc::new(Mutex::new(SuspensionController::windows(
+                shared.report_suspension_cleanup_error,
+            ))),
             last_app_suspension_shell_user_intent: None,
             static_placement: StaticPlacements::default(),
             cpu_allocation_coordinator: Default::default(),

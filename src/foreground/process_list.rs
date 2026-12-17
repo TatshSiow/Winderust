@@ -924,16 +924,6 @@ pub(crate) fn executable_grouping_key(path: &Path) -> Cow<'_, OsStr> {
     }
 }
 
-pub(crate) fn power_profile_executable_path_key(path: &str) -> Cow<'_, str> {
-    let normalized = normalize_path_slashes(path);
-    // Preserve verbatim paths, including spellings that normalize to the verbatim prefix.
-    if normalized.starts_with(r"\\?\") {
-        Cow::Borrowed(path)
-    } else {
-        normalized
-    }
-}
-
 // Native executable paths preserve literal filename whitespace.
 pub fn same_executable_path(left: &Path, right: &Path) -> bool {
     WindowsIdentity.same_path(left, right)

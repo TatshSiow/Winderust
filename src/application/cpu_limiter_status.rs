@@ -5,9 +5,9 @@ use rust_i18n::t;
 
 use crate::{
     config::{CpuLimiterRule, CpuLimiterSettings},
-    control::cpu_limiter::CpuLimiterActivation,
-    features::cpu_control::cpu_limiter::{
-        matching_rule, CpuLimiterAffinityStatus, CpuLimiterSnapshot,
+    features::cpu_control::cpu_limiter::matching_rule,
+    process_values::cpu_limiter::{
+        CpuLimiterActivation, CpuLimiterAffinityStatus, CpuLimiterSnapshot,
     },
 };
 
@@ -61,7 +61,12 @@ fn rule_owns_path(settings: &CpuLimiterSettings, rule: &CpuLimiterRule, path: &s
     let path = Path::new(path);
     rule.selector.matches_path(path, &WindowsIdentity)
         && (rule.selector.exact_path().is_some()
-            || matching_rule(settings, path).is_some_and(|winner| std::ptr::eq(winner, rule)))
+            || matching_rule(
+                settings,
+                path,
+                &crate::runtime::observations::ExecutableObservations,
+            )
+            .is_some_and(|winner| std::ptr::eq(winner, rule)))
 }
 
 fn matching_affinity_statuses<'a>(

@@ -3941,6 +3941,7 @@ fn unrelated_wakes_preserve_periodic_power_plan_checks() {
 fn shared_automation_state(settings: Settings) -> SharedAutomationState {
     SharedAutomationState {
         report_active_plan_read_error: |_| {},
+        report_suspension_cleanup_error: |_, _| {},
         state: Mutex::new(AutomationWorkerState {
             settings: Arc::new(settings),
             runtime_revision: SettingsRevision::initial(),

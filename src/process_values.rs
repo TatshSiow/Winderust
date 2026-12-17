@@ -7,6 +7,8 @@ use std::{
     time::Instant,
 };
 
+pub(crate) mod cpu_limiter;
+
 /// A comparison key for one process generation. It grants no permission to act.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ProcessTargetKey {

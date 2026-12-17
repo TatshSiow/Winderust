@@ -1,3 +1,4 @@
+use crate::process_values::cpu_limiter::CpuLimiterActivation;
 use std::{
     collections::{BTreeMap, BTreeSet},
     panic::{catch_unwind, AssertUnwindSafe},
@@ -68,6 +69,18 @@ pub(crate) enum CpuLimiterTargetError {
 }
 
 impl CpuLimiterTargetError {
+    pub(crate) fn is_target_failure(&self) -> bool {
+        match self {
+            Self::Job(SuspensionError::Recovery(_) | SuspensionError::IdentityUnavailable(_))
+            | Self::Recovery(_) => false,
+            Self::Process(cause) if !cause.is_target_failure() => false,
+            Self::Rollback { cause, rollback } => {
+                cause.is_target_failure() || rollback.is_target_failure()
+            }
+            _ => self.should_report(),
+        }
+    }
+
     pub(crate) fn is_access_denied(&self) -> bool {
         match self {
             Self::Job(SuspensionError::AccessDenied)
@@ -119,13 +132,6 @@ impl CpuLimiterBackend {
     fn is_job(&self) -> bool {
         matches!(self, Self::Job)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CpuLimiterActivation {
-    Job(u8),
-    AncestorJob(u8),
-    ThreadFallback(u8),
 }
 
 pub(crate) enum CpuLimiterTargetObservation {

@@ -34,7 +34,7 @@ use backend::{
 };
 use features::{
     advanced_controls::timer_resolution,
-    cpu_control::{adaptive_engine_process, cpu_allocation, cpu_limiter},
+    cpu_control::{adaptive_engine_process, cpu_allocation},
     watchdog::{app_suspension, sleep_prevention},
 };
 
@@ -53,6 +53,13 @@ fn report_recovery(event: crash_recovery::RecoveryDiagnostic<'_>) {
             backend::diagnostics::event("recovery.transport.late_result", message)
         }
     }
+}
+
+fn report_suspension_cleanup_error(pid: u32, error: &process_values::SuspensionError) {
+    backend::diagnostics::error(
+        "process.suspension.cleanup_failed",
+        format_args!("Suspension cleanup failed for process {pid}: {error}"),
+    );
 }
 
 fn report_active_plan_read_error(error: &str) {
@@ -95,7 +102,10 @@ fn main() {
         return;
     }
     #[cfg(feature = "runtime-benchmark")]
-    if runtime::benchmark::run_if_requested(report_active_plan_read_error) {
+    if runtime::benchmark::run_if_requested(
+        report_active_plan_read_error,
+        report_suspension_cleanup_error,
+    ) {
         return;
     }
     if std::env::args_os().any(|argument| argument == "--cpui-preview") {
@@ -206,6 +216,7 @@ fn main() {
         runtime::automation::RuntimeStartup {
             settings: &runtime_settings,
             report_active_plan_read_error,
+            report_suspension_cleanup_error,
         },
     ));
 

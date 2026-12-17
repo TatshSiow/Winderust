@@ -135,12 +135,8 @@ fn trace_shared_visibility_after_owner_path_lookup_recovers() {
 #[test]
 fn recovered_visibility_drives_cpu_and_trim_across_focus_changes() {
     use crate::{
-        config::PriorityChildProtectionSettings,
-        features::{
-            cpu_control::cpu_limiter::CpuLimiterManager, priority_control::PriorityProcessTier,
-        },
-        foreground::is_foreground_process,
-        runtime::automation::memory_trim::MemoryTrimManager,
+        config::PriorityChildProtectionSettings, features::priority_control::PriorityProcessTier,
+        foreground::is_foreground_process, runtime::automation::memory_trim::MemoryTrimManager,
     };
 
     let mut rows = vec![
@@ -247,7 +243,10 @@ fn recovered_visibility_drives_cpu_and_trim_across_focus_changes() {
                 expected.0
             );
             assert_eq!(
-                CpuLimiterManager::test_allowed_cpu_time(focus_flag, visible_flag),
+                crate::features::cpu_control::cpu_limiter::tests::test_allowed_cpu_time(
+                    focus_flag,
+                    visible_flag
+                ),
                 Some(expected.1)
             );
         }

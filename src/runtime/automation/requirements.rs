@@ -340,6 +340,7 @@ pub(super) fn cpu_limiter_policy_varies_by_source(settings: &Settings) -> bool {
             && !crate::features::cpu_control::cpu_limiter::same_limit_policy(
                 &settings.cpu_limiter,
                 &battery.cpu_limiter,
+                &crate::runtime::observations::ExecutableObservations,
             ))
 }
 
@@ -629,7 +630,9 @@ fn foreground_process_work_required(settings: &Settings) -> bool {
         || cpu_sets_soft_needs_foreground(settings)
         || processor_affinity_hard_needs_foreground(settings)
         || (settings.cpu_limiter.enabled
-            && crate::cpu_limiter::requires_foreground_observation(&settings.cpu_limiter))
+            && crate::features::cpu_control::cpu_limiter::requires_foreground_observation(
+                &settings.cpu_limiter,
+            ))
 }
 
 pub(super) fn event_driven_process_work_required(settings: &Settings) -> bool {
