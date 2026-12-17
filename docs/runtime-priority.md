@@ -59,9 +59,13 @@
   Process Priority schedule. Paused observations, uncertain ownership and pending releases prevent early
   handoff. A stale Process Priority release can suppress another target on the same path, so it also disables
   early handoff. Later targets on a shared executable path keep their normal suppression checks.
-  If identity evidence is unavailable during handoff, the old shadowed priority expires. A release retry
-  restores the verified baseline unless another claim has taken precedence. Applying the replacement
-  requires a fresh policy pass with the current session and process safeguards.
+  The old shadowed priority expires if the controller cannot open and verify the process or if either
+  priority read before the write fails, including the recheck after the recovery helper acknowledges
+  Begin. If policy preserves the baseline, the old claim also expires even when restoration fails.
+  A release retry restores the baseline only while ownership is verified and no other claim takes
+  precedence. A replacement requires a fresh policy pass subject
+  to session checks, process safeguards and failure suppression. A failed readback after a write
+  follows the existing compensation and recovery rules.
 - Efficiency Mode uses the same explicit Foreground Detection and Visible Window Detection layers as Priority
   Control. Foreground Detection defaults on, Visible Window Detection defaults off, and each layer owns an
   Enabled/Disabled Efficiency Mode default. Automatic targeting always uses the shared process exclusions. Custom
