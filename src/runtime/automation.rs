@@ -59,7 +59,6 @@ use crate::{
     },
     cpu_limiter::{CpuLimiterManager, CpuLimiterSnapshot},
     dashboard_metrics::IoUsageMonitor,
-    dynamic_priority_boost::{DynamicPriorityBoostManager, DynamicPriorityBoostSnapshot},
     features::power_plan_control::by_running_app::{ByRunningAppManager, ByRunningAppSnapshot},
     features::power_plan_control::ByCpuLoadScheduler,
     features::watchdog::{
@@ -78,9 +77,6 @@ use crate::{
         cursor_is_shell_window, cursor_process, cursor_process_id, same_executable_path,
         shell_window_mouse_pressed, ProcessActionTarget, ProcessActionTargetError,
     },
-    gpu_priority::{GpuPriorityManager, GpuPrioritySnapshot},
-    io_priority::{IoPriorityManager, IoPrioritySnapshot},
-    memory_priority::{MemoryPriorityManager, MemoryPrioritySnapshot},
     memory_trim_values::MemoryTrimSnapshot,
     metric_values::{CpuUsageSnapshot, IoUsageSnapshot},
     platform::windows::local_clock::ByTimeClock,
@@ -103,16 +99,19 @@ use crate::{
         scheduler::{RefreshDomain, RefreshSchedule, RefreshScheduler, SchedulerEvent},
     },
     self_power::SelfPowerRetryWatcher,
-    thread_priority::{ThreadPriorityManager, ThreadPrioritySnapshot},
     timer_resolution::{TimerResolutionManager, TimerResolutionSnapshot},
     tray::{self, TrayVisibilityWatcher},
     windows_events::{WindowsAutomationEvent, WindowsEventWatcher, WindowsEventWatcherMode},
 };
 
 mod by_time;
+mod dynamic_priority_boost;
+mod gpu_priority;
 mod instance_balancing;
 mod instance_limits;
+mod io_priority;
 mod keep_running;
+mod memory_priority;
 mod memory_trim;
 pub(crate) mod priority_compound;
 use priority_compound::{
@@ -120,16 +119,25 @@ use priority_compound::{
     process_priority::{ProcessPriorityManager, ProcessPrioritySnapshot},
 };
 mod priority_dispatch;
+mod priority_failures;
 mod priority_plan;
+mod priority_reconciliation;
 mod refresh_plan;
 mod requirements;
 mod runner;
 mod source_policy;
 mod status;
+pub(crate) mod thread_priority;
 mod wake;
 mod wake_schedule;
 
+use dynamic_priority_boost::{DynamicPriorityBoostManager, DynamicPriorityBoostSnapshot};
+#[cfg(test)]
+pub(crate) use gpu_priority::tests::{gpu_restriction_entries, gpu_skip_entries};
+use gpu_priority::{GpuPriorityManager, GpuPrioritySnapshot};
 pub(crate) use instance_balancing::{InstanceBalancingDetail, InstanceBalancingSnapshot};
+use io_priority::{IoPriorityManager, IoPrioritySnapshot};
+use memory_priority::{MemoryPriorityManager, MemoryPrioritySnapshot};
 use memory_trim::MemoryTrimManager;
 use priority_dispatch::PriorityDispatch;
 use priority_plan::PriorityPlan;
@@ -138,6 +146,7 @@ use requirements::*;
 use runner::*;
 use source_policy::SourcePolicy;
 use status::*;
+use thread_priority::{ThreadPriorityManager, ThreadPrioritySnapshot};
 use wake::*;
 use wake_schedule::WakeSchedule;
 

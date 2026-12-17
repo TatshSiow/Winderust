@@ -18,10 +18,10 @@ use crate::{
     runtime::observations::CycleObservations,
 };
 
+use super::super::priority_failures::{check_process_suppression, PriorityFailures};
 use crate::features::priority_control::{
-    failures::{check_process_suppression, retain_active_paths, PriorityFailures},
     process_priority::{count_release_failure, handoff_candidates, select, ProcessPriorityTarget},
-    Selection,
+    retain_active_paths, Selection,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

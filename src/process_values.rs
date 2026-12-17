@@ -118,6 +118,40 @@ pub fn same_process_name(left: &str, right: &str) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DynamicPriorityBoostState {
+    Enabled,
+    Disabled,
+}
+
+impl DynamicPriorityBoostState {
+    pub(crate) fn from_disabled(disabled: bool) -> Self {
+        if disabled {
+            Self::Disabled
+        } else {
+            Self::Enabled
+        }
+    }
+
+    pub(crate) fn disabled(self) -> bool {
+        matches!(self, Self::Disabled)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IoPriorityPreservation {
+    Exact,
+    PreserveHigher,
+    PreserveLower,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GpuPriorityPreservation {
+    Exact,
+    PreserveHigher,
+    PreserveLower,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PriorityClassValue {
     Idle,
     BelowNormal,
@@ -171,4 +205,25 @@ pub(crate) enum PriorityClassPreservation {
     LowerKnownClass,
     PreserveHigher,
     PreserveLower,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MemoryPriorityPreservation {
+    Exact,
+    PreserveHigher,
+    PreserveLower,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ThreadPriorityPreservation {
+    Exact,
+    PreserveHigher,
+    PreserveLower,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ThreadPriorityApplyOutcome {
+    pub(crate) applied_threads: usize,
+    pub(crate) unchanged_threads: usize,
+    pub(crate) preserved_threads: usize,
 }

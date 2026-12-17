@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use super::ProcessInstance;
 
 #[derive(Default)]
-pub(super) struct RestrictedProcesses {
+pub(crate) struct RestrictedProcesses {
     by_pid: BTreeMap<u32, RestrictedInstance>,
 }
 
@@ -14,7 +14,7 @@ struct RestrictedInstance {
 }
 
 impl RestrictedProcesses {
-    pub(super) fn remember(&mut self, (pid, created): ProcessInstance) {
+    pub(crate) fn remember(&mut self, (pid, created): ProcessInstance) {
         self.by_pid.insert(
             pid,
             RestrictedInstance {
@@ -24,7 +24,7 @@ impl RestrictedProcesses {
         );
     }
 
-    pub(super) fn begin_scan(&mut self, managed: impl Iterator<Item = u32>) {
+    pub(crate) fn begin_scan(&mut self, managed: impl Iterator<Item = u32>) {
         if self.by_pid.is_empty() {
             return;
         }
@@ -38,7 +38,7 @@ impl RestrictedProcesses {
         }
     }
 
-    pub(super) fn observe(&mut self, pid: u32, created: Option<u64>) -> bool {
+    pub(crate) fn observe(&mut self, pid: u32, created: Option<u64>) -> bool {
         let Some(entry) = self.by_pid.get_mut(&pid) else {
             return false;
         };
@@ -46,7 +46,7 @@ impl RestrictedProcesses {
         entry.seen
     }
 
-    pub(super) fn finish_scan(&mut self) {
+    pub(crate) fn finish_scan(&mut self) {
         self.by_pid.retain(|_, entry| entry.seen);
     }
 }

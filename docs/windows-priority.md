@@ -177,7 +177,7 @@ relinquish ownership.
 
 ### I/O, GPU, and memory priority adapters
 
-- `src/features/priority_control/gpu_priority/skip_log.rs` retains the controller's operation and observed
+- `src/runtime/automation/gpu_priority/skip_log.rs` retains the controller's operation and observed
   NTSTATUS on a temporary skip. A query or set returning `0xC000000D` is
   normally retried. That status alone does not establish why the request was invalid.
   Identity errors retain their Win32 operation and error code.

@@ -272,6 +272,52 @@ mod tests {
     use super::*;
     use crate::platform::windows::local_clock::test_zone;
 
+    use crate::runtime::automation::{gpu_restriction_entries, gpu_skip_entries};
+
+    #[test]
+    fn gpu_skip_csv_preserves_instance_and_windows_cause_without_exporting_a_path() {
+        let csv = action_log_entries_to_csv(&gpu_skip_entries());
+        assert!(!csv.contains("private"));
+        let records = csv::Reader::from_reader(csv.as_bytes())
+            .records()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(records.len(), 2);
+        for record in &records {
+            assert_eq!(record.len(), 9);
+            assert_eq!(&record[3], "42");
+            assert_eq!(&record[4], "編輯,工具.exe");
+            assert_eq!(&record[5], "WARN");
+            assert_eq!(&record[7], "Skipped");
+            assert!(record[8].contains("GPU priority query returned NTSTATUS 0xC000000D."));
+        }
+        assert!(records[0][8].contains("1970-01-01T00:00:00.0000001Z"));
+        assert!(records[1][8].contains("1970-01-01T00:00:00.0000002Z"));
+    }
+
+    #[test]
+    fn confirmed_restriction_is_informational_and_never_masks_a_warning() {
+        let entries = gpu_restriction_entries();
+        assert_eq!(entries.len(), 2);
+        let warning = &entries[0];
+        assert_eq!(warning.result, ActionLogResult::Skipped);
+        assert_eq!(warning.result.level(), ActionLogLevel::Warning);
+        assert_eq!(warning.process_id, Some(44));
+        let info = &entries[1];
+        assert_eq!(info.result, ActionLogResult::SkippedInfo);
+        assert_eq!(info.result.level(), ActionLogLevel::Information);
+        assert!(info
+            .reason
+            .contains("2 processes with restricted Windows graphics calls"));
+        assert!(info.reason.contains("worker.exe (PID 42,"));
+        assert!(info.reason.contains("worker.exe (PID 43,"));
+        assert!(!info.reason.contains("PID 44,"));
+        let csv = action_log_entries_to_csv(&entries);
+        assert!(csv.contains(",INFO,Skip,Skipped,"));
+        assert!(csv.contains(",WARN,Skip,Skipped,"));
+        assert!(!csv.contains("private"));
+    }
+
     #[test]
     fn informational_skips_filter_and_export_at_info_level() {
         use crate::action_log::ActionLog;

@@ -3,25 +3,19 @@
 
 use std::{
     borrow::Cow,
-    collections::{btree_map::Entry, BTreeMap, BTreeSet},
+    collections::{btree_map::Entry, BTreeMap},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use crate::{
-    action_log::{ActionLog, ActionLogFeature},
     config::{normalize_path_slashes, PriorityChildProtectionSettings, ProcessGuardSettings},
-    control::process::{ProcessControlTarget, ProcessTargetKey},
-    foreground::{process_list::verified_process_executable_path, ProcessInfo, ProtectedProcesses},
+    process_values::{ProcessControlError, ProcessInfo},
     rules::ExecutionFailureTracker,
-    runtime::observations::CycleObservations,
+    runtime::observations::{CycleObservations, ProtectedProcesses},
 };
 
-use super::{
-    classification::PriorityClassifier,
-    failures::{check_process_suppression, retain_active_paths},
-    PriorityProcessTier, PriorityTargetFilter,
-};
+use super::{classification::PriorityClassifier, PriorityProcessTier, PriorityTargetFilter};
 
 pub(super) struct PriorityDetection {
     pub foreground: bool,
@@ -30,7 +24,7 @@ pub(super) struct PriorityDetection {
     pub child_protection: PriorityChildProtectionSettings,
 }
 
-pub(super) struct PriorityPause {
+pub(crate) struct PriorityPause {
     pub reason: &'static str,
     pub error: Option<String>,
 }
@@ -44,7 +38,7 @@ impl PriorityPause {
     }
 }
 
-pub(super) struct PriorityScan<'a> {
+pub(crate) struct PriorityScan<'a> {
     processes: Arc<[ProcessInfo]>,
     filter: PriorityTargetFilter<'a>,
     detection: PriorityDetection,
@@ -54,7 +48,7 @@ pub(super) struct PriorityScan<'a> {
 }
 
 impl<'a> PriorityScan<'a> {
-    pub fn capture(
+    pub(super) fn capture(
         observations: &mut CycleObservations,
         process_guard: &'a ProcessGuardSettings,
         allow_cross_session: bool,
@@ -67,7 +61,7 @@ impl<'a> PriorityScan<'a> {
             return Err(PriorityPause::new("foreground app is unknown"));
         }
 
-        let current_id = std::process::id();
+        let current_id = observations.current_process_id();
         let session = observations
             .current_session_id()
             .ok_or_else(|| PriorityPause::new("current Windows session is unknown"))?;
@@ -89,10 +83,11 @@ impl<'a> PriorityScan<'a> {
         }
         Ok(Self {
             processes,
-            filter: PriorityTargetFilter::new(
+            filter: PriorityTargetFilter::with_reads(
                 current_id,
                 (!allow_cross_session).then_some(session),
                 process_guard,
+                observations.priority_target_reads(),
             ),
             detection,
             foreground_process_id: foreground_process_id.filter(|_| foreground_path.is_some()),
@@ -137,8 +132,10 @@ impl<'a> PriorityScan<'a> {
             {
                 continue;
             }
-            let (Some(creation_time), Some(path)) = (process.creation_time, verified_path(process))
-            else {
+            let (Some(creation_time), Some(path)) = (
+                process.creation_time,
+                (self.filter.reads.path)(process).and_then(utf8_path),
+            ) else {
                 continue;
             };
             let executable_path = Path::new(path.as_ref());
@@ -206,7 +203,7 @@ impl<P> CheckedPriorityPolicy<P> {
     }
 }
 
-pub(super) struct PriorityCheckCache<P>(BTreeMap<u32, CheckedPriorityPolicy<P>>);
+pub(crate) struct PriorityCheckCache<P>(BTreeMap<u32, CheckedPriorityPolicy<P>>);
 
 impl<P> Default for PriorityCheckCache<P> {
     fn default() -> Self {
@@ -228,8 +225,32 @@ impl<P: Copy + PartialEq> PriorityCheckCache<P> {
         self.0.clear();
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+    /// An incomplete pass can neither reuse nor establish verified results.
+    /// Check ownership last because it can require walking every managed process.
+    pub fn after_release(
+        &mut self,
+        complete_inputs: bool,
+        release_failures: usize,
+        verification_pending: impl FnOnce() -> bool,
+    ) -> bool {
+        let verified = complete_inputs && release_failures == 0 && !verification_pending();
+        if !verified {
+            self.clear();
+        }
+        verified
+    }
+
+    /// A journal failure revokes prior evidence even before ownership changes.
+    pub fn after_apply_error(
+        &mut self,
+        error: &ProcessControlError,
+        unconfirmed: impl FnOnce() -> bool,
+    ) {
+        if !self.0.is_empty()
+            && (matches!(error, ProcessControlError::Recovery(_)) || unconfirmed())
+        {
+            self.clear();
+        }
     }
 
     pub fn reuse(
@@ -273,14 +294,14 @@ fn path_has_failure(failures: &ExecutionFailureTracker, path: &str) -> bool {
     !failures.is_empty() && failures.has_key_failure(normalize_path_slashes(path).as_ref())
 }
 
-fn verified_path(process: &ProcessInfo) -> Option<Cow<'_, str>> {
-    match verified_process_executable_path(process)? {
+fn utf8_path(path: Cow<'_, Path>) -> Option<Cow<'_, str>> {
+    match path {
         Cow::Borrowed(path) => path.to_str().map(Cow::Borrowed),
         Cow::Owned(path) => path.into_os_string().into_string().ok().map(Cow::Owned),
     }
 }
 
-pub(super) struct PriorityTarget<'a, P> {
+pub(crate) struct PriorityTarget<'a, P> {
     pub process: &'a ProcessInfo,
     pub creation_time: u64,
     pub path: Cow<'a, str>,
@@ -288,88 +309,19 @@ pub(super) struct PriorityTarget<'a, P> {
     inputs: PolicyInputs,
 }
 
-impl<P> PriorityTarget<'_, P> {
-    pub fn control_target(&self, guard: &ProcessGuardSettings) -> ProcessControlTarget {
-        ProcessControlTarget::automatic(
-            self.process.id,
-            self.process.name.clone(),
-            PathBuf::from(self.path.as_ref()),
-            self.creation_time,
-        )
-        .with_process_guard(guard)
-    }
+pub(crate) struct PriorityTargets<'a, P> {
+    pub(crate) scanned_processes: usize,
+    pub(crate) by_pid: BTreeMap<u32, PriorityTarget<'a, P>>,
+    pub(crate) skipped_processes: usize,
+    pub(crate) observations_complete: bool,
 }
 
-pub(super) struct PriorityTargets<'a, P> {
-    scanned_processes: usize,
-    by_pid: BTreeMap<u32, PriorityTarget<'a, P>>,
-    skipped_processes: usize,
-    observations_complete: bool,
-}
-
-impl<'a, P> PriorityTargets<'a, P> {
+impl<P> PriorityTargets<'_, P> {
     pub fn contains_instance(&self, id: u32, created: u64) -> bool {
         self.by_pid
             .get(&id)
             .is_some_and(|target| target.creation_time == created)
     }
-
-    pub fn prepare(
-        mut self,
-        tracker: &mut ExecutionFailureTracker,
-        feature: ActionLogFeature,
-        feature_name: &str,
-        action_log: &mut ActionLog,
-    ) -> PriorityPlan<'a, P> {
-        retain_active_paths(
-            tracker,
-            self.by_pid.values().map(|target| target.path.as_ref()),
-        );
-        let mut active = BTreeSet::new();
-        let mut excluded = BTreeSet::new();
-        self.by_pid.retain(|&id, target| {
-            // Suppression defers another attempt. It must never relinquish an
-            // existing policy claim or its recovery record.
-            active.insert(ProcessTargetKey::new(
-                id,
-                target.creation_time,
-                Path::new(target.path.as_ref()),
-            ));
-            let suppression = check_process_suppression(
-                tracker,
-                feature,
-                feature_name,
-                id,
-                &target.process.name,
-                &target.path,
-                action_log,
-            );
-            if suppression.newly_suppressed {
-                excluded.insert(target.path.to_string());
-            }
-            if suppression.suppressed {
-                self.skipped_processes += 1;
-            }
-            !suppression.suppressed
-        });
-        PriorityPlan {
-            scanned_processes: self.scanned_processes,
-            active,
-            pending: self.by_pid.into_values(),
-            skipped_processes: self.skipped_processes,
-            auto_excluded_processes: excluded.into_iter().collect(),
-            observations_complete: self.observations_complete,
-        }
-    }
-}
-
-pub(super) struct PriorityPlan<'a, P> {
-    pub scanned_processes: usize,
-    pub active: BTreeSet<ProcessTargetKey>,
-    pub pending: std::collections::btree_map::IntoValues<u32, PriorityTarget<'a, P>>,
-    pub skipped_processes: usize,
-    pub auto_excluded_processes: Vec<String>,
-    pub observations_complete: bool,
 }
 
 #[cfg(test)]

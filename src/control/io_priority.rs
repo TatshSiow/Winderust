@@ -23,12 +23,7 @@ use super::process::{
     ShutdownFailures, TransitionFailure,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IoPriorityPreservation {
-    Exact,
-    PreserveHigher,
-    PreserveLower,
-}
+pub(crate) use crate::process_values::IoPriorityPreservation;
 
 #[derive(Debug, Clone)]
 pub(crate) struct IoPriorityClaim {

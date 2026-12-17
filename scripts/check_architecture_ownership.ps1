@@ -135,12 +135,12 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'legacy Process Priority feature restore owner' `
     -Pattern 'fn apply_once\(|fn current_priority\(|struct AdjustedProcess|struct ProcessHandle|GetPriorityClass|SetPriorityClass|record_process_change' `
-    -Paths @('src/features/priority_control/process_priority.rs')
+    -Paths @('src/features/priority_control/process_priority.rs', 'src/runtime/automation/priority_compound/process_priority.rs')
 
 Assert-NoSourceMatch `
     -Boundary 'legacy Efficiency Mode mutation or restore owner' `
     -Pattern 'apply_efficiency_mode_once|current_efficiency_mode|struct ThrottledProcess|struct ProcessHandle|impl Drop|GetPriorityClass|SetPriorityClass|GetProcessInformation|SetProcessInformation|record_process_change|ProcessValue' `
-    -Paths @('src/features/priority_control/efficiency_mode.rs')
+    -Paths @('src/features/priority_control/efficiency_mode.rs', 'src/runtime/automation/priority_compound/efficiency_mode.rs')
 
 Assert-NoSourceMatch `
     -Boundary 'legacy Adaptive Engine priority or Power Throttling owner' `
@@ -166,7 +166,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'legacy Memory Priority feature restore owner' `
     -Pattern 'fn apply_once\(|fn current_priority\(|struct AdjustedProcess|struct ProcessHandle|MEMORY_PRIORITY_INFORMATION|GetProcessInformation|SetProcessInformation|record_process_change' `
-    -Paths @('src/features/priority_control/memory_priority.rs')
+    -Paths @('src/features/priority_control/memory_priority.rs', 'src/runtime/automation/memory_priority.rs')
 
 Assert-NoSourceMatch `
     -Boundary 'Process List does not own Memory Priority mutation or restoration' `
@@ -241,7 +241,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'legacy Thread Priority feature restore owner' `
     -Pattern 'fn apply_once\(|fn current_priority\(|struct AdjustedThread|struct ThreadHandle|SetThreadPriority' `
-    -Paths @('src/features/priority_control/thread_priority.rs')
+    -Paths @('src/features/priority_control/thread_priority.rs', 'src/runtime/automation/thread_priority.rs')
 
 Assert-NoSourceMatch `
     -Boundary 'Process List does not own Thread Priority mutation or restoration' `
@@ -267,7 +267,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'legacy Dynamic Priority Boost feature restore owner' `
     -Pattern 'fn apply_once\(|fn current_boost_disabled\(|struct AdjustedProcess' `
-    -Paths @('src/features/priority_control/dynamic_priority_boost.rs')
+    -Paths @('src/features/priority_control/dynamic_priority_boost.rs', 'src/runtime/automation/dynamic_priority_boost.rs')
 
 Assert-NoSourceMatch `
     -Boundary 'legacy Dynamic Priority Boost Adaptive Engine capability' `
@@ -293,7 +293,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'legacy I/O Priority feature restore owner' `
     -Pattern 'fn apply_once\(|fn current_priority\(|struct AdjustedProcess|struct ProcessHandle|NtSetInformationProcess|record_process_change' `
-    -Paths @('src/features/priority_control/io_priority.rs')
+    -Paths @('src/features/priority_control/io_priority.rs', 'src/runtime/automation/io_priority.rs')
 
 Assert-NoSourceMatch `
     -Boundary 'Process List does not own I/O Priority mutation or restoration' `
@@ -324,7 +324,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'legacy GPU Priority feature restore owner' `
     -Pattern 'fn apply_once\(|fn current_priority\(|struct AdjustedProcess|struct ProcessHandle|D3DKMT(?:Get|Set)ProcessSchedulingPriorityClass|record_process_change' `
-    -Paths @('src/features/priority_control/gpu_priority.rs')
+    -Paths @('src/features/priority_control/gpu_priority.rs', 'src/runtime/automation/gpu_priority.rs')
 
 Assert-NoSourceMatch `
     -Boundary 'Process List does not own GPU Priority mutation or restoration' `
