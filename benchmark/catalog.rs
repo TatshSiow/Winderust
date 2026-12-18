@@ -83,6 +83,51 @@ fn configure(rules: usize, duty: bool) -> Settings {
     s
 }
 
+fn catalog_rows(n: usize) -> Vec<ProcessInfo> {
+    (0..n)
+        .map(|i| {
+            let id = u32::MAX - 4 * i as u32;
+            let name = format!("probe{i:04}.exe");
+            ProcessInfo {
+                creation_time: Some(1000 + i as u64),
+                image_path: Some(format!(r"C:\Catalog\Applications\組件\{name}").into()),
+                session_id: Some(1),
+                is_service_account: Some(false),
+                is_critical: Some(false),
+                can_set_information: true,
+                ..ProcessInfo::from_entry(id, 0, name)
+            }
+        })
+        .collect()
+}
+
+#[inline(always)]
+fn dispatch(
+    runner: &mut RuntimeCore,
+    settings: &Settings,
+    obs: &mut CycleObservations,
+    start: Instant,
+    i: usize,
+    duty: bool,
+    reuse: bool,
+) -> usize {
+    if duty {
+        let status = runner.run_cpu_limiter_update(settings, false, obs);
+        assert_eq!(status.last_error.as_deref(), Some("benchmark stop"));
+        status.tracked_processes
+    } else {
+        let (status, _) = runner.run_thread_priority_update(
+            settings,
+            false,
+            obs,
+            start + Duration::from_micros(i as u64),
+            reuse && i > 0,
+        );
+        assert!(!status.observation_paused && status.failed_processes == 0);
+        CALLS.take()
+    }
+}
+
 fn cycles() -> u64 {
     let mut value = 0;
     // SAFETY: The current thread pseudo-handle is valid and value is writable.
@@ -170,21 +215,7 @@ fn catalog_cost() {
         let reuse = mode == "focus";
         // A focus-only pass requires one previous full selection even in cold mode.
         let prime = warmups.max(usize::from(reuse));
-        let rows = (0..n)
-            .map(|i| {
-                let id = u32::MAX - 4 * i as u32;
-                let name = format!("probe{i:04}.exe");
-                ProcessInfo {
-                    creation_time: Some(1000 + i as u64),
-                    image_path: Some(format!(r"C:\Catalog\Applications\組件\{name}").into()),
-                    session_id: Some(1),
-                    is_service_account: Some(false),
-                    is_critical: Some(false),
-                    can_set_information: true,
-                    ..ProcessInfo::from_entry(id, 0, name)
-                }
-            })
-            .collect::<Vec<_>>();
+        let rows = catalog_rows(n);
         let s = configure(rules, duty);
         let mut runner = RuntimeCore::default();
         let start = Instant::now();
@@ -199,21 +230,7 @@ fn catalog_cost() {
             before();
             let c = cycles();
             let clock = Instant::now();
-            let count = if duty {
-                let status = runner.run_cpu_limiter_update(&s, false, &mut obs);
-                assert_eq!(status.last_error.as_deref(), Some("benchmark stop"));
-                status.tracked_processes
-            } else {
-                let (status, _) = runner.run_thread_priority_update(
-                    &s,
-                    false,
-                    &mut obs,
-                    start + Duration::from_micros(i as u64),
-                    reuse && i > 0,
-                );
-                assert!(!status.observation_paused && status.failed_processes == 0);
-                CALLS.take()
-            };
+            let count = dispatch(&mut runner, &s, &mut obs, start, i, duty, reuse);
             let elapsed = clock.elapsed().as_nanos();
             let used = cycles() - c;
             let (alloc, bytes, peak) = after();
