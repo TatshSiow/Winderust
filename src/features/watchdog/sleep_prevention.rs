@@ -269,7 +269,9 @@ impl SleepPreventionPolicy {
 
     fn update_app_suspension(&mut self, suspended_instances: &[AppIdentity]) {
         for (identity, app) in &mut self.matches.apps {
-            app.suspended = self.matches.known && suspended_instances.contains(identity);
+            // A confirmed freeze withdraws immediately. Rearm only on a complete observation.
+            app.suspended =
+                (!self.matches.known && app.suspended) || suspended_instances.contains(identity);
         }
     }
 
@@ -322,6 +324,11 @@ impl SleepPreventionPolicy {
         } = context;
         if !self.matches.known {
             for (identity, app) in previous {
+                if let Some(current) = self.matches.apps.get_mut(&identity) {
+                    // A rematched generation can still be waiting for complete post-thaw evidence.
+                    current.suspended = app.suspended;
+                    continue;
+                }
                 if processes.iter().any(|process| {
                     process.id == identity.0
                         && process

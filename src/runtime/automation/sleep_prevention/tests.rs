@@ -4,11 +4,14 @@ use crate::features::watchdog::sleep_prevention::tests::{process, settings};
 use crate::platform::windows::sleep_prevention::{
     RequestKind, SleepPreventionError, SleepPreventionPlatform,
 };
+use crate::process_values::ProcessInfo;
 use std::cell::Cell;
 
 #[derive(Default)]
 struct TemporaryRequestPlatform {
     system_set_count: Cell<usize>,
+    display_set_count: Cell<usize>,
+    display_clear_count: Cell<usize>,
     reject_set: Option<RequestKind>,
     reject_clear_display: bool,
 }
@@ -29,6 +32,8 @@ impl SleepPreventionPlatform for &TemporaryRequestPlatform {
         }
         if kind == RequestKind::System {
             self.system_set_count.set(self.system_set_count.get() + 1);
+        } else {
+            self.display_set_count.set(self.display_set_count.get() + 1);
         }
         Ok(())
     }
@@ -39,6 +44,10 @@ impl SleepPreventionPlatform for &TemporaryRequestPlatform {
                 operation: "clear",
                 code: 5,
             });
+        }
+        if kind == RequestKind::Display {
+            self.display_clear_count
+                .set(self.display_clear_count.get() + 1);
         }
         Ok(())
     }
@@ -177,7 +186,7 @@ fn pass(
     controller: &mut SleepPreventionController<&TemporaryRequestPlatform>,
     configured: &Settings,
     log: &mut ActionLog,
-    apps: Vec<crate::process_values::ProcessInfo>,
+    apps: Vec<ProcessInfo>,
     frozen: &[(u32, u64)],
     watcher: bool,
 ) -> SleepPreventionSnapshot {
@@ -355,6 +364,208 @@ fn only_confirmed_generations_withdraw_requests_and_unknown_thaw_cannot_restart_
         recovered.observation_known && recovered.system_requested && recovered.display_requested
     );
     assert_eq!(platform.system_set_count.get(), 2);
+}
+
+struct RuleFixture<'a> {
+    manager: SleepPreventionManager,
+    controller: SleepPreventionController<&'a TemporaryRequestPlatform>,
+    configured: Settings,
+    log: ActionLog,
+}
+
+impl<'a> RuleFixture<'a> {
+    fn new(platform: &'a TemporaryRequestPlatform) -> Self {
+        Self {
+            manager: SleepPreventionManager::default(),
+            controller: SleepPreventionController::new(platform),
+            configured: Settings {
+                sleep_prevention: settings(),
+                ..Default::default()
+            },
+            log: ActionLog::new(8),
+        }
+    }
+
+    fn run(&mut self, apps: Vec<ProcessInfo>, frozen: &[(u32, u64)]) -> SleepPreventionSnapshot {
+        pass(
+            &mut self.manager,
+            &mut self.controller,
+            &self.configured,
+            &mut self.log,
+            apps,
+            frozen,
+            true,
+        )
+    }
+}
+
+#[test]
+fn unavailable_catalog_still_withdraws_a_confirmed_freeze_and_waits_for_fresh_evidence() {
+    use crate::runtime::observations::ObservationSources;
+
+    let platform = TemporaryRequestPlatform::default();
+    let mut fixture = RuleFixture::new(&platform);
+    let apps = vec![
+        process(7, r"C:\Apps\worker.exe"),
+        process(8, r"C:\Apps\video.exe"),
+    ];
+    assert!(fixture.run(apps.clone(), &[]).display_requested);
+    for frozen in [&[(8, 8)][..], &[]] {
+        let mut missing = CycleObservations::with_sources(ObservationSources {
+            process_entries: || Err("catalog unavailable".into()),
+            ..Default::default()
+        });
+        let status = fixture.manager.update(
+            &mut fixture.controller,
+            &fixture.configured,
+            SleepPreventionEnvironment {
+                windows_event_watcher_active: true,
+                suspended_instances: frozen,
+            },
+            &mut missing,
+            &mut fixture.log,
+        );
+        assert_eq!(status.last_error.as_deref(), Some("catalog unavailable"));
+        assert!(!status.observation_known && status.system_requested && !status.display_requested);
+        assert_eq!(platform.display_clear_count.get(), 1);
+        assert_eq!(platform.display_set_count.get(), 1);
+    }
+    let restored = fixture.run(apps, &[]);
+    assert!(restored.observation_known && restored.display_requested);
+    assert_eq!(platform.display_set_count.get(), 2);
+    assert_eq!(platform.system_set_count.get(), 1);
+}
+
+#[test]
+fn mixed_observations_release_only_the_frozen_video_until_complete_post_thaw_evidence() {
+    let platform = TemporaryRequestPlatform::default();
+    let mut rules = RuleFixture::new(&platform);
+    let worker = process(7, r"C:\Apps\worker.exe");
+    let video = process(8, r"C:\Apps\video.exe");
+    let mut unknown = worker.clone();
+    unknown.creation_time = None;
+
+    let accepted = rules.run(vec![worker.clone(), video.clone()], &[]);
+    assert!(accepted.observation_known && accepted.system_requested && accepted.display_requested);
+    let frozen = rules.run(vec![unknown.clone(), video.clone()], &[(8, 8)]);
+    assert!(!frozen.observation_known && frozen.system_requested && !frozen.display_requested);
+    let thawed = rules.run(vec![unknown, video.clone()], &[]);
+    assert!(!thawed.observation_known && thawed.system_requested && !thawed.display_requested);
+    assert_eq!(platform.display_clear_count.get(), 1);
+    assert_eq!(platform.display_set_count.get(), 1);
+
+    let restored = rules.run(vec![worker, video], &[]);
+    assert!(restored.observation_known && restored.system_requested && restored.display_requested);
+    assert_eq!(platform.system_set_count.get(), 1);
+    assert_eq!(platform.display_set_count.get(), 2);
+}
+
+#[test]
+fn mixed_observations_cannot_transfer_a_siblings_display_request_to_an_unverified_thaw() {
+    let platform = TemporaryRequestPlatform::default();
+    let mut rules = RuleFixture::new(&platform);
+    let mut apps = vec![
+        process(7, r"C:\Apps\worker.exe"),
+        process(8, r"C:\Apps\video.exe"),
+        process(9, r"C:\Apps\video.exe"),
+    ];
+    assert!(rules.run(apps.clone(), &[]).display_requested);
+    apps[0].creation_time = None;
+    let sibling = rules.run(apps.clone(), &[(8, 8), (9, 90)]);
+    assert!(!sibling.observation_known && sibling.display_requested);
+    assert_eq!(platform.display_clear_count.get(), 0);
+
+    // The second owner freezes as the first thaws. A partial pass cannot rearm the first.
+    let both_withdrawn = rules.run(apps.clone(), &[(9, 9)]);
+    assert!(both_withdrawn.system_requested && !both_withdrawn.display_requested);
+    apps[1].creation_time = Some(80);
+    let stale = [(8, 8), (9, 9)];
+    let reused = rules.run(apps.clone(), &stale);
+    assert!(!reused.observation_known && !reused.display_requested);
+    apps[0].creation_time = Some(7);
+    let fresh = rules.run(apps, &stale);
+    assert!(fresh.observation_known && fresh.display_requested);
+    assert_eq!(platform.system_set_count.get(), 1);
+    assert_eq!(platform.display_clear_count.get(), 1);
+    assert_eq!(platform.display_set_count.get(), 2);
+}
+
+#[test]
+fn mixed_observations_cannot_inherit_a_temporary_display_request_after_expiry() {
+    let platform = TemporaryRequestPlatform::default();
+    let mut rules = RuleFixture::new(&platform);
+    let mut apps = vec![
+        process(7, r"C:\Apps\worker.exe"),
+        process(8, r"C:\Apps\video.exe"),
+    ];
+    assert!(rules.run(apps.clone(), &[]).display_requested);
+    let now = Instant::now();
+    let duration = TemporarySleepPreventionDuration::from_minutes(1).unwrap();
+    rules
+        .manager
+        .set_temporary(TemporarySleepPrevention::KeepDisplayOn, Some(duration), now);
+    apps[0].creation_time = None;
+    let timer = rules.run(apps.clone(), &[(8, 8)]);
+    assert!(!timer.observation_known && timer.temporary.any_active() && timer.display_requested);
+    assert_eq!(platform.display_clear_count.get(), 0);
+
+    assert!(rules
+        .manager
+        .end_temporary_if_due(now + duration.duration(), true));
+    let expired = rules.run(apps, &[]);
+    assert!(
+        !expired.temporary.any_active() && expired.system_requested && !expired.display_requested
+    );
+    assert_eq!(platform.system_set_count.get(), 1);
+    assert_eq!(platform.display_set_count.get(), 1);
+    assert_eq!(platform.display_clear_count.get(), 1);
+}
+
+#[test]
+fn cpu_limiter_only_freeze_does_not_withdraw_sleep_prevention() {
+    use crate::{
+        control::suspension::{SuspensionController, SuspensionTarget},
+        foreground::ProcessActionTarget,
+        runtime::automation::app_suspension::AppSuspensionManager,
+    };
+    let platform = TemporaryRequestPlatform::default();
+    let mut rules = RuleFixture::new(&platform);
+    let video = process(8, r"C:\Apps\video.exe");
+    let action = ProcessActionTarget {
+        id: video.id,
+        name: video.name.clone(),
+        executable_path: video.image_path.clone().unwrap(),
+        creation_time: video.creation_time.unwrap(),
+        session_id: video.session_id,
+        is_service_account: video.is_service_account,
+    };
+    let target = SuspensionTarget::from_action_target(&action);
+    let mut controller = SuspensionController::default();
+    controller.insert_inert(target.clone(), true);
+    controller.set_inert_limiter_claim(&target, true);
+    let mut manager = AppSuspensionManager::default();
+    for suspend in [true, false] {
+        manager
+            .apply_manual_process_action(
+                &mut controller,
+                &action,
+                suspend,
+                true,
+                &Default::default(),
+                &mut rules.log,
+            )
+            .unwrap();
+        assert!(controller.is_frozen_target(&target.key()));
+        let frozen: Vec<_> = manager.frozen_instances(&controller).collect();
+        let status = rules.run(vec![video.clone()], &frozen);
+        assert!(status.observation_known);
+        assert_eq!(status.system_requested, !suspend);
+        assert_eq!(status.display_requested, !suspend);
+    }
+    controller.set_inert_limiter_claim(&target, false);
+    assert!(rules.run(vec![video], &[]).display_requested);
+    assert_eq!(platform.system_set_count.get(), 1);
+    assert_eq!(platform.display_set_count.get(), 1);
 }
 
 #[test]

@@ -145,8 +145,7 @@ settled. Report unconfirmed restoration after two seconds on shutdown. No crash 
 - Temporary timers work independently of rules and survive power changes. Keep awake requests system only, keep
   display on requests both. Each expires independently after 1 to 1440 monotonic minutes or Stop. Cancel both on
   suspend/resume, session change, watcher loss or Exit. Shutdown rejects uncommitted starts and processes stops.
-- Watch temporary requests only while active. If final display clear fails, close the shared handle. App Suspension
-  removes only confirmed frozen instances until complete post-thaw observation. CPU Limiter cycles have no effect.
+- Watch temporary requests only while active. If final display clear fails, close the shared handle.
 - Report accepted requests separately from observations. Acceptance cannot guarantee inhibition. Never renew to
   defeat policy or Modern Standby expiry. Missing data cannot start requests or renew counts. Honor explicit
   removals, user sleep, lid, battery and Windows policy.
@@ -159,4 +158,7 @@ settled. Report unconfirmed restoration after two seconds on shutdown. No crash 
 - Reconcile every second even hidden. Suspend/resume and session events wake independently. Use the current
   pass catalog only with active rules and watcher coverage. Enrich paths for enabled candidates and possible
   accepted or suppressed matches, including unknown creation times. Skip the session lookup on an empty catalog.
-  Intersect confirmed App Suspension freezes by PID and creation time. Stale generations cannot withdraw a claim.
+- Match App Suspension freezes by PID and creation time. Withdraw the frozen instance's claims even if
+  another process lacks evidence. Wait for a complete post-thaw observation before rearming that instance.
+  Eligible siblings and temporary timers retain their own claims. Stale generations and CPU Limiter-only
+  freezes have no effect.
