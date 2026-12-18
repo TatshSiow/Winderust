@@ -52,8 +52,12 @@
 - An exact path rule wins even when disabled, which lets one installation opt out of a broader rule. Otherwise, the
   most specific enabled name rule wins, with ties in configured order. The selected rule supplies its wake settings
   and, when customized, its Visible Window and Background actions. Rules using Setup defaults follow changes there.
-- Focus keeps apps running and resumes earlier rule freezes. App-switch and taskbar restore can wake a suspended
-  app before it gains focus. Manual resume, configured temporary resumes, and cleanup remain available.
+- Focus withdraws App Suspension's freeze request. App-switch and taskbar restore can prompt a release before
+  the app gains focus. Manual, scheduled and activity-based resume requests retain their own hold deadlines.
+  A hold prevents App Suspension from freezing the app again while CPU Limiter can still keep the job frozen.
+  The Action Log records Restored only after a successful physical thaw. Releasing a freeze request while CPU
+  Limiter keeps the job frozen produces an informational skip. An unchanged job or a cleanup-only retry produces
+  no restoration event.
 - App Suspension releases a rule-owned freeze when its verified executable path no longer matches an enabled rule,
   even if focus, session, or process observations are unavailable. Process List freezes have separate ownership.
   User-initiated recovery preserves the saved enablement mode and reports thaw failures in the returned status.

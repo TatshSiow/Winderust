@@ -1539,53 +1539,267 @@ fn audio_wake_window_extends_until_quiet() {
     assert!(manager.audio_wake_windows.is_empty());
 }
 
-#[test]
-fn activity_wake_thaws_once_and_extends_the_later_deadline() {
+fn shared_music_job(
+    now: Instant,
+) -> (AppSuspensionManager, SuspensionController, SuspensionTarget) {
     let mut manager = AppSuspensionManager::default();
     let mut controller = SuspensionController::default();
-    let mut log = ActionLog::new(8);
-    let now = Instant::now();
-    let path = r"C:\Apps\music.exe";
-    let names = BTreeSet::from([path.to_owned()]);
-    let settings = AppSuspensionSettings {
-        network_wake_enabled: true,
-        network_wake_duration_seconds: 10,
-        audio_wake_enabled: true,
-        audio_wake_duration_seconds: 20,
-        ..Default::default()
-    };
-    manager.extend_network_wake_windows(&settings, &names, now);
-    manager.extend_audio_wake_windows(&settings, &names, now);
+    let target = inert_target(7, "music.exe", r"C:\Apps\music.exe");
+    controller.insert_inert(target.clone(), true);
+    controller.set_inert_limiter_claim(&target, true);
     manager.suspended.insert(
         7,
         SuspendedProcess {
-            process_name: "music.exe".to_owned(),
-            executable_path: path.into(),
-            creation_time: 1,
+            process_name: target.process.name.clone(),
+            executable_path: target.process.executable_path.clone(),
+            creation_time: target.process.creation_time,
             suspended_since: now,
             manual: false,
         },
     );
-    let targets = BTreeMap::from([
-        (7, target_process("music.exe", "C:/Apps/music.exe")),
-        (8, target_process("music.exe", "C:/Other/music.exe")),
-    ]);
-    for activity in [WakeActivity::Network, WakeActivity::Audio] {
-        assert_eq!(
-            manager.apply_activity_wake(&mut controller, &targets, activity, now, &mut log),
-            0
-        );
-    }
+    (manager, controller, target)
+}
 
-    assert!(manager.suspended.is_empty());
-    assert_eq!(manager.temporary_thawed.len(), 1);
-    let temporary = &manager.temporary_thawed[&7];
-    assert_eq!(temporary.thaw_until, now + Duration::from_secs(20));
-    assert_eq!(temporary.reason, TemporaryThawReason::AudioWake);
+fn manual_resume(
+    manager: &mut AppSuspensionManager,
+    controller: &mut SuspensionController,
+    target: &SuspensionTarget,
+    log: &mut ActionLog,
+) -> Result<(), String> {
+    manager.apply_manual_process_action(
+        controller,
+        &ProcessActionTarget {
+            id: target.process.id,
+            name: target.process.name.clone(),
+            executable_path: target.process.executable_path.clone(),
+            creation_time: target.process.creation_time,
+            session_id: Some(1),
+            is_service_account: Some(false),
+        },
+        false,
+        true,
+        &Default::default(),
+        log,
+    )
+}
+
+fn check_shared_release(
+    controller: &mut SuspensionController,
+    target: &SuspensionTarget,
+    log: &ActionLog,
+    limiter_first: bool,
+) {
     let entries = log.entries();
     assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].result, ActionLogResult::Restored);
-    assert_eq!(entries[0].reason, "Resumed: network activity.");
+    assert_eq!(entries[0].process_id, Some(7));
+    assert_eq!(entries[0].feature, ActionLogFeature::AppSuspension);
+    assert_eq!(controller.is_frozen_target(&target.key()), !limiter_first);
+    if limiter_first {
+        assert_eq!(entries[0].result, ActionLogResult::Restored);
+    } else {
+        assert_eq!(entries[0].result, ActionLogResult::SkippedInfo);
+        assert!(entries[0].reason.contains("CPU Limiter"));
+        assert!(log.summaries().is_empty());
+        controller.set_inert_limiter_claim(target, false);
+        assert!(!controller.is_frozen_target(&target.key()));
+    }
+}
+
+#[test]
+fn release_paths_report_only_the_last_owners_physical_thaw() {
+    #[derive(Clone, Copy)]
+    enum Release {
+        Manual,
+        Window,
+        Scheduled,
+        Foreground,
+        Rule,
+    }
+    for release in [
+        Release::Manual,
+        Release::Window,
+        Release::Scheduled,
+        Release::Foreground,
+        Release::Rule,
+    ] {
+        for limiter_first in [false, true] {
+            let now = Instant::now();
+            let (mut manager, mut controller, target) = shared_music_job(now);
+            let mut log = ActionLog::new(8);
+            if limiter_first {
+                controller.set_inert_limiter_claim(&target, false);
+            }
+            match release {
+                Release::Manual => {
+                    manual_resume(&mut manager, &mut controller, &target, &mut log).unwrap();
+                }
+                Release::Window => {
+                    let status = manager
+                        .release_window_owner_processes_for_user_intent(
+                            &mut controller,
+                            &BTreeSet::from([7]),
+                            &mut log,
+                        )
+                        .unwrap();
+                    assert_eq!(status.failed_actions, 0);
+                }
+                Release::Scheduled => {
+                    let settings = AppSuspensionSettings {
+                        temporary_thaw_enabled: true,
+                        temporary_thaw_interval_seconds: 10,
+                        temporary_thaw_duration_seconds: 5,
+                        ..Default::default()
+                    };
+                    assert_eq!(
+                        manager.release_for_temporary_thaw(
+                            &mut controller,
+                            &settings,
+                            &BTreeSet::from([7]),
+                            now + Duration::from_secs(10),
+                            &mut log,
+                        ),
+                        0
+                    );
+                    assert_eq!(
+                        manager.temporary_thawed[&7].thaw_until,
+                        now + Duration::from_secs(15)
+                    );
+                }
+                Release::Foreground => {
+                    let status = manager
+                        .release_interactive_process(&mut controller, 7, None, &mut log)
+                        .unwrap();
+                    assert_eq!(status.failed_actions, 0);
+                }
+                Release::Rule => {
+                    assert_eq!(
+                        manager.release_processes(
+                            &mut controller,
+                            &[7],
+                            &mut log,
+                            RULE_NO_LONGER_MATCHES
+                        ),
+                        0
+                    );
+                }
+            }
+            assert!(manager.suspended.is_empty());
+            let hold = match release {
+                Release::Manual | Release::Window => Some(TemporaryThawReason::UserIntent),
+                Release::Scheduled => Some(TemporaryThawReason::Fallback),
+                Release::Foreground | Release::Rule => None,
+            };
+            assert_eq!(manager.temporary_thawed.get(&7).map(|t| t.reason), hold);
+            assert_eq!(controller.matches_target(&target), hold.is_some());
+            check_shared_release(&mut controller, &target, &log, limiter_first);
+            if hold.is_some() {
+                log.clear();
+                manual_resume(&mut manager, &mut controller, &target, &mut log).unwrap();
+                assert!(log.entries().is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn failed_manual_resume_retains_the_job_until_a_successful_retry() {
+    let (mut manager, mut controller, target) = shared_music_job(Instant::now());
+    let mut log = ActionLog::new(8);
+    controller.set_inert_limiter_claim(&target, false);
+    controller.fail_next_inert_thaw(&target);
+    assert!(manual_resume(&mut manager, &mut controller, &target, &mut log).is_err());
+    assert!(controller.is_frozen_target(&target.key()));
+    assert!(manager.suspended.contains_key(&7));
+    assert!(manager.temporary_thawed.is_empty());
+    assert_eq!(log.entries()[0].result, ActionLogResult::Failed);
+    manual_resume(&mut manager, &mut controller, &target, &mut log).unwrap();
+    assert!(!controller.is_frozen_target(&target.key()));
+    assert!(manager.temporary_thawed.contains_key(&7));
+    assert_eq!(log.entries()[1].result, ActionLogResult::Restored);
+}
+
+#[test]
+fn missing_job_activity_wake_keeps_the_hold_without_reporting_a_thaw() {
+    let now = Instant::now();
+    let (mut manager, _job, target) = shared_music_job(now);
+    let mut controller = SuspensionController::default();
+    let mut log = ActionLog::new(4);
+    let settings = AppSuspensionSettings {
+        network_wake_enabled: true,
+        network_wake_duration_seconds: 10,
+        ..Default::default()
+    };
+    let names = BTreeSet::from([r"C:\Apps\music.exe".to_owned()]);
+    manager.extend_network_wake_windows(&settings, &names, now);
+    let mut music = target_process("music.exe", "C:/Apps/music.exe");
+    music.creation_time = target.process.creation_time;
+    let targets = BTreeMap::from([(7, music)]);
+    assert_eq!(
+        manager.apply_activity_wake(
+            &mut controller,
+            &targets,
+            WakeActivity::Network,
+            now,
+            &mut log
+        ),
+        0
+    );
+    assert!(manager.suspended.is_empty());
+    assert_eq!(
+        manager.temporary_thawed[&7].thaw_until,
+        now + Duration::from_secs(10)
+    );
+    assert!(log.entries().is_empty());
+}
+
+#[test]
+fn activity_wake_thaws_once_and_extends_the_later_deadline() {
+    for limiter_first in [false, true] {
+        for first in [WakeActivity::Network, WakeActivity::Audio] {
+            let now = Instant::now();
+            let (mut manager, mut controller, target) = shared_music_job(now);
+            if limiter_first {
+                controller.set_inert_limiter_claim(&target, false);
+            }
+            let mut log = ActionLog::new(8);
+            let names = BTreeSet::from([r"C:\Apps\music.exe".to_owned()]);
+            let settings = AppSuspensionSettings {
+                network_wake_enabled: true,
+                network_wake_duration_seconds: 10,
+                audio_wake_enabled: true,
+                audio_wake_duration_seconds: 20,
+                ..Default::default()
+            };
+            manager.extend_network_wake_windows(&settings, &names, now);
+            manager.extend_audio_wake_windows(&settings, &names, now);
+            let mut music = target_process("music.exe", "C:/Apps/music.exe");
+            music.creation_time = target.process.creation_time;
+            let targets = BTreeMap::from([
+                (7, music),
+                (8, target_process("music.exe", "C:/Other/music.exe")),
+            ]);
+            let (second, reason) = match first {
+                WakeActivity::Network => (WakeActivity::Audio, "Resumed: network activity."),
+                WakeActivity::Audio => (WakeActivity::Network, "Resumed: audio activity."),
+            };
+            for activity in [first, second] {
+                assert_eq!(
+                    manager.apply_activity_wake(&mut controller, &targets, activity, now, &mut log),
+                    0
+                );
+            }
+
+            assert!(manager.suspended.is_empty());
+            assert_eq!(manager.temporary_thawed.len(), 1);
+            let temporary = &manager.temporary_thawed[&7];
+            assert_eq!(temporary.thaw_until, now + Duration::from_secs(20));
+            assert_eq!(temporary.reason, TemporaryThawReason::AudioWake);
+            check_shared_release(&mut controller, &target, &log, limiter_first);
+            if limiter_first {
+                assert_eq!(log.entries()[0].reason, reason);
+            }
+        }
+    }
 }
 
 #[test]

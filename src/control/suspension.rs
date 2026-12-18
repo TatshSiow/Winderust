@@ -163,6 +163,7 @@ pub(crate) enum SuspensionFreezeOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SuspensionThawOutcome {
     Thawed,
+    HeldByCpuLimiter,
     Unchanged,
 }
 
@@ -425,10 +426,7 @@ where
         let Some(key) = self.key_for_process_id(process_id) else {
             return Ok(SuspensionThawOutcome::Unchanged);
         };
-        if let Some(managed) = self.managed.get_mut(&key) {
-            managed.app_suspension_phase = Some(false);
-        }
-        self.thaw_keep_key(&key, force)
+        self.thaw_app_suspension(&key, force)
     }
 
     pub(crate) fn thaw_keep_target(
@@ -436,11 +434,23 @@ where
         target: &SuspensionTarget,
     ) -> Result<SuspensionThawOutcome, SuspensionError> {
         let key = target.key();
-        let Some(managed) = self.managed.get_mut(&key) else {
+        if !self.managed.contains_key(&key) {
             return Err(SuspensionError::ProcessExited);
-        };
-        managed.app_suspension_phase = Some(false);
-        self.thaw_keep_key(&key, true)
+        }
+        self.thaw_app_suspension(&key, true)
+    }
+
+    fn thaw_app_suspension(
+        &mut self,
+        key: &ProcessTargetKey,
+        force: bool,
+    ) -> Result<SuspensionThawOutcome, SuspensionError> {
+        // Inspect the previous request before withdrawing it, including on a failed thaw.
+        let result = self.thaw_keep_key(key, force);
+        if let Some(managed) = self.managed.get_mut(key) {
+            managed.app_suspension_phase = Some(false);
+        }
+        result
     }
 
     pub(super) fn set_cpu_limiter_phase(
@@ -542,7 +552,7 @@ where
         match app_suspension_phase {
             Some(true) => Ok(true),
             Some(false) => self.thaw_keep_key(&key, force).map(|_| true),
-            None => self.release_key(&key, force).map(|()| true),
+            None => self.release_key(&key, force).map(|_| true),
         }
     }
 
@@ -550,31 +560,32 @@ where
         &mut self,
         process_id: u32,
         force: bool,
-    ) -> Result<bool, SuspensionError> {
+    ) -> Result<SuspensionThawOutcome, SuspensionError> {
         let keys = self
             .managed
             .keys()
             .filter(|key| key.id == process_id)
             .cloned()
             .collect::<Vec<_>>();
-        if keys.is_empty() {
-            return Ok(false);
-        }
+        let mut outcome = SuspensionThawOutcome::Unchanged;
         for key in keys {
-            let cpu_limiter_phase = self
-                .managed
-                .get(&key)
-                .and_then(|managed| managed.cpu_limiter_phase);
-            if cpu_limiter_phase.is_some() {
-                self.thaw_keep_key(&key, force)?;
+            let Some(managed) = self.managed.get(&key) else {
+                continue;
+            };
+            let current = if managed.cpu_limiter_phase.is_some() {
+                let thaw = self.thaw_keep_key(&key, force)?;
                 if let Some(managed) = self.managed.get_mut(&key) {
                     managed.app_suspension_phase = None;
                 }
+                thaw
             } else {
-                self.release_key(&key, force)?;
+                self.release_key(&key, force)?
+            };
+            if current != SuspensionThawOutcome::Unchanged {
+                outcome = current;
             }
         }
-        Ok(true)
+        Ok(outcome)
     }
 
     pub(crate) fn managed_process_paths(&self) -> impl Iterator<Item = (u32, &Path)> + '_ {
@@ -663,7 +674,9 @@ where
         for key in pending_keys {
             let state = self.managed.get(&key).map(|managed| managed.state);
             let result = match state {
-                Some(SuspensionState::FrozenCompensationPending) => self.release_key(&key, force),
+                Some(SuspensionState::FrozenCompensationPending) => {
+                    self.release_key(&key, force).map(|_| ())
+                }
                 Some(SuspensionState::ThawedCleanupPending { .. }) => {
                     self.finish_cleanup(&key, force)
                 }
@@ -727,21 +740,20 @@ where
         key: &ProcessTargetKey,
         force: bool,
     ) -> Result<SuspensionThawOutcome, SuspensionError> {
-        if self
-            .managed
-            .get(key)
-            .is_some_and(|managed| managed.cpu_limiter_phase == Some(true))
-        {
-            return Ok(SuspensionThawOutcome::Unchanged);
-        }
-        let Some(state) = self.managed.get(key).map(|managed| managed.state) else {
+        let Some(managed) = self.managed.get(key) else {
             return Ok(SuspensionThawOutcome::Unchanged);
         };
-        if let SuspensionState::Thawed = state {
-            let cleanup_required = self.managed.get(key).is_some_and(|managed| {
-                managed.recovery_armed && managed.cpu_limiter_phase.is_none()
+        if managed.cpu_limiter_phase == Some(true) {
+            let shared = managed.app_suspension_phase == Some(true) && self.is_frozen_target(key);
+            return Ok(if shared {
+                SuspensionThawOutcome::HeldByCpuLimiter
+            } else {
+                SuspensionThawOutcome::Unchanged
             });
-            if cleanup_required {
+        }
+        let state = managed.state;
+        if let SuspensionState::Thawed = state {
+            if managed.recovery_armed && managed.cpu_limiter_phase.is_none() {
                 if let Some(managed) = self.managed.get_mut(key) {
                     managed.state = SuspensionState::ThawedCleanupPending {
                         release_after_cleanup: false,
@@ -753,7 +765,7 @@ where
         }
         if matches!(state, SuspensionState::ThawedCleanupPending { .. }) {
             self.finish_cleanup(key, force)?;
-            return Ok(SuspensionThawOutcome::Thawed);
+            return Ok(SuspensionThawOutcome::Unchanged);
         }
         self.ensure_retry_due(key, force)?;
         let was_retry = self
@@ -789,9 +801,13 @@ where
         Ok(SuspensionThawOutcome::Thawed)
     }
 
-    fn release_key(&mut self, key: &ProcessTargetKey, force: bool) -> Result<(), SuspensionError> {
+    fn release_key(
+        &mut self,
+        key: &ProcessTargetKey,
+        force: bool,
+    ) -> Result<SuspensionThawOutcome, SuspensionError> {
         let Some(state) = self.managed.get(key).map(|managed| managed.state) else {
-            return Ok(());
+            return Ok(SuspensionThawOutcome::Unchanged);
         };
         if state == SuspensionState::Thawed {
             if self
@@ -804,10 +820,11 @@ where
                         release_after_cleanup: true,
                     };
                 }
-                return self.finish_cleanup(key, force);
+                self.finish_cleanup(key, force)?;
+            } else {
+                self.managed.remove(key);
             }
-            self.managed.remove(key);
-            return Ok(());
+            return Ok(SuspensionThawOutcome::Unchanged);
         }
         if matches!(state, SuspensionState::ThawedCleanupPending { .. }) {
             if let Some(managed) = self.managed.get_mut(key) {
@@ -815,7 +832,8 @@ where
                     release_after_cleanup: true,
                 };
             }
-            return self.finish_cleanup(key, force);
+            self.finish_cleanup(key, force)?;
+            return Ok(SuspensionThawOutcome::Unchanged);
         }
 
         self.ensure_retry_due(key, force)?;
@@ -843,7 +861,8 @@ where
             };
             managed.retry = None;
         }
-        self.finish_cleanup(key, true)
+        self.finish_cleanup(key, true)?;
+        Ok(SuspensionThawOutcome::Thawed)
     }
 
     fn finish_cleanup(
@@ -954,6 +973,8 @@ pub(crate) struct WindowsSuspensionHandle {
     job_handle: Option<JobHandle>,
     job_name: Option<String>,
     process_handle: Option<WinHandle>,
+    #[cfg(test)]
+    fail_next_thaw: std::cell::Cell<bool>,
 }
 
 // SAFETY: these are owned Win32 process and Job Object handles, which may be used and closed from
@@ -1010,6 +1031,8 @@ impl SuspensionPlatform for WindowsSuspensionPlatform {
                 job_handle: Some(job_handle),
                 job_name: Some(job_name),
                 process_handle: Some(process_handle),
+                #[cfg(test)]
+                fail_next_thaw: Default::default(),
             },
         ))
     }
@@ -1066,6 +1089,10 @@ impl SuspensionPlatform for WindowsSuspensionPlatform {
     fn set_frozen(&mut self, handle: &Self::Handle, frozen: bool) -> Result<(), SuspensionError> {
         let Some(job_handle) = &handle.job_handle else {
             #[cfg(test)]
+            if !frozen && handle.fail_next_thaw.take() {
+                return Err(SuspensionError::Failed("test thaw failed".to_owned()));
+            }
+            #[cfg(test)]
             return Ok(());
             #[cfg(not(test))]
             return Err(SuspensionError::ProcessExited);
@@ -1106,6 +1133,7 @@ impl SuspensionController<WindowsSuspensionPlatform> {
                     job_handle: None,
                     job_name: None,
                     process_handle: None,
+                    fail_next_thaw: Default::default(),
                 },
                 state: if frozen {
                     SuspensionState::Frozen
@@ -1118,6 +1146,20 @@ impl SuspensionController<WindowsSuspensionPlatform> {
                 retry: None,
             },
         );
+    }
+
+    pub(crate) fn set_inert_limiter_claim(&mut self, target: &SuspensionTarget, held: bool) {
+        let managed = &self.managed[&target.key()];
+        assert!(managed.handle.job_handle.is_none() && managed.recovery_armed);
+        if held {
+            self.set_cpu_limiter_phase(target, true, true).unwrap();
+        } else {
+            assert!(self.release_cpu_limiter_target(target, true).unwrap());
+        }
+    }
+
+    pub(crate) fn fail_next_inert_thaw(&self, target: &SuspensionTarget) {
+        self.managed[&target.key()].handle.fail_next_thaw.set(true);
     }
 
     pub(crate) fn insert_inert_compensation_pending(&mut self, target: SuspensionTarget) {
@@ -1485,6 +1527,24 @@ mod tests {
     }
 
     #[test]
+    fn manual_retry_finishes_cleanup_without_reporting_another_thaw() {
+        let (mut controller, state) = controller();
+        let target = target(7);
+        controller.freeze(&target, true).unwrap();
+        state
+            .borrow_mut()
+            .forget_results
+            .push_back(Err(SuspensionError::Recovery("forget failed".to_owned())));
+        assert!(controller.thaw_keep_target(&target).is_err());
+        assert_eq!(
+            controller.thaw_keep_target(&target),
+            Ok(SuspensionThawOutcome::Unchanged)
+        );
+        assert_eq!(state.borrow().freeze_calls, [true, false]);
+        assert_eq!(state.borrow().forget_calls, 2);
+    }
+
+    #[test]
     fn failed_thaw_retains_frozen_state_for_retry() {
         for shared_job in [false, true] {
             let (mut controller, state) = controller();
@@ -1503,7 +1563,10 @@ mod tests {
             assert!(controller.release_process(42, true).is_err());
             assert!(controller.is_frozen_process(42));
 
-            controller.release_process(42, true).unwrap();
+            assert_eq!(
+                controller.release_process(42, true),
+                Ok(SuspensionThawOutcome::Thawed)
+            );
             assert!(!controller.contains_process(42));
             assert!(!controller.is_frozen_target(&target.key()));
         }
@@ -1565,7 +1628,10 @@ mod tests {
         assert!(!controller.is_frozen_process(42));
         let calls_after_failure = state.borrow().freeze_calls.clone();
 
-        controller.release_process(42, true).unwrap();
+        assert_eq!(
+            controller.release_process(42, true),
+            Ok(SuspensionThawOutcome::Unchanged)
+        );
         assert_eq!(state.borrow().freeze_calls, calls_after_failure);
         assert!(!controller.contains_process(42));
     }
@@ -1618,10 +1684,21 @@ mod tests {
             .unwrap();
         controller.freeze(&target, true).unwrap();
 
-        controller.thaw_keep_target(&target).unwrap();
-
+        assert_eq!(
+            controller.thaw_keep_target(&target),
+            Ok(SuspensionThawOutcome::HeldByCpuLimiter)
+        );
+        assert_eq!(
+            controller.thaw_keep_target(&target),
+            Ok(SuspensionThawOutcome::Unchanged)
+        );
+        assert_eq!(
+            controller.release_process(target.process.id, true),
+            Ok(SuspensionThawOutcome::Unchanged)
+        );
         assert!(controller.is_frozen_target(&target.key()));
         assert_eq!(state.borrow().freeze_calls, vec![true]);
+        assert_eq!(state.borrow().forget_calls, 0);
     }
 
     #[test]
@@ -1635,12 +1712,18 @@ mod tests {
                 .unwrap();
             let key = target.key();
             for first in [true, false] {
-                let released = if limiter_first == first {
-                    controller.release_cpu_limiter_target(&target, true)
+                if limiter_first == first {
+                    assert!(controller
+                        .release_cpu_limiter_target(&target, true)
+                        .unwrap());
                 } else {
-                    controller.release_process(key.id, true)
-                };
-                assert!(released.unwrap());
+                    let expected = if first {
+                        SuspensionThawOutcome::HeldByCpuLimiter
+                    } else {
+                        SuspensionThawOutcome::Thawed
+                    };
+                    assert_eq!(controller.release_process(key.id, true), Ok(expected));
+                }
                 assert_eq!(controller.is_frozen_target(&key), first);
                 if first {
                     assert_eq!(state.borrow().freeze_calls, [true]);
