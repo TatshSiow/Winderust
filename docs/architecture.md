@@ -386,6 +386,11 @@ and limits of source analysis.
   parent edges only with known creation times and children no older than parents.
 - `src/control/timer_resolution.rs` owns WinMM capabilities, period changes, exact begin/end pairing, shutdown and
   Drop cleanup. Matching and logging stay with Timer Resolution.
+- [Instance Limits](../src/features/watchdog/instance_limits.rs) selects enabled rules, groups counts
+  per installation and qualifies incidents. [Runtime](../src/runtime/automation/instance_limits.rs)
+  coordinates the worker and rejects stale batches. [Control](../src/control/instance_limits.rs)
+  keeps the verified handles, exposing only counts and paths for this pass. Instance Balancing still
+  acquires its own placement evidence. [Model](../src/process_values/instance_limits.rs) carries counts.
 - [Resource Thresholds](../src/features/watchdog/resource_thresholds.rs) selects the observation scope and
   owns incident continuity, responses and [action eligibility](../src/features/watchdog/resource_thresholds/actions.rs).
   [Runtime](../src/runtime/automation/resource_thresholds.rs) supplies one pass of observations and

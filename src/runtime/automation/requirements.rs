@@ -500,16 +500,6 @@ pub(super) fn keep_running_required(settings: &Settings) -> bool {
         })
 }
 
-pub(super) fn instance_limits_required(settings: &Settings) -> bool {
-    settings.general.enabled
-        && settings.instance_limits.enabled
-        && settings
-            .instance_limits
-            .rules
-            .iter()
-            .any(|rule| rule.enabled)
-}
-
 pub(super) fn instance_balancing_required(settings: &Settings) -> bool {
     settings.general.enabled
         && settings.instance_balancing.enabled

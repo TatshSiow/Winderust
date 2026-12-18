@@ -89,10 +89,10 @@ ordinal comparison for duplicates and requires no self lookup.
 `src/platform/windows/instance_limits.rs` owns the read-only catalog, path, token
 and liveness queries. `src/control/instance_limits.rs` applies shared protected-process checks on the same retained
 handle. The native result retains exact PID, creation time, observed image path and observation handle after a
-final liveness check;
-`collect_selector_members` preserves those observations, while
-`collect_selectors` projects them to counts per verified image path and releases
-the handles. Scope is sampled during acquisition, so retained membership alone does not authorize a later process
+final liveness check. `collect_selector_members` preserves those observations for Instance Balancing.
+For Instance Limits, `collect_counts` exposes totals and observed path strings. Runtime consumes this
+evidence before committing the sample, releasing each handle during projection. Scope is sampled during
+acquisition, so retained membership alone does not authorize a later process
 mutation. `member_state` refreshes retained-handle liveness and current SID/session scope for Instance Balancing,
 distinguishing confirmed exit from a known scope mismatch or unavailable evidence. The balancing producer repeats
 complete catalog/topology/eligibility preparation before a group plan and rechecks each retained member before the

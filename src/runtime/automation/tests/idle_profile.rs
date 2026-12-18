@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     config::InstanceLimitsRule,
-    control::instance_limits::{CountObservation, PathCounts},
+    process_values::instance_limits::{CountObservation, PathCounts},
 };
 use std::cell::OnceCell;
 
