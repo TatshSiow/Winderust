@@ -107,8 +107,13 @@
   and private commit from that query. Group totals require a known value for every displayed process. Process List
   requests Efficiency Mode and queries priority class only when EcoQoS is enabled.
 
-- `src/features/watchdog/resource_thresholds.rs` owns CPU and memory sampling, sustained thresholds, escalation,
-  and rearming. Rules are global across power sources. Sustained time (1–3,600 seconds) applies to every rule,
+- [Policy](../src/features/watchdog/resource_thresholds.rs) selects candidates, qualifies sustained incidents,
+  escalates and rearms. [Runtime](../src/runtime/automation/resource_thresholds.rs) uses the worker's current
+  catalog, requests one resource batch and reads total physical memory only for percentage rules with samples.
+  CPU deltas share a processor count acquired on first use. An unavailable catalog interrupts qualification.
+  [Action policy](../src/features/watchdog/resource_thresholds/actions.rs) orders responses and checks
+  generation overlap, cooldowns and exclusions. Runtime rechecks current settings before dispatch.
+- Rules are global across power sources. Sustained time (1–3,600 seconds) applies to every rule,
   monitor, and severity. Notification settings apply to both monitors. Delivery requires both the feature-wide
   switch and the rule's Notify setting. Sampling runs once a second in visible and tray modes. Portable settings
   use the existing `watchdog` TOML key for these rules. The parser rejects rules with removed comparison, scope,

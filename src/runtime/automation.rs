@@ -62,7 +62,6 @@ use crate::{
             CommitDisposition, KeepRunningManager, KeepRunningSnapshot, LaunchTicket, Observation,
             PauseReason,
         },
-        resource_thresholds::{ResourceThresholdsManager, ResourceThresholdsSnapshot},
         sleep_prevention::SleepPreventionPolicy,
     },
     foreground::{
@@ -126,6 +125,9 @@ mod priority_plan;
 mod priority_reconciliation;
 mod refresh_plan;
 mod requirements;
+mod resource_thresholds;
+use crate::process_values::ResourceThresholdsSnapshot;
+use resource_thresholds::ResourceThresholdsManager;
 mod runner;
 mod sleep_prevention;
 use sleep_prevention::SleepPreventionManager;
@@ -1605,6 +1607,7 @@ fn run_background_automation(
         let plugged_in = power_source();
         runner
             .resource_thresholds_manager
+            .policy
             .withdraw_guarded(&snapshot.guarded_thresholds);
         runner.replay_sleep_prevention_settings(&snapshot);
         let configured_settings = snapshot.settings;
@@ -2397,25 +2400,18 @@ fn current_resource_thresholds_settings(
     app: &str,
 ) -> Option<Arc<Settings>> {
     let state = shared.lock_state();
-    let current = &state.settings.resource_thresholds;
     let allowed = !state.stop_requested
         && !state.pending_events.resource_thresholds_policy_changed
         && !state
             .pending_events
             .resource_thresholds_observations_interrupted()
-        && state.settings.general.enabled
-        && current.enabled
-        && current.same_monitoring_policy(&expected.resource_thresholds)
-        && !state.settings.advanced.process_guard.excludes(app)
-        && crate::config::builtin_process_name(app)
-            .is_none_or(|name| !state.pending_guarded_thresholds.contains(name))
-        && state.settings.general.allow_cross_session_process_control
-            == expected.general.allow_cross_session_process_control
-        && notification_rule.is_none_or(|index| {
-            state.settings.general.windows_notifications
-                && current.notify
-                && current.rules.get(index).is_some_and(|rule| rule.notify)
-        });
+        && crate::features::watchdog::resource_thresholds::actions::settings_allow(
+            &state.settings,
+            expected,
+            &state.pending_guarded_thresholds,
+            notification_rule,
+            app,
+        );
     allowed.then(|| Arc::clone(&state.settings))
 }
 

@@ -386,6 +386,11 @@ and limits of source analysis.
   parent edges only with known creation times and children no older than parents.
 - `src/control/timer_resolution.rs` owns WinMM capabilities, period changes, exact begin/end pairing, shutdown and
   Drop cleanup. Matching and logging stay with Timer Resolution.
+- [Resource Thresholds](../src/features/watchdog/resource_thresholds.rs) selects the observation scope and
+  owns incident continuity, responses and [action eligibility](../src/features/watchdog/resource_thresholds/actions.rs).
+  [Runtime](../src/runtime/automation/resource_thresholds.rs) supplies one pass of observations and
+  [dispatches](../src/runtime/automation/runner/resource_thresholds.rs) intents after checking current settings.
+  A captured target identifies a generation. Only the existing controllers authorize and perform changes.
 - [Sleep Prevention policy](../src/features/watchdog/sleep_prevention.rs) matches eligible generations,
   retains or withdraws accepted claims on incomplete evidence, and combines temporary deadlines with app rules.
   [Runtime](../src/runtime/automation/sleep_prevention.rs) coordinates catalog enrichment, suspension evidence,

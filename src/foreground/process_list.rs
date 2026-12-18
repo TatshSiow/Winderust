@@ -1,4 +1,6 @@
-pub use crate::process_values::{same_process_name, ProcessInfo, ProcessResourceSample};
+pub use crate::process_values::{
+    same_process_name, ProcessActionTarget, ProcessInfo, ProcessResourceSample,
+};
 
 use std::{
     borrow::Cow,
@@ -173,16 +175,6 @@ fn sample_process_resource(
         private_commit_bytes: memory_available.then_some(memory.PrivateUsage as u64),
         efficiency_mode,
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProcessActionTarget {
-    pub id: u32,
-    pub name: String,
-    pub executable_path: PathBuf,
-    pub creation_time: u64,
-    pub(crate) session_id: Option<u32>,
-    pub(crate) is_service_account: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

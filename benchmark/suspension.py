@@ -1,4 +1,4 @@
-"""Replay App Suspension or Sleep Prevention. Only trusted local Git revisions."""
+"""Replay App Suspension, Sleep Prevention or Resource Thresholds. Only trusted local Git revisions."""
 import argparse
 import ctypes
 import csv
@@ -68,19 +68,20 @@ def inject_suspension(dest, source):
     control.write_text(blocked, encoding="utf-8")
 
 
-def inject_sleep_prevention(dest, source):
+def inject_watchdog(dest, source, study):
     src = dest / "src"
-    module, = [p for p in src.rglob("sleep_prevention.rs")
-               if "struct SleepPreventionManager" in p.read_text(encoding="utf-8")]
+    manager = "".join(part.title() for part in study.split("_")) + "Manager"
+    module, = [p for p in src.rglob(f"{study}.rs")
+               if f"struct {manager}" in p.read_text(encoding="utf-8")]
     with module.open("a", encoding="utf-8") as f:
-        f.write("\n#[cfg(test)]\npub(crate) mod sleep_prevention_study;\n")
+        f.write(f"\n#[cfg(test)]\npub(crate) mod {study}_study;\n")
     module.with_suffix("").mkdir(exist_ok=True)
-    (module.with_suffix("") / "sleep_prevention_study.rs").write_text(source, encoding="utf-8")
+    (module.with_suffix("") / f"{study}_study.rs").write_text(source, encoding="utf-8")
     # The manager can stay private. Only re-export the injected test module.
     with module.parent.with_suffix(".rs").open("a", encoding="utf-8") as f:
-        f.write("\n#[cfg(test)]\npub(crate) use self::sleep_prevention::sleep_prevention_study;\n")
+        f.write(f"\n#[cfg(test)]\npub(crate) use self::{study}::{study}_study;\n")
     path = "::".join(module.parent.relative_to(src).parts)
-    hook = f"crate::{path}::sleep_prevention_study"
+    hook = f"crate::{path}::{study}_study"
 
     def replace(file, pattern, replacement, expected):
         text, count = re.subn(pattern, replacement, file.read_text(encoding="utf-8"), flags=re.M | re.S)
@@ -88,16 +89,26 @@ def inject_sleep_prevention(dest, source):
             raise ValueError(f"Could not isolate {file.name}: {count} matches for {pattern!r}")
         file.write_text(text, encoding="utf-8")
 
-    # Both the old direct session lookup and cycle provider use the same injected evidence.
     catalog = src / "foreground/process_list.rs"
-    replace(catalog, r"^(pub fn process_session_id\([^{]+\{).*?^\}", rf"\1 {hook}::session() }}", 1)
-    # Fail closed if the synthetic catalog or fake power platform is bypassed.
+    # Fail closed if the synthetic catalog is bypassed.
     for file, n in [(catalog, 4), (src / "platform/windows/process.rs", 1)]:
         replace(file, r"unsafe \{ (?:OpenProcess|CreateToolhelp32Snapshot)\([^;\n]+\) \}",
                 f"{hook}::unexpected_handle()", n)
-    replace(src / "platform/windows/sleep_prevention.rs",
-            r"^(    fn (?:create|set|clear)\([^;{]+\{).*?^    \}",
-            r'\1 panic!("unexpected native power request") }', 3)
+    if study == "resource_thresholds":
+        replace(catalog, r"^(pub fn sample_process_resources[^{]+\{).*?^\}",
+                rf"\1 {hook}::samples(processes, sampling) }}", 1)
+        replace(src / "backend/dashboard_metrics.rs", r"^(pub fn sample_memory_usage\([^{]+\{).*?^\}",
+                rf"\1 {hook}::memory() }}", 1)
+        replace(src / "cpu.rs", r"^(pub\(crate\) fn logical_processor_count\([^{]+\{).*?^\}",
+                rf"\1 {hook}::processors() }}", 1)
+        replace(module, r"^(    pub\(crate\) fn update\(.*?)(Instant::now\(\))",
+                rf"\1{hook}::now()", 1)
+    else:
+        # Both the old direct session lookup and cycle provider use the same injected evidence.
+        replace(catalog, r"^(pub fn process_session_id\([^{]+\{).*?^\}", rf"\1 {hook}::session() }}", 1)
+        replace(src / "platform/windows/sleep_prevention.rs",
+                r"^(    fn (?:create|set|clear)\([^;{]+\{).*?^    \}",
+                r'\1 panic!("unexpected native power request") }', 3)
 
 
 def build(dest, rev, heap, study):
@@ -106,8 +117,8 @@ def build(dest, rev, heap, study):
     subprocess.run(["git", "archive", "-o", archive, sha], cwd=ROOT, check=True)
     subprocess.run(["tar", "-xf", archive, "-C", dest], check=True)
     source = fixture(heap, study)
-    if study == "sleep_prevention":
-        inject_sleep_prevention(dest, source)
+    if study in ("sleep_prevention", "resource_thresholds"):
+        inject_watchdog(dest, source, study)
     else:
         inject_suspension(dest, source)
     name = f"{study}_{sha[:12]}_{dest.name}"
@@ -217,7 +228,9 @@ def label(value):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sleep-prevention", action="store_true")
+    studies = parser.add_mutually_exclusive_group()
+    studies.add_argument("--sleep-prevention", action="store_true")
+    studies.add_argument("--resource-thresholds", action="store_true")
     modes = parser.add_subparsers(dest="mode", required=True)
     b = modes.add_parser("build")
     b.add_argument("label", type=label)
@@ -233,6 +246,9 @@ if __name__ == "__main__":
     study = "sleep_prevention" if args.sleep_prevention else "suspension"
     if args.sleep_prevention:
         WORK = ROOT / "target/m6d/sleep-study"
+    if args.resource_thresholds:
+        study = "resource_thresholds"
+        WORK = ROOT / "target/m6d/resource-study"
     target = WORK / args.label
     target.mkdir(parents=True)
     if args.mode == "build":

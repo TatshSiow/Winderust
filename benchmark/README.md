@@ -441,3 +441,21 @@ requests active without additional setter calls. Each returned snapshot is
 checked after timing. This measures steady manager work with fresh catalogs.
 Live Windows acquisition, request latency, sleep behavior, worker scheduling
 and energy use require separate validation.
+
+## Resource Thresholds replay
+
+Use the App Suspension commands above with `--resource-thresholds` before
+each `build` or `run`. Keep `resource_thresholds.rs` beside `suspension.py`.
+The runner saves raw results under `target/m6d/resource-study`.
+
+The exported manager receives deterministic timestamps, processor count,
+memory capacity and process samples. A name rule and a path rule cover the
+same 90% of each fresh catalog. Untimed checks compare catalog, metadata,
+image, batch and capacity requests, including CPU-only and disabled cases.
+They check rejected stale samples, missing data, resumed qualification and
+ordered Trim Memory intents for two siblings. No action is dispatched.
+
+Steady updates stay below both thresholds. Validate the snapshot and empty
+event list after timing. Each process starts with a fresh fixture. These
+numbers include matching and grouping, with one shared sample batch. They
+exclude input preparation, live process reads, action latency and recovery.

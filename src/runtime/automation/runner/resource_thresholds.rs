@@ -1,106 +1,35 @@
 use super::*;
-use crate::features::watchdog::memory_trim::eligible_executable;
-use crate::runtime::observations::ExecutableObservations;
-use std::collections::btree_map::Entry;
+use crate::features::watchdog::resource_thresholds::actions::{
+    dispatch_order, ActionCycle, ResourceThresholdsRestartOutcome, RestartPlan, TerminationSkip,
+    TrimSkip, RESTART_COOLDOWN, TRIM_COOLDOWN,
+};
 
-const RESOURCE_THRESHOLDS_RESTART_COOLDOWN: Duration = Duration::from_secs(60);
-const RESOURCE_THRESHOLDS_TRIM_COOLDOWN: Duration = Duration::from_secs(60);
+fn restart_once(
+    actions: &mut ActionCycle,
+    targets: &[ProcessActionTarget],
+    cooldowns: &mut Vec<(PathBuf, Instant)>,
+    now: Instant,
+    blocked_by_app_suspension: impl FnOnce() -> Result<bool, String>,
+    restart: impl FnOnce() -> crate::control::process_restart::RestartResult,
+) -> Result<ResourceThresholdsRestartOutcome, String> {
+    use crate::control::process_restart::RestartOutcome;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ResourceThresholdsRestartOutcome {
-    Applied,
-    Cancelled,
-    AlreadyRestarted,
-    CoolingDown,
-    BlockedByAppSuspension,
-}
-
-#[derive(Default)]
-struct ResourceThresholdsActionCycle {
-    termination_handled: BTreeSet<(u32, u64)>,
-    restarts: std::collections::BTreeMap<
-        Vec<(u32, u64)>,
-        Result<ResourceThresholdsRestartOutcome, String>,
-    >,
-}
-
-impl ResourceThresholdsActionCycle {
-    fn skipped_termination_reason(
-        &self,
-        targets: &[crate::foreground::ProcessActionTarget],
-    ) -> Option<&'static str> {
-        if targets.is_empty()
-            || targets.iter().any(|target| {
-                !self
-                    .termination_handled
-                    .contains(&(target.id, target.creation_time))
-            })
-        {
-            return None;
-        }
-        let mut key: Vec<_> = targets
-            .iter()
-            .map(|target| (target.id, target.creation_time))
-            .collect();
-        key.sort_unstable();
-        Some(match self.restarts.get(&key) {
-            Some(Ok(ResourceThresholdsRestartOutcome::Applied)) => {
-                "resource_thresholds.already_restarted"
-            }
-            _ => "resource_thresholds.termination_already_handled",
-        })
-    }
-
-    fn restart_once(
-        &mut self,
-        targets: &[crate::foreground::ProcessActionTarget],
-        cooldowns: &mut Vec<(PathBuf, Instant)>,
-        now: Instant,
-        blocked_by_app_suspension: impl FnOnce() -> Result<bool, String>,
-        restart: impl FnOnce() -> crate::control::process_restart::RestartResult,
-    ) -> Result<ResourceThresholdsRestartOutcome, String> {
-        use crate::control::process_restart::RestartOutcome;
-
-        let mut key: Vec<_> = targets
-            .iter()
-            .map(|target| (target.id, target.creation_time))
-            .collect();
-        key.sort_unstable();
-        let entry = match self.restarts.entry(key) {
-            Entry::Occupied(entry) => {
-                return match entry.get() {
-                    Ok(ResourceThresholdsRestartOutcome::Applied) => {
-                        Ok(ResourceThresholdsRestartOutcome::AlreadyRestarted)
-                    }
-                    outcome => outcome.clone(),
-                };
-            }
-            Entry::Vacant(entry) => entry,
-        };
-        let outcome = (|| {
-            cooldowns.retain(|(_, deadline)| now < *deadline);
-            let path = targets.first().map(|target| &target.executable_path);
-            if path.is_some_and(|path| {
-                cooldowns
-                    .iter()
-                    .any(|(active_path, _)| same_executable_path(active_path, path))
-            }) {
-                return Ok(ResourceThresholdsRestartOutcome::CoolingDown);
-            }
-            if blocked_by_app_suspension()? {
-                return Ok(ResourceThresholdsRestartOutcome::BlockedByAppSuspension);
-            }
+    match actions.plan_restart(
+        targets,
+        cooldowns,
+        now,
+        &ExecutableObservations,
+        blocked_by_app_suspension,
+    ) {
+        RestartPlan::Resolved(outcome) => outcome,
+        RestartPlan::Attempt(attempt) => {
             let outcome = restart();
-            if let Some(path) = path.filter(|_| outcome.result != Ok(RestartOutcome::Cancelled)) {
-                cooldowns.push((path.clone(), now + RESOURCE_THRESHOLDS_RESTART_COOLDOWN));
-            }
-            self.termination_handled.extend(outcome.termination_handled);
-            outcome.result.map(|result| match result {
+            let result = outcome.result.map(|result| match result {
                 RestartOutcome::Relaunched => ResourceThresholdsRestartOutcome::Applied,
                 RestartOutcome::Cancelled => ResourceThresholdsRestartOutcome::Cancelled,
-            })
-        })();
-        entry.insert(outcome).clone()
+            });
+            attempt.complete(result, outcome.termination_handled)
+        }
     }
 }
 
@@ -120,13 +49,8 @@ impl RuntimeCore {
             settings.general.enabled,
             observations,
         );
-        // Prepare replacements first and skip trimming a process already stopped in this pass.
-        events.sort_by_key(|event| match event.response.action {
-            ResourceThresholdsAction::Restart => 0,
-            ResourceThresholdsAction::TrimMemory => 2,
-            _ => 1,
-        });
-        let mut actions = ResourceThresholdsActionCycle::default();
+        events.sort_by_key(|event| dispatch_order(event.response.action));
+        let mut actions = ActionCycle::default();
         let mut notification_error = None;
         for event in events {
             let level = t!(if event.critical {
@@ -164,8 +88,8 @@ impl RuntimeCore {
                         observations,
                     )
                 } else if restarting {
-                    actions
-                        .restart_once(
+                    restart_once(
+                            &mut actions,
                             &event.targets,
                             &mut self.resource_thresholds_restart_cooldowns,
                             Instant::now(),
@@ -232,7 +156,7 @@ impl RuntimeCore {
                                 ActionLogResult::Skipped,
                                 t!(
                                     "resource_thresholds.restart_cooldown",
-                                    seconds = RESOURCE_THRESHOLDS_RESTART_COOLDOWN.as_secs()
+                                    seconds = RESTART_COOLDOWN.as_secs()
                                 ),
                             ),
                             ResourceThresholdsRestartOutcome::BlockedByAppSuspension => (
@@ -241,23 +165,20 @@ impl RuntimeCore {
                             ),
                         })
                 } else if let Some(reason) = actions.skipped_termination_reason(&event.targets) {
-                    Ok((ActionLogResult::Skipped, t!(reason)))
+                    let message = match reason {
+                        TerminationSkip::Restarted => t!("resource_thresholds.already_restarted"),
+                        TerminationSkip::Handled => {
+                            t!("resource_thresholds.termination_already_handled")
+                        }
+                    };
+                    Ok((ActionLogResult::Skipped, message))
                 } else {
                     self.keep_running.pause_targets(
                         &event.targets,
                         PauseReason::ResourceThresholds,
                         &current.advanced.process_guard,
                     );
-                    let targets = event
-                        .targets
-                        .iter()
-                        .filter(|target| {
-                            !actions
-                                .termination_handled
-                                .contains(&(target.id, target.creation_time))
-                        })
-                        .cloned()
-                        .collect();
+                    let targets = actions.remaining(&event.targets).cloned().collect();
                     let batch = self.process_termination_controller.terminate_batch(
                         targets,
                         settings.general.allow_cross_session_process_control,
@@ -265,7 +186,7 @@ impl RuntimeCore {
                     );
                     for result in &batch.results {
                         if result.outcome == crate::control::process_termination::ProcessTerminationOutcome::Requested {
-                            actions.termination_handled.insert((result.target.id, result.target.creation_time));
+                            actions.note_termination(result.target.id, result.target.creation_time);
                         }
                     }
                     batch.into_termination_result().map(|count| {
@@ -358,65 +279,36 @@ impl RuntimeCore {
         &mut self,
         settings: &Settings,
         targets: &[ProcessActionTarget],
-        actions: &ResourceThresholdsActionCycle,
+        actions: &ActionCycle,
         observations: &mut CycleObservations,
     ) -> Result<(ActionLogResult, std::borrow::Cow<'static, str>), String> {
-        let mut targets = targets.iter().filter(|target| {
-            !actions
-                .termination_handled
-                .contains(&(target.id, target.creation_time))
-        });
-        let Some(first) = targets.next() else {
-            return Ok((
-                ActionLogResult::Skipped,
-                t!("resource_thresholds.trim_no_targets"),
-            ));
+        let targets = match actions.reserve_trim(
+            targets,
+            &settings.memory_trim,
+            &ExecutableObservations,
+            || observations.foreground_process(),
+            &mut self.resource_thresholds_trim_cooldowns,
+            Instant::now,
+        ) {
+            Ok(targets) => targets,
+            Err(reason) => {
+                let message = match reason {
+                    TrimSkip::NoTargets => t!("resource_thresholds.trim_no_targets"),
+                    TrimSkip::Excluded => t!("resource_thresholds.trim_excluded"),
+                    TrimSkip::ForegroundUnknown => t!("memory_trim.manual_foreground_unknown"),
+                    TrimSkip::Foreground => t!("resource_thresholds.trim_foreground"),
+                    TrimSkip::CoolingDown => t!(
+                        "resource_thresholds.trim_cooldown",
+                        seconds = TRIM_COOLDOWN.as_secs()
+                    ),
+                };
+                return Ok((ActionLogResult::Skipped, message));
+            }
         };
-        let path = &first.executable_path;
-        let saved = settings
-            .memory_trim
-            .exclusion_match(path, &ExecutableObservations);
-        if !eligible_executable(saved) {
-            return Ok((
-                ActionLogResult::Skipped,
-                t!("resource_thresholds.trim_excluded"),
-            ));
-        }
-        let Some(foreground) = observations
-            .foreground_process()
-            .filter(|process| process.executable_path.is_absolute())
-        else {
-            return Ok((
-                ActionLogResult::Skipped,
-                t!("memory_trim.manual_foreground_unknown"),
-            ));
-        };
-        if same_executable_path(path, &foreground.executable_path) {
-            return Ok((
-                ActionLogResult::Skipped,
-                t!("resource_thresholds.trim_foreground"),
-            ));
-        }
-        let now = Instant::now();
-        let cooldowns = &mut self.resource_thresholds_trim_cooldowns;
-        cooldowns.retain(|(_, deadline)| now < *deadline);
-        if cooldowns
-            .iter()
-            .any(|(active_path, _)| same_executable_path(active_path, path))
-        {
-            return Ok((
-                ActionLogResult::Skipped,
-                t!(
-                    "resource_thresholds.trim_cooldown",
-                    seconds = RESOURCE_THRESHOLDS_TRIM_COOLDOWN.as_secs()
-                ),
-            ));
-        }
-        cooldowns.push((path.clone(), now + RESOURCE_THRESHOLDS_TRIM_COOLDOWN));
         let mut trimmed = 0;
         let mut failed = 0;
         let mut first_error = None;
-        for target in std::iter::once(first).chain(targets) {
+        for target in targets {
             match self.memory_trim_controller.trim(
                 &ProcessControlTarget::from_action_target(target)
                     .with_process_guard(&settings.advanced.process_guard),
