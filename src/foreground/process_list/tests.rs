@@ -1073,22 +1073,6 @@ fn executable_path_matching_distinguishes_same_named_binaries() {
     );
 }
 
-#[test]
-fn process_failure_keys_preserve_exact_path_identity() {
-    assert_eq!(
-        process_failure_key(r"C:/Games/app.exe"),
-        process_failure_key(r"C:\Games\app.exe")
-    );
-    assert_ne!(
-        process_failure_key(r"C:\Games\APP.exe"),
-        process_failure_key(r"C:\Games\app.exe")
-    );
-    assert_ne!(
-        process_failure_key(r"C:\Games\app.exe"),
-        process_failure_key(r"C:\Tools\app.exe")
-    );
-}
-
 fn process_entry(name: &str) -> PROCESSENTRY32W {
     let mut entry = PROCESSENTRY32W {
         dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,

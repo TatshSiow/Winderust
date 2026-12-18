@@ -32,10 +32,7 @@ use backend::{
     audio_activity, crash_recovery, dashboard_metrics, power_source, privilege, process_icon,
     self_power, tray, win_util, windows_events,
 };
-use features::{
-    advanced_controls::timer_resolution,
-    cpu_control::{adaptive_engine_process, cpu_allocation},
-};
+use features::cpu_control::{adaptive_engine_process, cpu_allocation};
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -63,6 +60,13 @@ fn report_suspension_cleanup_error(pid: u32, error: &process_values::SuspensionE
 
 fn report_active_plan_read_error(error: &str) {
     backend::diagnostics::error("power.managed_plan.recovery_failed", error);
+}
+
+fn report_unobserved_capture(error: &metric_values::interrupt_timing::InterruptTimingError) {
+    backend::diagnostics::error(
+        "interrupt_timing.capture.result_unobserved",
+        format_args!("Interrupt Timing failed with {error}"),
+    );
 }
 
 fn report_effective_mode_unregister_error(code: u32) {
@@ -104,6 +108,8 @@ fn main() {
     if runtime::benchmark::run_if_requested(
         report_active_plan_read_error,
         report_suspension_cleanup_error,
+        report_unobserved_capture,
+        application::interrupt_timing::export_report,
     ) {
         return;
     }
@@ -226,6 +232,7 @@ fn main() {
         restore_event,
         recovery_client.clone(),
         report_effective_mode_unregister_error,
+        report_unobserved_capture,
     )
     .err();
     if let Some(error) = &workspace_error {
@@ -353,6 +360,9 @@ fn acquire_single_instance(wait_ms: u32) -> std::io::Result<Option<win_util::Nam
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "runtime-benchmark")]
+    mod benchmark_interrupt;
 
     #[test]
     fn translations_support_language_switching_and_interpolation() {

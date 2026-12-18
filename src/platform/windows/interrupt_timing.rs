@@ -13,7 +13,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::{Deserialize, Serialize};
 use windows::Win32::System::Com::CoCreateGuid;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -21,7 +20,9 @@ mod decode;
 mod lease;
 mod worker;
 
-pub(crate) use decode::{InterruptKind, InterruptTimingReport};
+use crate::metric_values::interrupt_timing::{
+    CaptureUpdate, InterruptTimingError, InterruptTimingReport, Outcome,
+};
 use lease::LeaseGuard;
 
 const WORKER_ARGUMENT: &str = "--winderust-interrupt-timing-worker";
@@ -49,31 +50,6 @@ mod worker_pid {
 pub(crate) use worker_pid::is_worker_process;
 use worker_pid::{STARTING, WORKER_PROCESS_ID};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
-pub(crate) enum InterruptTimingError {
-    #[error("Windows denied access to the interrupt timing session.")]
-    AccessDenied,
-    #[error("An interrupt timing capture is already running.")]
-    InUse,
-    #[error("Interrupt timing capture was cancelled.")]
-    Cancelled,
-    #[error("Interrupt timing helper timed out: {0}")]
-    TimedOut(String),
-    #[error("{0}")]
-    Cleanup(String),
-    #[error("{0}")]
-    Worker(String),
-    #[error("{0}")]
-    Capture(String),
-}
-
-type Outcome = Result<InterruptTimingReport, InterruptTimingError>;
-
-pub(crate) enum CaptureUpdate {
-    CleanupPending(InterruptTimingError),
-    Finished(Outcome),
-}
-
 #[derive(Debug)]
 pub(crate) struct InterruptTimingCapture {
     cancel_signal: Option<Sender<()>>,
@@ -82,8 +58,20 @@ pub(crate) struct InterruptTimingCapture {
     cleanup_pending: bool,
 }
 
+fn deliver_result(
+    sender: Sender<Outcome>,
+    result: Outcome,
+    report_unobserved: impl FnOnce(&InterruptTimingError),
+) {
+    if let Err(mpsc::SendError(Err(error))) = sender.send(result) {
+        report_unobserved(&error);
+    }
+}
+
 impl InterruptTimingCapture {
-    pub(crate) fn start() -> Result<Self, InterruptTimingError> {
+    pub(crate) fn start(
+        report_unobserved: fn(&InterruptTimingError),
+    ) -> Result<Self, InterruptTimingError> {
         let reservation = WorkerReservation::acquire()?;
         let identity = CaptureIdentity::new()?;
         let deadline = Instant::now() + CAPTURE_LIMIT;
@@ -94,12 +82,7 @@ impl InterruptTimingCapture {
             .spawn(move || {
                 let result = supervise_worker(identity, &cancelled, deadline);
                 drop(reservation);
-                if let Err(mpsc::SendError(Err(error))) = sender.send(result) {
-                    crate::backend::diagnostics::error(
-                        "interrupt_timing.capture.result_unobserved",
-                        format_args!("Interrupt Timing failed with {error}"),
-                    );
-                }
+                deliver_result(sender, result, report_unobserved);
             })
             .map_err(worker_error)?;
         Ok(Self {
@@ -443,6 +426,20 @@ fn worker_error(error: impl std::fmt::Display) -> InterruptTimingError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_undeliverable_capture_failure_uses_the_host_reporter() {
+        let error = InterruptTimingError::Cleanup("trace still active".into());
+        let (sender, receiver) = mpsc::channel();
+        deliver_result(sender, Err(error.clone()), |_| panic!("duplicate report"));
+        assert_eq!(receiver.recv().unwrap(), Err(error.clone()));
+
+        let (sender, receiver) = mpsc::channel();
+        drop(receiver);
+        let mut reported = None;
+        deliver_result(sender, Err(error.clone()), |e| reported = Some(e.clone()));
+        assert_eq!(reported, Some(error));
+    }
 
     #[test]
     fn startup_record_selects_the_same_unique_name_in_both_processes() {

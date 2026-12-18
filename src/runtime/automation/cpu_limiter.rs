@@ -21,12 +21,15 @@ use crate::{
         requires_visible_window_observation, resolved_allowed_cpu_time_percent,
         verified_ancestor_process_ids,
     },
-    foreground::{process_failure_key, process_list::verified_process_executable_path},
+    foreground::process_list::verified_process_executable_path,
     process_values::{
         cpu_limiter::{CpuLimiterActivation, CpuLimiterSnapshot},
         ProcessTargetKey,
     },
-    rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
+    rules::{
+        execution_failure::process_failure_key, execution_failure_suppression_threshold,
+        ExecutionFailureTracker,
+    },
     runtime::observations::CycleObservations,
 };
 

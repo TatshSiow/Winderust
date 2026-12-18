@@ -117,10 +117,14 @@
 ## Timer Resolution
 
 - Timer Resolution does not use process failure suppression.
-- `src/control/timer_resolution.rs` is the sole Timer Resolution lifecycle owner;
-  `src/platform/windows/timer_resolution.rs` is the sole raw WinMM adapter. The feature manager owns
-  foreground-rule policy and reporting only; every successful begin is paired with the exact end period on
-  replacement, disable, or shutdown. This process-lifetime state has no crash journal.
+- [Policy](../src/features/advanced_controls/timer_resolution.rs) compares each active profile’s enabled,
+  configured selectors and requested periods in rule order. It selects the foreground rule and decides
+  whether to release and refresh bounds. [Runtime](../src/runtime/automation/timer_resolution.rs) supplies
+  active profiles, queries the controller, tracks the active rule for reporting and retries failures on the
+  existing schedule.
+  [Control](../src/control/timer_resolution.rs) pairs every successful begin with an exact end period through
+  the [WinMM adapter](../src/platform/windows/timer_resolution.rs) on replacement, disable or shutdown.
+  This process-lifetime state has no crash journal.
 - A usable Timer Resolution rule in either power profile requests foreground events. Switching apps
   rechecks the active rule immediately, including when Adaptive Engine is enabled. With full event
   coverage, a confirmed match or nonmatch waits for a focus, settings, power, session or watcher

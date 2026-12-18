@@ -297,7 +297,7 @@ fn adaptive_background_limit_status_follows_effective_restraint_scope() {
 
 #[test]
 fn bottleneck_status_distinguishes_inactive_priming_and_unavailable_readings() {
-    use crate::bottleneck_classifier::{BottleneckSnapshot, BottleneckState};
+    use crate::metric_values::{BottleneckSnapshot, BottleneckState};
 
     let mut settings = Settings::default();
     settings.general.enabled = true;
