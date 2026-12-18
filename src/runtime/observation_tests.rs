@@ -9,9 +9,9 @@ use crate::{
     action_log::ActionLog,
     config::{AppSuspensionRule, AppSuspensionSettings},
     control::suspension::SuspensionController,
-    features::watchdog::app_suspension::AppSuspensionManager,
     foreground::process_list::{observe_policy_process_metadata, verified_process_executable_path},
     process_values::{ProcessCpuSample, ProcessInfo},
+    runtime::automation::app_suspension::AppSuspensionManager,
 };
 
 #[test]

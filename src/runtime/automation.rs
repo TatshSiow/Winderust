@@ -20,7 +20,6 @@ use crate::{
         input_tracker::{InputActivityTracker, InputHookConfig, InputHookEvents},
         ControllerActivityDetector, CONTROLLER_ACTIVITY_POLL_INTERVAL,
     },
-    app_suspension::{self, AppSuspensionManager, AppSuspensionSnapshot, AppSuspensionStatus},
     application::settings::{AutoExclusionPatch, RuntimeSettingsSnapshot, SettingsRevision},
     bottleneck_classifier::{BottleneckClassifier, BottleneckSnapshot},
     config::{
@@ -78,6 +77,7 @@ use crate::{
     platform::windows::local_clock::ByTimeClock,
     power::{AdaptivePowerDemand, AdaptivePowerProfile},
     power_source,
+    process_values::app_suspension::{AppSuspensionSnapshot, AppSuspensionStatus},
     process_values::cpu_limiter::CpuLimiterSnapshot,
     rules::{
         power_plan_inputs::{
@@ -101,6 +101,8 @@ use crate::{
     windows_events::{WindowsAutomationEvent, WindowsEventWatcher, WindowsEventWatcherMode},
 };
 
+pub(super) mod app_suspension;
+use app_suspension::AppSuspensionManager;
 mod by_time;
 mod dynamic_priority_boost;
 mod gpu_priority;

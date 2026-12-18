@@ -24,7 +24,7 @@ for Unicode casing. Preserve the [distinction between name and path checks](wind
 and [Instance Limits self protection](windows-watchdog.md#instance-limits).
 
 The `windows-sys` bindings expose two Windows flags as bytes. Treat zero as false and any nonzero value as true
-for [TCP collection](windows-suspension.md#app-suspension) in `src/features/watchdog/app_suspension/wake_activity.rs`
+for [TCP collection](windows-suspension.md#app-suspension) in `src/platform/windows/tcp_activity.rs`
 and daylight saving disablement in `src/platform/windows/local_clock.rs`. Enable `Win32_System_Com` explicitly
 for [executable properties](windows-metrics.md#executable-properties) in `src/foreground/process_list.rs`.
 

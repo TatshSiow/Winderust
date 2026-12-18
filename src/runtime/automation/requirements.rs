@@ -238,7 +238,7 @@ pub(super) fn efficiency_mode_policy_varies_by_source(settings: &Settings) -> bo
 pub(super) fn app_suspension_required(settings: &Settings) -> bool {
     settings.general.enabled
         && settings.app_suspension.enabled
-        && app_suspension::has_enabled_rules(
+        && crate::features::watchdog::app_suspension::has_enabled_rules(
             &settings.app_suspension,
             &settings.advanced.process_guard,
         )

@@ -1,258 +1,24 @@
-//! Match verified process observations against saved App Suspension rules.
-
-use crate::runtime::observations::ExecutableObservations;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-};
+//! App Suspension eligibility from supplied catalog, identity and window evidence.
+use std::path::Path;
 
 use crate::{
     config::{
-        normalize_path_slashes, AppSuspensionRule, AppSuspensionSettings, ProcessGuardSettings,
+        AppSuspensionRule, AppSuspensionSettings, AppSuspensionWindowPolicy, ExecutableIdentity,
+        ProcessGuardSettings,
     },
-    features::priority_control::PriorityProcessTier,
-    foreground::{
-        process_list::{catalog_process_executable_path, verified_process_executable_path},
-        process_session_id, same_executable_path,
-    },
-    runtime::observations::CycleObservations,
+    process_values::ProcessInfo,
 };
 
-use super::{matching_process_path, AppSuspensionManager, TargetProcess, WakePolicy};
-
-pub(super) struct TargetContext {
-    pub(super) foreground_process_id: u32,
-    pub(super) current_process_id: u32,
-    pub(super) current_session_id: u32,
-    pub(super) allow_cross_session_process_control: bool,
+pub(crate) struct TargetContext {
+    pub(crate) foreground_process_id: u32,
+    pub(crate) current_process_id: u32,
+    pub(crate) current_session_id: u32,
+    pub(crate) allow_cross_session_process_control: bool,
 }
 
-pub(super) enum TargetObservationFailure {
-    ProcessList(String),
-    ForegroundUnknown,
-    VisibleWindowsUnknown(Vec<u32>),
-}
-
-impl AppSuspensionManager {
-    pub(super) fn match_targets(
-        &mut self,
-        settings: &AppSuspensionSettings,
-        guard: &ProcessGuardSettings,
-        context: TargetContext,
-        manual_freeze_processes: &[String],
-        observations: &mut CycleObservations,
-    ) -> Result<BTreeMap<u32, TargetProcess>, TargetObservationFailure> {
-        let TargetContext {
-            foreground_process_id,
-            current_process_id,
-            current_session_id,
-            allow_cross_session_process_control,
-        } = context;
-        let rules = enabled_rules(settings, guard);
-        let matches_enabled_name = |name: &str| {
-            rules.clone().any(|rule| {
-                rule.selector
-                    .try_basename_match(name, &ExecutableObservations)
-                    != Some(false)
-            })
-        };
-        let setup_policy = settings.window_policy();
-        let window_owners = rules
-            .clone()
-            .any(|rule| {
-                let policy = rule.window_policy.unwrap_or(setup_policy);
-                policy.suspend_visible_window_apps != policy.suspend_background_apps
-            })
-            .then(|| observations.visible_window_process_ids());
-        let read_owners = observations.window_owner_reader();
-        let processes = observations
-            .processes_for_path_matching(|process| {
-                process.id == foreground_process_id || matches_enabled_name(&process.name)
-            })
-            .map_err(TargetObservationFailure::ProcessList)?;
-        let foreground_executable_path =
-            catalog_process_executable_path(&processes, foreground_process_id)
-                .ok_or(TargetObservationFailure::ForegroundUnknown)?;
-        let is_focused = |process_id, executable_path: &str| {
-            should_skip_foreground_process(
-                process_id,
-                Path::new(executable_path),
-                foreground_process_id,
-                &foreground_executable_path,
-            )
-        };
-        let visible_processes = match window_owners {
-            Some(Ok(window_owners)) => Some(read_owners(&processes, window_owners)),
-            Some(Err(_)) => {
-                return Err(TargetObservationFailure::VisibleWindowsUnknown(
-                    self.targets_to_release_without_visibility(
-                        settings,
-                        foreground_process_id,
-                        &foreground_executable_path,
-                    ),
-                ));
-            }
-            None => None,
-        };
-        let mut target_processes = BTreeMap::new();
-        let mut running_apps = BTreeSet::new();
-        let mut unresolved = Vec::new();
-
-        for process in processes.iter() {
-            if process.id == 0
-                || process.id == current_process_id
-                || guard.excludes(&process.name)
-                || process.is_critical == Some(true)
-                || process.session_id == Some(0)
-                || process.is_service_account == Some(true)
-            {
-                continue;
-            }
-
-            let name = process.name.as_str();
-            if !matches_enabled_name(name) {
-                continue;
-            }
-            if process.is_critical.is_none()
-                || process.creation_time.is_none()
-                || process.session_id.is_none()
-                || process.is_service_account.is_none()
-            {
-                if allow_cross_session_process_control
-                    || process.session_id.is_none_or(|id| id == current_session_id)
-                {
-                    unresolved.push((name, process.image_path.as_deref()));
-                }
-                continue;
-            }
-
-            if !allow_cross_session_process_control {
-                match process_session_id(process.id) {
-                    Some(id) if id == current_session_id => {}
-                    Some(_) => continue,
-                    None => {
-                        unresolved.push((name, process.image_path.as_deref()));
-                        continue;
-                    }
-                }
-            }
-            let Some(executable_path) = verified_process_executable_path(process) else {
-                unresolved.push((name, None));
-                continue;
-            };
-            let Some(executable_path) = executable_path.to_str() else {
-                continue;
-            };
-            let rule =
-                match settings.matching_suspendable_app(executable_path, &ExecutableObservations) {
-                    Ok(Some(rule)) => rule,
-                    Ok(None) => continue,
-                    Err(_) => {
-                        // No permission to suspend and no evidence that this application is absent.
-                        unresolved.push((name, None));
-                        continue;
-                    }
-                };
-            let policy = rule.window_policy.unwrap_or(setup_policy);
-
-            let focused = is_focused(process.id, executable_path);
-            let visible = !focused
-                && policy.suspend_visible_window_apps != policy.suspend_background_apps
-                && visible_processes.as_ref().is_some_and(|visible| {
-                    visible.contains(process.id, Path::new(executable_path))
-                });
-            let tier = PriorityProcessTier::from_flags(focused, visible);
-            let eligible = tier.select(
-                false,
-                policy.suspend_visible_window_apps,
-                policy.suspend_background_apps,
-            );
-            running_apps.insert(normalize_path_slashes(executable_path).into_owned());
-            if !eligible {
-                if let Some(requested_path) =
-                    matching_process_path(manual_freeze_processes, executable_path)
-                {
-                    self.record_manual_freeze_result(
-                        requested_path,
-                        Err(rust_i18n::t!("app_suspension.window_state_blocks_suspend")
-                            .into_owned()),
-                    );
-                }
-                continue;
-            }
-
-            target_processes.insert(
-                process.id,
-                TargetProcess {
-                    process_name: process.name.clone(),
-                    executable_path: executable_path.to_owned(),
-                    creation_time: process.creation_time.unwrap_or_default(),
-                    is_service_account: process.is_service_account,
-                    wake: WakePolicy::from_rule(settings, rule),
-                },
-            );
-        }
-        self.running_apps = running_apps;
-        let observed_targets = rules
-            .filter(|rule| {
-                !unresolved.iter().any(|(candidate, observed_path)| {
-                    rule.selector
-                        .try_basename_match(candidate, &ExecutableObservations)
-                        != Some(false)
-                        && observed_path.is_none_or(|path| {
-                            rule.selector
-                                .try_matches_path(path, &ExecutableObservations)
-                                != Some(false)
-                        })
-                })
-            })
-            .map(|rule| rule.selector.value());
-        if !self.observed_rule_paths.as_ref().is_some_and(|paths| {
-            paths
-                .iter()
-                .map(String::as_str)
-                .eq(observed_targets.clone())
-        }) {
-            self.observed_rule_paths = Some(observed_targets.map(str::to_owned).collect());
-        }
-
-        Ok(target_processes)
-    }
-
-    fn targets_to_release_without_visibility(
-        &self,
-        settings: &AppSuspensionSettings,
-        foreground_process_id: u32,
-        foreground_executable_path: &Path,
-    ) -> Vec<u32> {
-        self.suspended
-            .iter()
-            .filter_map(|(&id, process)| {
-                if process.manual {
-                    return None;
-                }
-                if should_skip_foreground_process(
-                    id,
-                    &process.executable_path,
-                    foreground_process_id,
-                    foreground_executable_path,
-                ) {
-                    return Some(id);
-                }
-                let policy = settings
-                    .window_policy_for(process.executable_path.to_str()?, &ExecutableObservations);
-                (!policy.is_ok_and(|policy| {
-                    policy.suspend_visible_window_apps || policy.suspend_background_apps
-                }))
-                .then_some(id)
-            })
-            .collect()
-    }
-}
-
-fn enabled_rules<'a>(
+pub(crate) fn enabled_rules<'a>(
     settings: &'a AppSuspensionSettings,
-    guard: &'a crate::config::ProcessGuardSettings,
+    guard: &'a ProcessGuardSettings,
 ) -> impl Iterator<Item = &'a AppSuspensionRule> + Clone {
     settings.suspendable_apps.iter().filter(move |rule| {
         rule.enabled
@@ -266,17 +32,271 @@ fn enabled_rules<'a>(
 
 pub(crate) fn has_enabled_rules(
     settings: &AppSuspensionSettings,
-    guard: &crate::config::ProcessGuardSettings,
+    guard: &ProcessGuardSettings,
 ) -> bool {
     enabled_rules(settings, guard).next().is_some()
 }
 
-pub(super) fn should_skip_foreground_process(
-    process_id: u32,
-    executable_path: &Path,
-    foreground_process_id: u32,
-    foreground_executable_path: &Path,
+pub(crate) fn matches_enabled_name<'a>(
+    mut rules: impl Iterator<Item = &'a AppSuspensionRule>,
+    name: &str,
+    identity: &impl ExecutableIdentity,
 ) -> bool {
-    process_id == foreground_process_id
-        || same_executable_path(executable_path, foreground_executable_path)
+    rules.any(|rule| rule.selector.try_basename_match(name, identity) != Some(false))
+}
+
+/// A potentially matching row with missing evidence prevents reporting the app as absent.
+pub(crate) fn fully_observed(
+    rule: &AppSuspensionRule,
+    unresolved: &[(&str, Option<&Path>)],
+    identity: &impl ExecutableIdentity,
+) -> bool {
+    !unresolved.iter().any(|(candidate, observed_path)| {
+        rule.selector.try_basename_match(candidate, identity) != Some(false)
+            && observed_path
+                .is_none_or(|path| rule.selector.try_matches_path(path, identity) != Some(false))
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Candidate {
+    Skip,
+    Unresolved,
+    VerifyImage(u64),
+}
+
+impl TargetContext {
+    pub(crate) fn candidate<'a>(
+        &self,
+        process: &ProcessInfo,
+        guard: &ProcessGuardSettings,
+        rules: impl Iterator<Item = &'a AppSuspensionRule>,
+        identity: &impl ExecutableIdentity,
+    ) -> Candidate {
+        if process.id == 0
+            || process.id == self.current_process_id
+            || guard.excludes(&process.name)
+            || process.is_critical == Some(true)
+            || process.session_id == Some(0)
+            || process.is_service_account == Some(true)
+            || !matches_enabled_name(rules, &process.name, identity)
+        {
+            return Candidate::Skip;
+        }
+
+        match (
+            process.creation_time,
+            process.session_id,
+            process.is_critical,
+            process.is_service_account,
+        ) {
+            (Some(generation), Some(_), Some(false), Some(false)) => {
+                Candidate::VerifyImage(generation)
+            }
+            (_, Some(id), _, _)
+                if !self.allow_cross_session_process_control && id != self.current_session_id =>
+            {
+                Candidate::Skip
+            }
+            _ => Candidate::Unresolved,
+        }
+    }
+
+    pub(crate) fn in_session(&self, generation: u64, session: Option<u32>) -> Candidate {
+        match session {
+            Some(id) if id == self.current_session_id => Candidate::VerifyImage(generation),
+            Some(_) => Candidate::Skip,
+            None => Candidate::Unresolved,
+        }
+    }
+}
+
+pub(crate) enum ImageMatch<'a, 's> {
+    Skip,
+    Unresolved,
+    Matched(&'a str, &'s AppSuspensionRule),
+}
+
+/// An unavailable image or comparison can neither authorize a freeze nor prove absence.
+pub(crate) fn match_image<'a, 's>(
+    settings: &'s AppSuspensionSettings,
+    image: Option<&'a Path>,
+    identity: &impl ExecutableIdentity,
+) -> ImageMatch<'a, 's> {
+    let Some(image) = image else {
+        return ImageMatch::Unresolved;
+    };
+    let Some(path) = image.to_str() else {
+        return ImageMatch::Skip;
+    };
+    match settings.matching_suspendable_app(path, identity) {
+        Ok(Some(rule)) => ImageMatch::Matched(path, rule),
+        Ok(None) => ImageMatch::Skip,
+        Err(_) => ImageMatch::Unresolved,
+    }
+}
+
+pub(crate) fn needs_visibility(policy: AppSuspensionWindowPolicy) -> bool {
+    policy.suspend_visible_window_apps != policy.suspend_background_apps
+}
+
+pub(crate) fn window_allows_suspension(
+    policy: AppSuspensionWindowPolicy,
+    focused: bool,
+    visible: impl FnOnce() -> bool,
+) -> bool {
+    if focused {
+        return false;
+    }
+    if needs_visibility(policy) && visible() {
+        policy.suspend_visible_window_apps
+    } else {
+        policy.suspend_background_apps
+    }
+}
+
+pub(crate) fn release_without_visibility(
+    settings: &AppSuspensionSettings,
+    manual: bool,
+    path: &Path,
+    focused: impl FnOnce() -> bool,
+    identity: &impl ExecutableIdentity,
+) -> bool {
+    if manual {
+        return false;
+    }
+    focused()
+        || path.to_str().is_some_and(|path| {
+            !settings
+                .window_policy_for(path, identity)
+                .is_ok_and(|policy| {
+                    policy.suspend_visible_window_apps || policy.suspend_background_apps
+                })
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{executable_identity::ComparisonFixture, TestIdentity};
+
+    fn rule() -> AppSuspensionRule {
+        AppSuspensionRule {
+            enabled: true,
+            selector: r"C:\Apps\chat.exe".into(),
+            window_policy: None,
+            network_wake_enabled: false,
+            audio_wake_enabled: false,
+            network_download_threshold_bytes: 0,
+            network_download_threshold_unit: Default::default(),
+            network_upload_threshold_bytes: 0,
+            network_upload_threshold_unit: Default::default(),
+        }
+    }
+
+    #[test]
+    fn distinguish_missing_metadata_from_known_ineligible_sessions() {
+        let context = TargetContext {
+            foreground_process_id: 1,
+            current_process_id: 2,
+            current_session_id: 3,
+            allow_cross_session_process_control: false,
+        };
+        let guard = ProcessGuardSettings::default();
+        let rule = rule();
+        let classify = |row: &ProcessInfo| {
+            context.candidate(row, &guard, std::iter::once(&rule), &TestIdentity)
+        };
+        let mut row = ProcessInfo::from_entry(42, 0, "chat.exe".into());
+        assert_eq!(classify(&row), Candidate::Unresolved);
+        row.session_id = Some(4);
+        assert_eq!(classify(&row), Candidate::Skip);
+        row.session_id = Some(3);
+        row.is_critical = Some(false);
+        row.is_service_account = Some(false);
+        assert_eq!(classify(&row), Candidate::Unresolved);
+        row.creation_time = Some(91);
+        assert_eq!(classify(&row), Candidate::VerifyImage(91));
+        assert_eq!(context.in_session(91, None), Candidate::Unresolved);
+        assert_eq!(context.in_session(91, Some(4)), Candidate::Skip);
+        assert_eq!(context.in_session(91, Some(3)), Candidate::VerifyImage(91));
+        row.session_id = Some(0);
+        assert_eq!(classify(&row), Candidate::Skip);
+    }
+
+    #[test]
+    fn uncertain_image_evidence_keeps_only_the_possible_rule_unresolved() {
+        let settings = AppSuspensionSettings {
+            suspendable_apps: vec![rule()],
+            ..Default::default()
+        };
+        let rule = &settings.suspendable_apps[0];
+        let image = Some(Path::new(r"C:\Apps\chat.exe"));
+        let unknown = ComparisonFixture {
+            name: Some(true),
+            path: None,
+        };
+        assert!(matches!(
+            match_image(&settings, None, &TestIdentity),
+            ImageMatch::Unresolved
+        ));
+        assert!(matches!(
+            match_image(&settings, image, &unknown),
+            ImageMatch::Unresolved
+        ));
+        let unresolved = [("chat.exe", image)];
+        assert!(!fully_observed(rule, &unresolved, &unknown));
+        assert!(fully_observed(rule, &[("mail.exe", None)], &TestIdentity));
+        assert!(matches!(
+            match_image(&settings, image, &TestIdentity),
+            ImageMatch::Matched(_, _)
+        ));
+    }
+
+    #[test]
+    fn focus_and_uniform_window_actions_need_no_visibility_check() {
+        for background in [false, true] {
+            for visible in [false, true] {
+                let policy = AppSuspensionWindowPolicy {
+                    suspend_visible_window_apps: visible,
+                    suspend_background_apps: background,
+                };
+                assert!(!window_allows_suspension(policy, true, || panic!(
+                    "focus wins"
+                )));
+                for is_visible in [false, true] {
+                    assert_eq!(
+                        window_allows_suspension(policy, false, || {
+                            assert_ne!(visible, background);
+                            is_visible
+                        }),
+                        if is_visible { visible } else { background }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lost_visibility_preserves_manual_freezes_and_releases_known_non_targets() {
+        let mut settings = AppSuspensionSettings {
+            suspendable_apps: vec![rule()],
+            ..Default::default()
+        };
+        let path = Path::new(r"C:\Apps\chat.exe");
+        assert!(!release_without_visibility(
+            &settings,
+            true,
+            path,
+            || panic!("manual owner"),
+            &TestIdentity
+        ));
+        let release = |s: &AppSuspensionSettings, focused| {
+            release_without_visibility(s, false, path, || focused, &TestIdentity)
+        };
+        assert!(release(&settings, true));
+        assert!(!release(&settings, false));
+        settings.suspend_background_apps = false;
+        assert!(release(&settings, false));
+    }
 }

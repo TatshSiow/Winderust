@@ -485,10 +485,25 @@ Assert-NoSourceMatch `
     -Paths (@(
         'src/features/watchdog/app_suspension.rs',
         'src/features/watchdog/app_suspension',
+        'src/runtime/automation/app_suspension.rs',
+        'src/runtime/automation/app_suspension',
         'src/ui/watchdog/suspension.rs',
         'src/runtime/automation.rs',
         'src/runtime/automation/status.rs'
     ) + $processList)
+
+Assert-NoUnexpectedWriter `
+    -Mechanism 'TCP data counter enrollment' `
+    -ApiPattern 'SetPerTcp6?ConnectionEStats' `
+    -AllowedLocationPattern '^src\\platform\\windows\\tcp_statistics\.rs:'
+
+foreach ($setter in @('SetPerTcpConnectionEStats', 'SetPerTcp6ConnectionEStats')) {
+    Assert-SourceMatchCount `
+        -Boundary "single $setter enrollment call" `
+        -Pattern "$setter\s*\(" `
+        -Paths @('src/platform/windows/tcp_statistics.rs') `
+        -ExpectedCount 1
+}
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'Timer Resolution' `

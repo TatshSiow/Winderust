@@ -1,16 +1,16 @@
 use crate::application::process_rules::executable_identity;
-use std::path::Path;
+use std::{fmt, path::Path};
 
 use cpui::{Align, IconName, TableColumn, Tone, Ui};
 use rust_i18n::t;
 
 use crate::{
-    app_suspension::{self, AppSuspensionSnapshot},
     application::SettingsEditor,
     config::{
         AppSuspensionRule, AppSuspensionSettings, AppSuspensionWindowPolicy, ExecutableSelector,
         NetworkThresholdUnit, Settings,
     },
+    process_values::app_suspension::{AppSuspensionSnapshot, AppSuspensionStatus},
     runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
     ui::{
         inputs::{restrict, InputFormat},
@@ -33,6 +33,23 @@ use super::super::{
 };
 
 use super::{commit_rule, enable_card, process_rules, NumberFields, Tab};
+
+impl fmt::Display for AppSuspensionStatus {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let key = match self {
+            Self::AutomationDisabled => "app_suspension.status.automation_disabled",
+            Self::Disabled => "app_suspension.status.disabled",
+            Self::NoRulesConfigured => "app_suspension.status.no_rules_configured",
+            Self::Unsupported => "app_suspension.status.unsupported",
+            Self::ForegroundUnknown => "app_suspension.status.foreground_unknown",
+            Self::VisibleWindowsUnknown => "app_suspension.status.visible_windows_unknown",
+            Self::SessionUnknown => "app_suspension.status.session_unknown",
+            Self::Active => "app_suspension.status.active",
+            Self::Error(error) => return formatter.write_str(error),
+        };
+        formatter.write_str(&rust_i18n::t!(key))
+    }
+}
 
 const RULES_WIDTH: i32 = 1120;
 const RULE_DIALOG: &str = "cpui-app-suspension-rule";
@@ -276,7 +293,7 @@ impl Editor {
             let frozen = selector_matches_paths(selector, &status.suspended_apps);
             let guarded = saved.advanced.process_guard.excludes(selector.value());
             let blocked = exact_path.is_some_and(|path| {
-                app_suspension::contains_process(&status.auto_excluded_processes, path)
+                process_rules::contains_process_path(&status.auto_excluded_processes, path)
                     || path_field.unavailable(path)
             });
             let saved_enabled = status.enabled
@@ -446,7 +463,7 @@ impl Editor {
                 draft.suspendable_apps.iter().map(|rule| &rule.selector),
                 |target| guard.excludes(target),
             ) && selector.exact_path().is_none_or(|path| {
-                !app_suspension::contains_process(&status.auto_excluded_processes, path)
+                !process_rules::contains_process_path(&status.auto_excluded_processes, path)
             })
         });
         if let Some(selector) = added {

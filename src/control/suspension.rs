@@ -1625,6 +1625,35 @@ mod tests {
     }
 
     #[test]
+    fn both_withdrawal_orders_keep_the_job_frozen_and_recoverable_until_last_release() {
+        for limiter_first in [false, true] {
+            let (mut controller, state) = controller();
+            let target = target(7);
+            controller.freeze(&target, true).unwrap();
+            controller
+                .set_cpu_limiter_phase(&target, true, true)
+                .unwrap();
+            let key = target.key();
+            for first in [true, false] {
+                let released = if limiter_first == first {
+                    controller.release_cpu_limiter_target(&target, true)
+                } else {
+                    controller.release_process(key.id, true)
+                };
+                assert!(released.unwrap());
+                assert_eq!(controller.is_frozen_target(&key), first);
+                if first {
+                    assert_eq!(state.borrow().freeze_calls, [true]);
+                    assert_eq!(state.borrow().forget_calls, 0);
+                }
+            }
+            assert_eq!(state.borrow().freeze_calls, [true, false]);
+            assert_eq!(state.borrow().forget_calls, 1);
+            assert!(!controller.contains_process(key.id));
+        }
+    }
+
+    #[test]
     fn cpu_limiter_keeps_recovery_armed_across_duty_cycles() {
         let (mut controller, state) = controller();
         controller

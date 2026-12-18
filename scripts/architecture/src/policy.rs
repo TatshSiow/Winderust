@@ -75,6 +75,7 @@ const WRITE_ADAPTERS: &[&str] = &[
     "self_power",
     "sleep_prevention",
     "suspension",
+    "tcp_statistics",
     "thread_priority",
     "thread_suspension",
     "timer_resolution",
@@ -194,6 +195,8 @@ pub fn managed_writer(path: &str) -> bool {
             | "SetProcessAffinityMask"
             | "SetProcessDefaultCpuSets"
             | "SetInformationJobObject"
+            | "SetPerTcpConnectionEStats"
+            | "SetPerTcp6ConnectionEStats"
             | "SuspendThread"
             | "ResumeThread"
             | "timeBeginPeriod"
