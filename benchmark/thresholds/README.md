@@ -1,8 +1,8 @@
 # Resource Thresholds attribution and timing
 
 Run from the repository root on Windows. Use a checkout containing the
-study and two trusted local revisions to compare.
-The script reads the two named revisions from the local Git object store
+study and trusted local revisions to compare in pairs.
+The script reads each named revision from the local Git object store
 and compiles only disposable exports. Use fresh labels for each run.
 Exports and raw results stay under `target/m6d/resource-attribution/`.
 The same existing study harness supplies all synthetic process inputs,
@@ -61,6 +61,60 @@ The provider controls time repeated calls with the same evidence and
 both instrumentation modes disabled. Native process opens, live CPU
 sampling, scheduler wakeups, power, restoration, working set and crash
 recovery are outside the scope of this workload.
+
+## Identity workloads
+
+Use the release settings, `$dir` and `$script` above. Pin all three commits and
+use the same harness for every build. Each timing or allocation binary supports
+all four workloads. The original cached-only export remains the default.
+
+~~~powershell
+$revisions = [ordered]@{
+    ref102 = 'ea7db910b3ec7608980f4e8bf4670efddebc5c50'
+    fix104 = 'bdcf33c10569b97179764d726b755c44c6ac6710'
+    opt    = '<optimization SHA>'
+}
+foreach ($key in $revisions.Keys) {
+    py -3 -B $script build $key $revisions[$key] --timing --workloads
+    if ($LASTEXITCODE) { throw "Timing build failed for $key" }
+    py -3 -B $script build "${key}Heap" $revisions[$key] --heap --workloads
+    if ($LASTEXITCODE) { throw "Heap build failed for $key" }
+}
+~~~
+
+| Workload | Inputs at 100, 500 and 1,000 rows |
+| --- | --- |
+| `cached` | Original overlapping exact-path and name rules with captured paths. |
+| `fallback` | One row in 20 lacks a path. The lazy test reader returns a case alias of an empty local file. Windows canonicalizes both spellings. |
+| `mixed` | As above, plus one row in 20 with missing creation time and one in 20 from another confirmed installation. |
+| `unavailable` | One row in 20 has two Unicode case spellings of an absent path. Windows must return an uncertain comparison. The other installation stays observable. |
+
+The extra cases verify identity evidence, sampled PIDs, initial CPU baselines,
+steady counts and absence of actions before timing. The fallback check compares
+the set of requested PIDs because #102 can read the same path twice. Use
+attribution for call counts. No native process opens or actions are timed.
+The local file exercises a warm filesystem. Heap figures cover requested Rust
+allocations, including retained fixture state in the peak.
+
+~~~powershell
+foreach ($ref in 'ref102', 'fix104') {
+    foreach ($case in 'cached', 'fallback', 'mixed', 'unavailable') {
+        $name = "$ref$case"
+        py -3 -B $script run "${name}A" $ref opt --workload $case --pairs 8 --warm 8 --passes 160
+        if ($LASTEXITCODE) { throw "First series failed for $name" }
+        py -3 -B $script run "${name}B" opt $ref --workload $case --pairs 8 --warm 8 --passes 160
+        if ($LASTEXITCODE) { throw "Reverse series failed for $name" }
+        py -3 -B $script run "${name}Heap" "${ref}Heap" optHeap --workload $case --pairs 6 --warm 4 --passes 20
+        if ($LASTEXITCODE) { throw "Heap series failed for $name" }
+        py -3 -B "$dir/report_timing.py" "${name}A" "${name}B" "${name}Heap"
+        if ($LASTEXITCODE) { throw "Comparison failed for $name" }
+    }
+}
+~~~
+
+Keep each report within one workload. At 160 passes, the second slowest
+sample determines P99. Increase repetitions and pass counts for noisy tails
+or coarse process CPU increments. The 5% CPU and P95 threshold still applies.
 
 ## Interpretation
 

@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -87,12 +88,40 @@ def instrument(dest, source):
     return before + rust
 
 
+def workloads(_dest, source):
+    # Keep the original #103 timing fixture reproducible. Only the opt-in
+    # fixture gets alternate inputs and preflight checks before the same loop.
+    start = "    let epoch = Instant::now();"
+    end = "    out.flush().unwrap();"
+    reader = 'verified_path: |_| panic!("unexpected path query"),'
+    for marker in (start, end, reader):
+        require(source.count(marker) == 1, f"Expected one fixture marker {marker}")
+    prepare = """    use crate::foreground::process_list::VERIFIED_PROCESS_PATH_LOOKUP;
+    let saved = VERIFIED_PROCESS_PATH_LOOKUP.get();
+    let workload = std::env::var("STUDY_WORKLOAD").unwrap();
+    let mut rows = rows;
+    let expected = if workload == "cached" {
+        expected
+    } else {
+        prepare_workload(&workload, &mut rows, &mut settings, &mut manager, &guard, &mut checks)
+    };
+    checks.flush().unwrap();
+"""
+    source = source.replace(reader, "verified_path: crate::foreground::process_list::verified_process_executable_path,")
+    source = source.replace(start, prepare + start).replace(end, "    VERIFIED_PROCESS_PATH_LOOKUP.set(saved);\n" + end)
+    return source + "\n" + (HERE / "workloads.rs").read_text(encoding="utf-8")
+
+
 def build(dest, args):
     hook = None if args.timing or args.heap else instrument
+    if args.workloads:
+        require(hook is None, "Select --timing or --heap for identity workloads")
+        hook = workloads
     replay.build(dest, args.revision, args.heap, STUDY, instrument=hook)
     record = dest / "build.json"
     meta = json.loads(record.read_text())
-    meta["attribution"] = hook is not None
+    meta["attribution"] = hook is instrument
+    meta["workloads"] = args.workloads
     meta["instrumentation"] = replay.digest(Path(__file__))
     meta["tree"] = replay.checked("git", "rev-parse", f"{meta['sha']}^{{tree}}")
     record.write_text(json.dumps(meta, indent=2))
@@ -140,9 +169,11 @@ if __name__ == "__main__":
     modes = b.add_mutually_exclusive_group()
     modes.add_argument("--timing", action="store_true")
     modes.add_argument("--heap", action="store_true")
+    b.add_argument("--workloads", action="store_true")
     t = commands.add_parser("run")
     t.add_argument("label", type=replay.label)
     t.add_argument("builds", type=replay.label, nargs=2)
+    t.add_argument("--workload", choices=["cached", "fallback", "mixed", "unavailable"], default="cached")
     t.add_argument("--pairs", type=int, default=24)
     t.add_argument("--warm", type=int, default=40)
     t.add_argument("--passes", type=int, default=1200)
@@ -157,9 +188,17 @@ if __name__ == "__main__":
     if args.command == "build":
         build(dest, args)
     elif args.command == "run":
-        if any(json.loads((WORK / v / "build.json").read_text())["attribution"]
-               for v in args.builds):
-            raise ValueError("Use timing or allocation builds for paired comparisons")
-        replay.run(dest, args)
+        builds = [json.loads((WORK / v / "build.json").read_text()) for v in args.builds]
+        require(not any(b["attribution"] for b in builds), "Use timing or allocation builds for paired comparisons")
+        os.environ["STUDY_WORKLOAD"] = args.workload
+        if args.workload == "cached":
+            replay.run(dest, args)
+        else:
+            require(all(b.get("workloads") for b in builds), "Rebuild both with --workloads")
+            with tempfile.TemporaryDirectory(dir=WORK) as root:
+                control = Path(root) / "probe.exe"
+                control.touch(exist_ok=False)
+                os.environ["STUDY_FILE"] = str(control)
+                replay.run(dest, args)
     else:
         profile(dest, args)
