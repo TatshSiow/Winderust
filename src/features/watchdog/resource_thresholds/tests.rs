@@ -1,3 +1,5 @@
+mod verification;
+
 use super::*;
 use crate::{
     config::{
@@ -12,18 +14,7 @@ const CPUS: usize = 4;
 fn executables() -> Executables<TestIdentity> {
     Executables {
         identity: TestIdentity,
-        verified_match: |process, selected| {
-            let path = Path::new(selected);
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    executable_basename_may_match(&process.name, name, &TestIdentity)
-                })
-                && process
-                    .image_path
-                    .as_deref()
-                    .is_some_and(|image| image.is_absolute() && TestIdentity.same_path(image, path))
-        },
+        verified_path: |_| None,
     }
 }
 
@@ -40,17 +31,23 @@ impl ResourceThresholdsPolicy {
         total_memory: Option<u64>,
         now: Instant,
     ) -> (ResourceThresholdsSnapshot, Vec<ResourceThresholdsEvent>) {
+        let guard = ProcessGuardSettings::default();
+        let plan = ObservationPlan {
+            settings,
+            guard: &guard,
+            prior_members: self
+                .states
+                .values()
+                .flat_map(|state| state.members.keys().copied())
+                .collect(),
+        };
         self.evaluate_catalog(
             settings,
-            Candidates {
-                matched: processes.iter().collect(),
-                gaps: BTreeMap::new(),
-            },
+            plan.select(processes, 0, |_| false, &executables()),
             Readings {
                 samples,
                 total_memory,
                 now,
-                own_pid: 0,
             },
             &executables(),
             cpu_usage,
@@ -93,11 +90,10 @@ fn only_known_exact_candidates_can_request_fallback_and_a_stale_sample_cannot_qu
     let plan = policy.prepare(&settings, &guard, true).unwrap();
     let reads = Executables {
         identity: TestIdentity,
-        verified_match: |row, path| {
+        verified_path: |row| {
             assert_eq!((row.id, row.creation_time), (1, Some(10)));
             assert!(row.image_path.is_none());
-            assert_eq!(path, r"C:\Apps\test.exe");
-            true
+            Some(Cow::Borrowed(Path::new(r"C:\Apps\test.exe")))
         },
     };
     let rows = [
@@ -114,7 +110,7 @@ fn only_known_exact_candidates_can_request_fallback_and_a_stale_sample_cannot_qu
         },
         ProcessInfo { id: 3, ..process() },
     ];
-    let selected = plan.select(&rows, |id| id == 3, &reads);
+    let selected = plan.select(&rows, 0, |id| id == 3, &reads);
     assert!(selected.processes().map(|row| row.id).eq([1]));
     let now = Instant::now();
     let mut samples = sample(&rows[0], now, Some(950));
@@ -126,7 +122,6 @@ fn only_known_exact_candidates_can_request_fallback_and_a_stale_sample_cannot_qu
             samples: &samples,
             total_memory: Some(1000),
             now,
-            own_pid: 0,
         },
         &reads,
         |_, _| panic!("no CPU interval"),
@@ -143,9 +138,9 @@ fn only_known_exact_candidates_can_request_fallback_and_a_stale_sample_cannot_qu
     let plan = policy.prepare(&settings, &guard, true).unwrap();
     let cached_only = Executables {
         identity: TestIdentity,
-        verified_match: |_, _| panic!("name rules must use the observed image"),
+        verified_path: |_| panic!("name rules must use the observed image"),
     };
-    let selected = plan.select(&rows, |_| false, &cached_only);
+    let selected = plan.select(&rows, 0, |_| false, &cached_only);
     assert!(selected.processes().map(|row| row.id).eq([3]));
 }
 
@@ -1092,40 +1087,21 @@ fn unreadable_path_interrupts_a_possible_prior_members_combined_interval() {
     processes[1].id += 1;
     let start = Instant::now();
 
-    for gap in [
-        MemberObservationGap::UnknownPath {
-            creation_time: 10,
-            fallback_path: None,
-        },
-        MemberObservationGap::UnknownGeneration {
-            observed_path: None,
-        },
-    ] {
-        let gaps = BTreeMap::from([(processes[1].id, gap)]);
+    for creation_time in [Some(10), None] {
         let mut manager = ResourceThresholdsPolicy::default();
         for second in 0..7 {
             let now = start + Duration::from_secs(second);
             let mut samples = sample(&processes[0], now, Some(800));
-            let (snapshot, events) = if (1..=3).contains(&second) {
-                manager.evaluate_catalog(
-                    &settings,
-                    Candidates {
-                        matched: vec![&processes[0]],
-                        gaps: gaps.clone(),
-                    },
-                    Readings {
-                        samples: &samples,
-                        total_memory: Some(1000),
-                        now,
-                        own_pid: 0,
-                    },
-                    &executables(),
-                    cpu_usage,
-                )
+            if (1..=3).contains(&second) {
+                processes[1].image_path = None;
+                processes[1].creation_time = creation_time;
             } else {
+                processes[1].image_path = processes[0].image_path.clone();
+                processes[1].creation_time = Some(10);
                 samples.extend(sample(&processes[1], now, Some(0)));
-                manager.evaluate(&settings, &processes, &samples, Some(1000), now)
-            };
+            }
+            let (snapshot, events) =
+                manager.evaluate(&settings, &processes, &samples, Some(1000), now);
             if (1..=3).contains(&second) {
                 assert_eq!(snapshot.monitored_processes, 0);
                 assert_eq!(snapshot.skipped_processes, 2);

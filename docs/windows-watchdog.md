@@ -119,7 +119,17 @@ reuse need separate controlled evidence.
   `src/ui/lifecycle.rs::sync_icon` derives tray registration from saved,
   enabled rules that can send alerts. Each feature checks its rule's notification
   policy before requesting delivery.
-- [Runtime](../src/runtime/automation/resource_thresholds.rs) passes resource samples and creation timestamps to [Policy](../src/features/watchdog/resource_thresholds.rs). Resource Thresholds sums eligible instances by executable path and uses observed paths for name rules. CPU uses per-instance deltas. Summed working sets may count shared pages more than once. `src/runtime/automation/runner/resource_thresholds.rs::run_resource_thresholds_update` routes explicitly configured automatic termination for exact-path rules through `src/control/process_termination.rs` and its sole [TerminateProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess) adapter. PID/name/path/creation-time validation, critical/PPL and recovery-helper protection, cross-session settings, and Windows access checks remain authoritative immediately before mutation. Each actionable incident captures a batch of exact matching instances; controller preflight validates every target before any termination. Threshold observation does not authorize a raw process mutation.
+- [Runtime](../src/runtime/automation/resource_thresholds.rs) supplies the catalog, verified image reader and
+  resource batch to [Policy](../src/features/watchdog/resource_thresholds.rs). Exact path selectors can request
+  a missing image only for a known generation. The image reader checks the creation time on the opened handle.
+  An unavailable path comparison stays unresolved for this pass. Each CPU delta belongs to one generation.
+  Combined working sets may count shared pages more than once.
+- [Dispatch](../src/runtime/automation/runner/resource_thresholds.rs) submits configured termination requests
+  to [Control](../src/control/process_termination.rs), which owns the
+  [TerminateProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess)
+  adapter. Before termination, the controller verifies the entire target batch again, including PID, creation
+  time, name, path, critical and protected status, recovery helper exclusion, session policy and access rights.
+  Sampled identity alone cannot authorize a mutation.
 
 ## Resource Thresholds app restart
 

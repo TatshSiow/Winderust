@@ -3,7 +3,6 @@ pub(crate) mod actions;
 
 use crate::{
     config::{
-        executable_identity::{executable_basename_may_match, path_has_executable_name},
         ExecutableIdentity, ProcessGuardSettings, ResourceThresholdsMetric,
         ResourceThresholdsResource, ResourceThresholdsResponse, ResourceThresholdsSelector,
         ResourceThresholdsSettings,
@@ -14,6 +13,7 @@ use crate::{
     },
 };
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -22,19 +22,21 @@ use std::{
 /// Only exact-path candidates with a known generation may request a verified image.
 pub(crate) struct Executables<I> {
     pub(crate) identity: I,
-    pub(crate) verified_match: fn(&ProcessInfo, &str) -> bool,
+    pub(crate) verified_path: fn(&ProcessInfo) -> Option<Cow<'_, Path>>,
 }
 
 pub(crate) struct Readings<'a> {
     pub(crate) samples: &'a BTreeMap<u32, ProcessResourceSample>,
     pub(crate) total_memory: Option<u64>,
     pub(crate) now: Instant,
-    pub(crate) own_pid: u32,
 }
 
+#[derive(Default)]
 pub(crate) struct Candidates<'a> {
+    skipped: Vec<u32>,
     matched: Vec<&'a ProcessInfo>,
-    gaps: BTreeMap<u32, MemberObservationGap<'a>>,
+    groups: Groups<'a>,
+    gaps: Gaps<'a>,
 }
 
 impl<'a> Candidates<'a> {
@@ -106,15 +108,47 @@ impl ResourceState {
 type ProcessIdentity = (u32, u64);
 type StateKey = (usize, PathBuf);
 
-#[cfg_attr(test, derive(Clone))]
-enum MemberObservationGap<'a> {
-    UnknownGeneration {
-        observed_path: Option<&'a Path>,
-    },
-    UnknownPath {
-        creation_time: u64,
-        fallback_path: Option<&'a Path>,
-    },
+struct Gap<'a> {
+    generation: Option<u64>,
+    observed: Option<&'a Path>,
+    fallback: Option<&'a Path>,
+}
+
+impl Gap<'_> {
+    fn unknown(row: &ProcessInfo) -> Self {
+        Self {
+            generation: row.creation_time,
+            observed: None,
+            fallback: None,
+        }
+    }
+}
+
+type Gaps<'a> = BTreeMap<(usize, u32), Gap<'a>>;
+
+fn unresolved(
+    gaps: &Gaps<'_>,
+    key: &StateKey,
+    &(pid, generation): &ProcessIdentity,
+    samples: &BTreeMap<u32, ProcessResourceSample>,
+    identity: &impl ExecutableIdentity,
+) -> bool {
+    let Some(gap) = gaps.get(&(key.0, pid)) else {
+        return false;
+    };
+    if gap.generation.is_some_and(|current| current != generation) {
+        return false;
+    }
+    // A different exact rule's fallback can dismiss a prior name-rule
+    // member only with a current sample for the same process generation.
+    let path = gap.observed.or_else(|| {
+        gap.fallback.filter(|_| {
+            samples
+                .get(&pid)
+                .is_some_and(|sample| sample.creation_time == generation)
+        })
+    });
+    path.is_none_or(|actual| identity.try_same_path(actual, &key.1) != Some(false))
 }
 
 #[derive(Default)]
@@ -137,23 +171,10 @@ pub(crate) struct ResourceThresholdsPolicy {
     states: BTreeMap<StateKey, AppState>,
 }
 
-fn selector_basename_matches(
-    selector: &ResourceThresholdsSelector,
-    process_name: &str,
-    identity: &impl ExecutableIdentity,
-) -> bool {
-    match selector {
-        ResourceThresholdsSelector::ExactPath { executable_path } => Path::new(executable_path)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| executable_basename_may_match(process_name, name, identity)),
-        ResourceThresholdsSelector::ExactName { executable_name } => {
-            identity.same_name(process_name, executable_name)
-        }
-        ResourceThresholdsSelector::NamePattern {
-            executable_name_pattern,
-        } => executable_name_pattern.matches(process_name, identity),
-    }
+fn possible_member(process: &ProcessInfo, prior_members: &BTreeSet<ProcessIdentity>) -> bool {
+    let first = (process.id, process.creation_time.unwrap_or(0));
+    let last = (process.id, process.creation_time.unwrap_or(u64::MAX));
+    prior_members.range(first..=last).next().is_some()
 }
 
 fn needs_path_observation(
@@ -162,95 +183,113 @@ fn needs_path_observation(
     prior_members: &BTreeSet<ProcessIdentity>,
     identity: &impl ExecutableIdentity,
 ) -> bool {
-    // A snapshot PID can still belong to a prior member before its creation time is read.
-    let first = (process.id, process.creation_time.unwrap_or(0));
-    let last = (process.id, process.creation_time.unwrap_or(u64::MAX));
-    prior_members.range(first..=last).next().is_some()
+    possible_member(process, prior_members)
         || settings
             .rules
             .iter()
             .filter(|rule| rule.enabled)
-            .any(|rule| selector_basename_matches(&rule.selector, &process.name, identity))
+            .any(|rule| rule.selector.try_basename_match(&process.name, identity) != Some(false))
 }
 
-fn observed_path_matches_name(
-    process: &ProcessInfo,
-    executable_name: &str,
-    identity: &impl ExecutableIdentity,
-) -> bool {
-    identity.same_name(&process.name, executable_name)
-        && process
-            .image_path
-            .as_deref()
-            .is_some_and(|path| path_has_executable_name(path, executable_name, identity))
+/// A row can be unresolved for one selector and confirmed for another.
+enum Membership<'a> {
+    Confirmed(&'a Path),
+    Different,
+    Unknown,
 }
 
-fn matching_path<'a>(
+fn membership<'a>(
     selector: &'a ResourceThresholdsSelector,
-    process: &'a ProcessInfo,
-    executables: &Executables<impl ExecutableIdentity>,
-) -> Option<&'a Path> {
-    let identity = &executables.identity;
-    match selector {
-        ResourceThresholdsSelector::ExactPath { executable_path } => {
-            let selected_path = Path::new(executable_path);
-            let matches = if process.creation_time.is_some() {
-                (executables.verified_match)(process, executable_path)
-            } else {
-                // A cached image can show incomplete coverage, never authorize a target.
-                let basename = selected_path.file_name()?.to_str()?;
-                process.image_path.as_deref().is_some_and(|path| {
-                    path.is_absolute()
-                        && executable_basename_may_match(&process.name, basename, identity)
-                        && identity.same_path(path, selected_path)
-                })
-            };
-            matches.then_some(selected_path)
-        }
-        ResourceThresholdsSelector::ExactName { executable_name }
-            if observed_path_matches_name(process, executable_name, identity) =>
-        {
-            process.image_path.as_deref()
-        }
-        ResourceThresholdsSelector::NamePattern {
-            executable_name_pattern,
-        } => process.image_path.as_deref().filter(|path| {
-            executable_name_pattern.matches(&process.name, identity)
-                && path_has_executable_name(path, &process.name, identity)
-        }),
-        _ => None,
+    row: &'a ProcessInfo,
+    reads: &Executables<impl ExecutableIdentity>,
+    fallback: &mut Option<Option<Cow<'a, Path>>>,
+) -> Membership<'a> {
+    let identity = &reads.identity;
+    match selector.try_basename_match(&row.name, identity) {
+        Some(false) => return Membership::Different,
+        None => return Membership::Unknown,
+        Some(true) => {}
     }
-}
-
-fn group_matches<'a>(
-    selector: &'a ResourceThresholdsSelector,
-    processes: impl IntoIterator<Item = &'a ProcessInfo>,
-    executables: &Executables<impl ExecutableIdentity>,
-) -> BTreeMap<&'a Path, Vec<&'a ProcessInfo>> {
-    let mut groups = BTreeMap::<&Path, Vec<_>>::new();
-    for process in processes {
-        let Some(path) = matching_path(selector, process, executables) else {
-            continue;
+    let cached = row.image_path.as_deref();
+    let (path, matches) = if let Some(selected) = selector.exact_path() {
+        let actual = match cached {
+            Some(path) => Some(path),
+            None if row.creation_time.is_some() => fallback
+                .get_or_insert_with(|| (reads.verified_path)(row))
+                .as_deref(),
+            None => None,
         };
-        if let Some(group) = groups.get_mut(path) {
-            group.push(process);
-        } else if let Some((_, group)) = groups
-            .iter_mut()
-            .find(|(observed_path, _)| executables.identity.same_path(observed_path, path))
+        let Some(actual) = actual.filter(|p| p.is_absolute()) else {
+            return Membership::Unknown;
+        };
+        let path = Path::new(selected);
+        (path, identity.try_same_path(actual, path))
+    } else {
+        // Name and pattern rules require the image observed in the catalog.
+        let Some(path) = cached.filter(|p| p.is_absolute()) else {
+            return Membership::Unknown;
+        };
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            return Membership::Unknown;
+        };
+        let expected = match selector {
+            ResourceThresholdsSelector::ExactName { executable_name } => executable_name,
+            _ => &row.name,
+        };
+        (path, identity.try_same_name(name, expected))
+    };
+    match matches {
+        Some(true) => Membership::Confirmed(path),
+        Some(false) => Membership::Different,
+        None => Membership::Unknown,
+    }
+}
+
+#[derive(Default)]
+struct Group<'a> {
+    rows: Vec<&'a ProcessInfo>,
+    incomplete: bool,
+}
+
+type Groups<'a> = BTreeMap<(usize, &'a Path), Group<'a>>;
+
+/// Distinct spellings may identify one installation. A failed comparison
+/// cannot justify acting on either partial total.
+fn group_for<'g, 'a>(
+    groups: &'g mut Groups<'a>,
+    index: usize,
+    path: &'a Path,
+    identity: &impl ExecutableIdentity,
+) -> &'g mut Group<'a> {
+    let mut key = (index, path);
+    let mut incomplete = false;
+    if !groups.is_empty() && !groups.contains_key(&key) {
+        for (&other, group) in groups
+            .range_mut((index, Path::new(""))..)
+            .take_while(|((rule, _), _)| *rule == index)
         {
-            group.push(process);
-        } else {
-            groups.insert(path, vec![process]);
+            match identity.try_same_path(other.1, path) {
+                Some(true) => {
+                    key = other;
+                    break;
+                }
+                Some(false) => {}
+                None => {
+                    group.incomplete = true;
+                    incomplete = true;
+                }
+            }
         }
     }
-    groups
+    let group = groups.entry(key).or_default();
+    group.incomplete |= incomplete;
+    group
 }
 
 pub(crate) struct ObservationPlan<'a> {
     settings: &'a ResourceThresholdsSettings,
     guard: &'a ProcessGuardSettings,
     prior_members: BTreeSet<ProcessIdentity>,
-    track_gaps: bool,
 }
 
 impl<'a> ObservationPlan<'a> {
@@ -266,41 +305,82 @@ impl<'a> ObservationPlan<'a> {
     pub(crate) fn select(
         &self,
         processes: &'a [ProcessInfo],
+        own_pid: u32,
         is_helper: fn(u32) -> bool,
         executables: &Executables<impl ExecutableIdentity>,
     ) -> Candidates<'a> {
-        let settings = self.settings;
-        let guard = self.guard;
-        let mut gaps = BTreeMap::new();
-        let matched: Vec<_> = processes
+        let mut candidates = Candidates::default();
+        for process in processes
             .iter()
-            .filter(|process| !guard.excludes(&process.name) && !is_helper(process.id))
-            .filter(|process| {
-                let path = settings
-                    .rules
-                    .iter()
-                    .filter(|rule| rule.enabled)
-                    .find_map(|rule| matching_path(&rule.selector, process, executables));
-                if self.track_gaps && process.is_critical != Some(true) {
-                    let gap = match (process.creation_time, process.image_path.as_deref()) {
-                        (None, observed_path) => {
-                            Some(MemberObservationGap::UnknownGeneration { observed_path })
+            .filter(|p| !self.guard.excludes(&p.name) && !is_helper(p.id))
+        {
+            let mut fallback = None;
+            let mut confirmed_fallback = None;
+            let mut selected = false;
+            let excluded = process.id == own_pid || process.is_critical == Some(true);
+            for (index, rule) in self
+                .settings
+                .rules
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.enabled)
+            {
+                let matched = membership(&rule.selector, process, executables, &mut fallback);
+                if excluded {
+                    if matches!(matched, Membership::Confirmed(_)) {
+                        candidates.skipped.push(process.id);
+                        break;
+                    }
+                    continue;
+                }
+                match matched {
+                    Membership::Different => continue,
+                    Membership::Confirmed(path) => {
+                        group_for(&mut candidates.groups, index, path, &executables.identity)
+                            .rows
+                            .push(process);
+                        selected = true;
+                        if process.image_path.is_none() {
+                            confirmed_fallback.get_or_insert(path);
                         }
-                        (Some(creation_time), None) => Some(MemberObservationGap::UnknownPath {
-                            creation_time,
-                            fallback_path: path,
-                        }),
-                        (Some(_), Some(_)) => None,
-                    };
-                    if let Some(gap) = gap {
-                        gaps.insert(process.id, gap);
+                    }
+                    Membership::Unknown => {
+                        let selected_path = rule.selector.exact_path().map(Path::new);
+                        if let Some(path) = selected_path.or(process.image_path.as_deref()) {
+                            group_for(&mut candidates.groups, index, path, &executables.identity)
+                                .incomplete = true;
+                            candidates
+                                .gaps
+                                .insert((index, process.id), Gap::unknown(process));
+                        }
                     }
                 }
-                path.is_some()
-            })
-            .collect();
-
-        Candidates { matched, gaps }
+            }
+            if selected {
+                candidates.matched.push(process);
+            }
+            // An opaque snapshot can still be a member even if the basename changed.
+            // Only generation-matched samples let a fallback dismiss prior membership.
+            if !excluded
+                && (process.creation_time.is_none() || process.image_path.is_none())
+                && possible_member(process, &self.prior_members)
+            {
+                for (index, _) in self
+                    .settings
+                    .rules
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| r.enabled)
+                {
+                    candidates.gaps.entry((index, process.id)).or_insert(Gap {
+                        generation: process.creation_time,
+                        observed: process.image_path.as_deref(),
+                        fallback: confirmed_fallback,
+                    });
+                }
+            }
+        }
+        candidates
     }
 }
 
@@ -354,7 +434,6 @@ impl ResourceThresholdsPolicy {
             settings,
             guard,
             prior_members,
-            track_gaps: !self.states.is_empty(),
         })
     }
 
@@ -386,28 +465,17 @@ impl ResourceThresholdsPolicy {
         executables: &Executables<impl ExecutableIdentity>,
         mut cpu_usage: impl FnMut(ProcessCpuSample, ProcessCpuSample) -> Option<f32>,
     ) -> (ResourceThresholdsSnapshot, Vec<ResourceThresholdsEvent>) {
-        let Candidates { matched, mut gaps } = candidates;
+        let Candidates {
+            mut groups,
+            mut gaps,
+            skipped,
+            ..
+        } = candidates;
         let Readings {
             samples,
             total_memory,
             now,
-            own_pid,
         } = readings;
-        // Treat fallback evidence as current only when this pass also sampled
-        // the exact process generation.
-        for (&pid, gap) in &mut gaps {
-            if let MemberObservationGap::UnknownPath {
-                creation_time,
-                fallback_path,
-            } = gap
-            {
-                *fallback_path = fallback_path.filter(|_| {
-                    samples
-                        .get(&pid)
-                        .is_some_and(|sample| sample.creation_time == *creation_time)
-                });
-            }
-        }
         self.note_settings(settings);
         let mut states = BTreeMap::new();
         let mut snapshot = ResourceThresholdsSnapshot {
@@ -416,41 +484,30 @@ impl ResourceThresholdsPolicy {
         };
         // Count each process once per metric even if several rules match it.
         let mut activity = BTreeMap::<u32, BatchActivity>::new();
+        for pid in skipped {
+            activity.entry(pid).or_default().skipped = true;
+        }
+        // Defer both sides of an unresolved alias before consuming any state.
+        // Otherwise a different catalog or path order could move a fired latch
+        // to a new installation or start a second incident at the same path.
+        groups.retain(|&(index, _), group| {
+            if group.incomplete {
+                for process in &group.rows {
+                    gaps.insert((index, process.id), Gap::unknown(process));
+                    activity.entry(process.id).or_default().skipped = true;
+                }
+            }
+            !group.incomplete
+        });
         let mut events = Vec::new();
         let delay = Duration::from_secs(settings.sustained_seconds);
-        let unresolved_on_path =
-            |&(pid, previous_generation): &ProcessIdentity, path: &Path| match gaps.get(&pid) {
-                Some(MemberObservationGap::UnknownGeneration { observed_path }) => observed_path
-                    .is_none_or(|observed| executables.identity.same_path(observed, path)),
-                Some(MemberObservationGap::UnknownPath {
-                    creation_time,
-                    fallback_path,
-                }) => {
-                    *creation_time == previous_generation
-                        && fallback_path
-                            .is_none_or(|resolved| executables.identity.same_path(resolved, path))
-                }
-                None => false,
-            };
-        let groups = settings
-            .rules
-            .iter()
-            .enumerate()
-            .filter(|(_, rule)| rule.enabled)
-            .flat_map(|(index, rule)| {
-                group_matches(&rule.selector, matched.iter().copied(), executables)
-                    .into_iter()
-                    .map(move |(path, group)| ((index, path.to_owned()), rule, group))
-            });
-        for (key, rule, group) in groups {
+        for ((index, path), group) in groups {
+            let rule = &settings.rules[index];
+            let key = (index, path.to_owned());
             let mut matched = Vec::new();
             let mut members = BTreeMap::new();
             let mut complete = true;
-            for process in group {
-                if process.is_critical == Some(true) || process.id == own_pid {
-                    activity.entry(process.id).or_default().skipped = true;
-                    continue;
-                }
+            for process in group.rows {
                 let sample = samples.get(&process.id).filter(|sample| {
                     process.is_critical == Some(false)
                         && Some(sample.creation_time) == process.creation_time
@@ -465,28 +522,53 @@ impl ResourceThresholdsPolicy {
                 };
                 matched.push((process, sample));
             }
-            let mut state = self
-                .states
-                .remove(&key)
-                .or_else(|| {
-                    let previous = self
-                        .states
-                        .range((key.0, PathBuf::new())..)
-                        .take_while(|((index, _), _)| *index == key.0)
-                        .find(|((_, path), _)| executables.identity.same_path(path, &key.1))
-                        .map(|(key, _)| key.clone())?;
-                    self.states.remove(&previous)
-                })
-                .unwrap_or_default();
+            let mut state = if let Some(state) = self.states.remove(&key) {
+                state
+            } else {
+                let mut prior = None;
+                let mut ambiguous = false;
+                for (old, _) in self
+                    .states
+                    .range((key.0, PathBuf::new())..)
+                    .take_while(|((i, _), _)| *i == key.0)
+                {
+                    match executables.identity.try_same_path(&old.1, &key.1) {
+                        Some(true) => {
+                            prior = Some(old.clone());
+                            break;
+                        }
+                        Some(false) => {}
+                        None => ambiguous = true,
+                    }
+                }
+                if ambiguous && prior.is_none() {
+                    // Leave a fired incident under its prior spelling until
+                    // the installation can be distinguished again.
+                    for &(pid, creation) in members.keys() {
+                        gaps.insert(
+                            (key.0, pid),
+                            Gap {
+                                generation: Some(creation),
+                                observed: None,
+                                fallback: None,
+                            },
+                        );
+                        activity.entry(pid).or_default().skipped = true;
+                    }
+                    continue;
+                }
+                prior
+                    .and_then(|previous| self.states.remove(&previous))
+                    .unwrap_or_default()
+            };
             // An unreadable row can still be a prior member. Keep its incident state
             // without using the old identity or CPU sample to qualify or target it.
-            for &identity in state
-                .members
-                .keys()
-                .filter(|identity| unresolved_on_path(identity, &key.1))
-            {
-                if let std::collections::btree_map::Entry::Vacant(member) = members.entry(identity)
-                {
+            for &identity in state.members.keys() {
+                let std::collections::btree_map::Entry::Vacant(member) = members.entry(identity)
+                else {
+                    continue;
+                };
+                if unresolved(&gaps, &key, &identity, samples, &executables.identity) {
                     member.insert(None);
                     activity.entry(identity.0).or_default().skipped = true;
                     complete = false;
@@ -620,9 +702,9 @@ impl ResourceThresholdsPolicy {
         // The whole group may be unreadable. Retain possible prior members until
         // the census distinguishes them from an exit or a reused PID.
         for (key, mut state) in std::mem::take(&mut self.states) {
-            state
-                .members
-                .retain(|identity, _| unresolved_on_path(identity, &key.1));
+            state.members.retain(|identity, _| {
+                unresolved(&gaps, &key, identity, samples, &executables.identity)
+            });
             if !state.members.is_empty() {
                 state.interrupt_observation();
                 for &(pid, _) in state.members.keys() {
