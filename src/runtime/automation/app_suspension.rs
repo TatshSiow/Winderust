@@ -4,7 +4,7 @@ use crate::{
     config::{normalize_path_slashes, AppSuspensionSettings},
     control::suspension::{
         self as suspension_control, suspension_error_message, SuspensionController,
-        SuspensionFreezeOutcome, SuspensionTarget,
+        SuspensionFreezeOutcome, SuspensionTarget, SuspensionThawOutcome,
     },
     features::watchdog::app_suspension::{
         active_wake_until, advance_grace, inactive, longer_hold, scheduled_thaw,
@@ -106,6 +106,30 @@ const RULE_NO_LONGER_MATCHES: &str = "process no longer matches an App Suspensio
 const WINDOW_POLICY_NO_LONGER_APPLIES: &str =
     "App Suspension rule or window policy no longer applies";
 
+fn record_thaw(
+    action_log: &mut ActionLog,
+    process_id: u32,
+    process_name: impl Into<String>,
+    outcome: SuspensionThawOutcome,
+    restored_reason: &str,
+) {
+    let (result, reason) = match outcome {
+        SuspensionThawOutcome::Thawed => (ActionLogResult::Restored, restored_reason),
+        SuspensionThawOutcome::HeldByCpuLimiter => (
+            ActionLogResult::SkippedInfo,
+            "App Suspension released its request. CPU Limiter still holds the job frozen.",
+        ),
+        SuspensionThawOutcome::Unchanged => return,
+    };
+    action_log.record(
+        ActionLogFeature::AppSuspension,
+        Some(process_id),
+        process_name,
+        result,
+        reason,
+    );
+}
+
 impl AppSuspensionManager {
     pub(crate) fn has_tracked_suspensions(&self) -> bool {
         !self.suspended.is_empty()
@@ -173,7 +197,7 @@ impl AppSuspensionManager {
             let suspension_target =
                 SuspensionTarget::from_action_target(target).with_process_guard(guard);
             let result = if controller.matches_target(&suspension_target) {
-                let result = controller.thaw_keep_target(&suspension_target).map(|_| ());
+                let result = controller.thaw_keep_target(&suspension_target);
                 if result.is_ok() || !controller.is_frozen_process(target.id) {
                     self.suspended.remove(&target.id);
                     let now = Instant::now();
@@ -195,21 +219,29 @@ impl AppSuspensionManager {
                     Err(error) => Err(error),
                 }
             };
-            action_log.record(
-                ActionLogFeature::AppSuspension,
-                Some(target.id),
-                target.name.clone(),
-                if result.is_ok() {
-                    ActionLogResult::Restored
-                } else {
-                    ActionLogResult::Failed
-                },
-                result.as_ref().map_or_else(
-                    |error| error.to_string(),
-                    |_| "Manually resumed process.".to_owned(),
-                ),
-            );
-            result.map_err(|error| error.to_string())
+            match result {
+                Ok(outcome) => {
+                    record_thaw(
+                        action_log,
+                        target.id,
+                        &target.name,
+                        outcome,
+                        "Manually resumed process.",
+                    );
+                    Ok(())
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    action_log.record(
+                        ActionLogFeature::AppSuspension,
+                        Some(target.id),
+                        &target.name,
+                        ActionLogResult::Failed,
+                        &message,
+                    );
+                    Err(message)
+                }
+            }
         }
     }
 
@@ -789,16 +821,10 @@ impl AppSuspensionManager {
                 .to_owned();
             let was_suspended = self.suspended.contains_key(process_id);
             match controller.release_process(*process_id, false) {
-                Ok(_) => {
+                Ok(outcome) => {
                     self.suspended.remove(process_id);
                     if was_suspended {
-                        action_log.record(
-                            ActionLogFeature::AppSuspension,
-                            Some(*process_id),
-                            process_name,
-                            ActionLogResult::Restored,
-                            reason.to_owned(),
-                        );
+                        record_thaw(action_log, *process_id, process_name, outcome, reason);
                     }
                 }
                 Err(err) => {
@@ -868,16 +894,10 @@ impl AppSuspensionManager {
             let process_name = self.controlled_process_name(*process_id).map(str::to_owned);
             let was_suspended = self.suspended.contains_key(process_id);
             match controller.release_process(*process_id, true) {
-                Ok(_) => {
+                Ok(outcome) => {
                     if was_suspended {
-                        if let Some(process_name) = process_name.clone() {
-                            action_log.record(
-                                ActionLogFeature::AppSuspension,
-                                Some(*process_id),
-                                process_name,
-                                ActionLogResult::Restored,
-                                reason.to_owned(),
-                            );
+                        if let Some(process_name) = process_name {
+                            record_thaw(action_log, *process_id, process_name, outcome, reason);
                         }
                     }
                 }
@@ -1005,15 +1025,13 @@ impl AppSuspensionManager {
                 }
                 if self.suspended.contains_key(process_id) {
                     match controller.thaw_keep_process(*process_id, true) {
-                        Ok(_) => {
-                            action_log.record(
-                                ActionLogFeature::AppSuspension,
-                                Some(*process_id),
-                                process_name.clone(),
-                                ActionLogResult::Restored,
-                                "Thawed because the user interacted with the window.",
-                            );
-                        }
+                        Ok(outcome) => record_thaw(
+                            action_log,
+                            *process_id,
+                            &process_name,
+                            outcome,
+                            "Thawed because the user interacted with the window.",
+                        ),
                         Err(err) => {
                             failed += 1;
                             let thawed = !controller.is_frozen_process(*process_id);
@@ -1175,13 +1193,13 @@ impl AppSuspensionManager {
                 let process_name = process.process_name.clone();
                 let executable_path = process.executable_path.clone();
                 match controller.thaw_keep_process(process_id, false) {
-                    Ok(_) => {
+                    Ok(outcome) => {
                         self.suspended.remove(&process_id);
-                        action_log.record(
-                            ActionLogFeature::AppSuspension,
-                            Some(process_id),
-                            process_name.clone(),
-                            ActionLogResult::Restored,
+                        record_thaw(
+                            action_log,
+                            process_id,
+                            &process_name,
+                            outcome,
                             "Temporary thaw interval elapsed.",
                         );
                         self.set_temporary_thaw(
@@ -1255,8 +1273,14 @@ impl AppSuspensionManager {
                 continue;
             };
             if self.suspended.contains_key(&process_id) {
-                let thawed = match controller.thaw_keep_process(process_id, false) {
-                    Ok(_) => true,
+                match controller.thaw_keep_process(process_id, false) {
+                    Ok(outcome) => record_thaw(
+                        action_log,
+                        process_id,
+                        &process.process_name,
+                        outcome,
+                        restored_message,
+                    ),
                     Err(error) => {
                         let still_frozen = controller.is_frozen_process(process_id);
                         if error.should_report() {
@@ -1272,19 +1296,9 @@ impl AppSuspensionManager {
                         if still_frozen {
                             continue;
                         }
-                        false
                     }
-                };
-                self.suspended.remove(&process_id);
-                if thawed {
-                    action_log.record(
-                        ActionLogFeature::AppSuspension,
-                        Some(process_id),
-                        &process.process_name,
-                        ActionLogResult::Restored,
-                        restored_message,
-                    );
                 }
+                self.suspended.remove(&process_id);
             }
             self.tracked.remove(key.as_ref());
             self.set_temporary_thaw(
