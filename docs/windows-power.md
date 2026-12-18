@@ -162,8 +162,8 @@ Optional setting details:
 [`PowerCreateRequest`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-powercreaterequest), [`PowerSetRequest`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-powersetrequest), and [`PowerClearRequest`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-powerclearrequest) boundary. It supplies a caller-localized reason in a [`REASON_CONTEXT`](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-reason_context) simple string, checks the create call's `INVALID_HANDLE_VALUE` failure, and retains native error codes. The owned request handle uses the existing
 `WinHandle` cleanup; it is never inherited or duplicated.
 
-`src/control/sleep_prevention.rs` combines app rules and temporary timers into
-one accepted count per required request type. Display also claims System as required by `PowerSetRequest`.
+[Policy](../src/features/watchdog/sleep_prevention.rs) combines app and timer claims.
+[Control](../src/control/sleep_prevention.rs) owns one accepted count per required request type. Display also claims System as required by `PowerSetRequest`.
 Unchanged reconciliation and display-mode changes leave the existing System count in place. Shutdown clears
 accepted counts and closes the object even when a clear fails. Windows closes Winderust's handles on process
 termination. Requests are scoped to the process lifetime and leave power-plan settings intact.

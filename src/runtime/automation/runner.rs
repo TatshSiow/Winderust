@@ -1,8 +1,8 @@
 use super::adaptive_engine::{focus_and_launch_profile_eligible, focus_process_priority_eligible};
 use super::cpu_limiter::{AffinityLimiter, AffinityLimiterCycle, DutyLimiterCycle};
+use super::sleep_prevention::SleepPreventionEnvironment;
 use super::static_placement::StaticPlacements;
 use super::*;
-use crate::features::watchdog::sleep_prevention::SleepPreventionEnvironment;
 use crate::memory_trim_values::MemoryTrimStatus;
 #[cfg(test)]
 use crate::power::decision::DecisionState;
@@ -468,10 +468,10 @@ impl RuntimeCore {
             self.adaptive_foreground_identity = None;
         }
         // A watcher transition invalidates the coverage behind accepted requests.
-        if events.suspend_resume
-            || (events.windows_event_watcher_change.is_some()
-                && self.sleep_prevention_manager.rule_system_requested())
-        {
+        if self.sleep_prevention_manager.interrupted(
+            events.suspend_resume,
+            events.windows_event_watcher_change.is_some(),
+        ) {
             self.sleep_prevention_manager.suppress_and_release(
                 &mut self.sleep_prevention_controller,
                 configured,

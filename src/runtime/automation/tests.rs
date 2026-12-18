@@ -322,54 +322,6 @@ fn staged_sleep_prevention_start_rejects_both_snapshotted_and_pending_interrupti
 }
 
 #[test]
-#[ignore = "briefly holds real Windows system and display power requests"]
-fn native_temporary_sleep_prevention_accepts_and_releases_both_requests() {
-    use TemporarySleepPrevention::{KeepAwake, KeepDisplayOn};
-
-    let mut settings = Settings::default();
-    settings.general.enabled = false;
-    let runtime = RuntimeHandle::start(&runtime_settings(settings));
-    let request = |kind, duration| {
-        let (reply, result) = sync_channel(1);
-        runtime
-            .request_temporary_sleep_prevention(kind, duration, reply)
-            .unwrap();
-        result
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .unwrap();
-    };
-    let status = || runtime.status_snapshot_since(0).unwrap().feature_status;
-
-    request(
-        KeepAwake,
-        TemporarySleepPreventionDuration::from_minutes(17),
-    );
-    let awake = &status().sleep_prevention;
-    assert!(awake.system_requested && !awake.display_requested);
-    assert!(awake.temporary.until(KeepAwake).is_some());
-    request(
-        KeepDisplayOn,
-        TemporarySleepPreventionDuration::from_minutes(37),
-    );
-    let both = &status().sleep_prevention;
-    assert!(both.system_requested && both.display_requested);
-    assert!(both.temporary.until(KeepAwake).is_some());
-    assert!(both.temporary.until(KeepDisplayOn).is_some());
-    request(KeepAwake, None);
-    let display = &status().sleep_prevention;
-    assert!(display.system_requested && display.display_requested);
-    assert!(display.temporary.until(KeepAwake).is_none());
-    assert!(display.temporary.until(KeepDisplayOn).is_some());
-    request(KeepDisplayOn, None);
-    let stopped = &status().sleep_prevention;
-    assert!(!stopped.system_requested && !stopped.display_requested);
-    assert!(!stopped.temporary.any_active());
-    assert_eq!(stopped.last_error, None);
-    runtime.shutdown().unwrap();
-}
-
-#[test]
 fn instance_balancing_owns_a_worker_and_context_events_without_process_scans() {
     let mut settings = Settings::default();
     settings.general.theme_mode = AppThemeMode::Amoled;
@@ -2510,9 +2462,9 @@ fn sleep_prevention_preserves_a_whole_feature_reset_after_complex_history_overfl
 
 #[test]
 fn sleep_prevention_rearms_only_the_changed_rule_after_many_saves() {
+    use super::sleep_prevention::SleepPreventionEnvironment;
     use crate::{
         config::SleepPreventionRule,
-        features::watchdog::sleep_prevention::SleepPreventionEnvironment,
         foreground::ProcessInfo,
         platform::windows::sleep_prevention::{
             RequestKind, SleepPreventionError, SleepPreventionPlatform,

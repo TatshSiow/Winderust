@@ -6,7 +6,7 @@ use std::{
 
 use cpui::Ui;
 
-use crate::runtime::automation::RuntimeCommandError;
+use crate::application::CommandReply;
 
 type JobResult<T> = Result<T, String>;
 
@@ -30,17 +30,9 @@ impl<T: Send + 'static> Job<T> {
         self.0.is_some()
     }
 
-    pub(super) fn wait(
-        &mut self,
-        ui: &Ui<'_>,
-        receiver: Receiver<Result<T, RuntimeCommandError>>,
-    ) -> JobResult<()> {
-        self.start(ui, move || {
-            receiver
-                .recv()
-                .map_err(|_| RuntimeCommandError::WorkerExited.to_string())?
-                .map_err(|error| error.to_string())
-        })
+    pub(super) fn wait(&mut self, ui: &Ui<'_>, reply: impl Into<CommandReply<T>>) -> JobResult<()> {
+        let reply = reply.into();
+        self.start(ui, move || reply.wait())
     }
 
     pub(super) fn start(

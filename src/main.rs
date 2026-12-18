@@ -35,7 +35,6 @@ use backend::{
 use features::{
     advanced_controls::timer_resolution,
     cpu_control::{adaptive_engine_process, cpu_allocation},
-    watchdog::sleep_prevention,
 };
 
 rust_i18n::i18n!("locales", fallback = "en");

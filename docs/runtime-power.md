@@ -156,5 +156,7 @@ settled. Report unconfirmed restoration after two seconds on shutdown. No crash 
 - Continuous coverage preserves up to four intermediate rearm changes per pass. Ignore unrelated and display-only
   edits. On overflow retain whole-feature disable/reenable before latest settings. Discard queued changes on
   session or watcher transitions or gaps in suspend/session coverage.
-- Reconcile every second even hidden. Suspend/resume and session events wake independently. Enrich paths for
-  enabled candidates and possible accepted/suppressed matches, including unknown creation times.
+- Reconcile every second even hidden. Suspend/resume and session events wake independently. Use the current
+  pass catalog only with active rules and watcher coverage. Enrich paths for enabled candidates and possible
+  accepted or suppressed matches, including unknown creation times. Skip the session lookup on an empty catalog.
+  Intersect confirmed App Suspension freezes by PID and creation time. Stale generations cannot withdraw a claim.

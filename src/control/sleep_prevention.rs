@@ -3,20 +3,7 @@ use crate::platform::windows::sleep_prevention::{
     RequestKind, SleepPreventionPlatform, WindowsSleepPreventionPlatform,
 };
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SleepPreventionMode {
-    #[default]
-    Off,
-    System,
-    SystemAndDisplay,
-}
-
-/// Accepted requests owned by this controller, not proof of effective inhibition.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SleepPreventionRequests {
-    pub(crate) system: bool,
-    pub(crate) display: bool,
-}
+use crate::process_values::sleep_prevention::{SleepPreventionMode, SleepPreventionRequests};
 
 struct ActiveRequest<H> {
     handle: H,
