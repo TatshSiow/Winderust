@@ -392,7 +392,8 @@ and limits of source analysis.
   event coverage and logging. [Control](../src/control/sleep_prevention.rs) owns the single Windows request
   object. The editor receives [status and timer values](../src/process_values/sleep_prevention.rs).
   [Application](../src/application/sleep_prevention.rs) supplies a narrow temporary request interface and
-  converts the deadline to local time for display.
+  converts the deadline to local time for display. Its [command reply](../src/application/command_reply.rs)
+  converts Runtime errors inside the existing UI job, including a disconnected worker.
 - [App Suspension policy](../src/features/watchdog/app_suspension.rs) decides
   [eligibility](../src/features/watchdog/app_suspension/targets.rs), grace,
   thaw deadlines and [wake thresholds](../src/features/watchdog/app_suspension/wake.rs).

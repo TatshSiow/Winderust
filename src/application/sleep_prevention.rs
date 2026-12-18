@@ -1,15 +1,16 @@
 //! Limit the editor to submitting a temporary Sleep Prevention request.
 use std::{
-    sync::mpsc::{self, Receiver},
+    sync::mpsc,
     time::{Instant, SystemTime},
 };
 
+use super::CommandReply;
 use crate::{
     platform::windows::local_clock::local_time,
     process_values::sleep_prevention::{
         TemporarySleepPrevention, TemporarySleepPreventionDuration,
     },
-    runtime::automation::{RuntimeCommandError, RuntimeHandle},
+    runtime::automation::RuntimeHandle,
 };
 
 pub(crate) struct TemporaryRequests<'a>(&'a RuntimeHandle);
@@ -23,12 +24,12 @@ impl<'a> TemporaryRequests<'a> {
         &self,
         kind: TemporarySleepPrevention,
         duration: Option<TemporarySleepPreventionDuration>,
-    ) -> Result<Receiver<Result<(), RuntimeCommandError>>, String> {
+    ) -> Result<CommandReply<()>, String> {
         let (sender, receiver) = mpsc::sync_channel(1);
         self.0
             .request_temporary_sleep_prevention(kind, duration, sender)
             .map_err(|error| error.to_string())?;
-        Ok(receiver)
+        Ok(receiver.into())
     }
 }
 
@@ -62,8 +63,7 @@ fn native_temporary_sleep_prevention_accepts_and_releases_both_requests() {
         requests
             .submit(kind, duration)
             .unwrap()
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
+            .wait_timeout(Duration::from_secs(5))
             .unwrap();
     };
     let status = || runtime.status_snapshot_since(0).unwrap().feature_status;
