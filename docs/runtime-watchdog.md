@@ -127,6 +127,11 @@
   qualification into a later instance. Enabled rules evaluate independently if their selectors overlap. Terminate,
   Restart, and Trim memory use verified process targets at that matching path for every selector. Trim memory is
   available for memory thresholds.
+- Each pass groups verified rows before requesting one resource batch. Exact path rules share a lazy
+  image lookup for each generation, including a failed lookup. Name rules still require a catalog image.
+  A possible member with an uncertain comparison blocks the affected total. A gap interrupts qualification
+  and preserves a fired incident while the same generation may survive. A confirmed mismatch, exit or
+  replacement removes that member. A joining member needs its own CPU baseline before the group can qualify.
 - CPU deltas are calculated per exact instance and summed against total processor capacity (capped at 100%).
   Working Set uses a percentage of physical RAM or decimal MB. Summed working sets may count shared pages more than
   once. Each response uses the eligible processes at the matching executable path.

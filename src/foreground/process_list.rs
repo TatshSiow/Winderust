@@ -938,23 +938,6 @@ pub(crate) fn path_has_executable_name(path: &Path, executable_name: &str) -> bo
     executable_identity::path_has_executable_name(path, executable_name, &WindowsIdentity)
 }
 
-pub(crate) fn executable_basename_may_match(process_name: &str, basename: &str) -> bool {
-    executable_identity::executable_basename_may_match(process_name, basename, &WindowsIdentity)
-}
-
-pub fn process_matches_executable_path(process: &ProcessInfo, executable_path: &str) -> bool {
-    let executable_path = Path::new(executable_path);
-    let Some(file_name) = executable_path.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    if !executable_basename_may_match(&process.name, file_name) {
-        return false;
-    }
-
-    verified_process_executable_path(process)
-        .is_some_and(|actual_path| same_executable_path(&actual_path, executable_path))
-}
-
 pub fn process_executable_path(process: &ProcessInfo) -> Option<PathBuf> {
     verified_process_executable_path(process).map(Cow::into_owned)
 }
