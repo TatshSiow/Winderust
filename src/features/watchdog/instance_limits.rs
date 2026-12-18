@@ -1,15 +1,19 @@
+//! Per-installation qualification, notification eligibility and settings invalidation.
+//! Counts carry no process handles or permission to change process state.
 use std::{
     path::Path,
     time::{Duration, Instant},
 };
 
 use crate::{
-    config::{InstanceLimitsRule, InstanceLimitsSettings},
-    control::instance_limits::{CountObservation, PathCounts},
-    foreground::same_executable_path,
+    config::{
+        ExecutableIdentity, ExecutableSelector, InstanceLimitsRule, InstanceLimitsSettings,
+        Settings,
+    },
+    process_values::instance_limits::{CountObservation, PathCounts},
 };
 
-pub(crate) const MAX_SAMPLE_AGE: Duration = Duration::from_secs(3);
+const MAX_SAMPLE_AGE: Duration = Duration::from_secs(3);
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum InstanceLimitsEvent {
@@ -25,8 +29,176 @@ pub(crate) struct PathEvent {
     pub(crate) count: u32,
 }
 
-fn same_path(left: &str, right: &str) -> bool {
-    same_executable_path(Path::new(left), Path::new(right))
+pub(crate) fn instance_limits_required(settings: &Settings) -> bool {
+    settings.general.enabled
+        && settings.instance_limits.enabled
+        && settings
+            .instance_limits
+            .rules
+            .iter()
+            .any(|rule| rule.enabled)
+}
+
+#[derive(Default)]
+pub(crate) struct PendingResets {
+    pub(crate) all: bool,
+    pub(crate) notification_opt_in: bool,
+    pub(crate) notification_paths: Vec<String>,
+    pub(crate) paths: Vec<String>,
+}
+
+fn notifications_enabled(settings: &Settings) -> bool {
+    settings.general.windows_notifications && settings.instance_limits.notify
+}
+
+impl PendingResets {
+    pub(crate) fn invalidates_sample(&self) -> bool {
+        self.all || !self.paths.is_empty()
+    }
+
+    pub(crate) fn record(
+        &mut self,
+        previous: &Settings,
+        settings: &Settings,
+        identity: &impl ExecutableIdentity,
+    ) {
+        self.all |= previous.general.enabled != settings.general.enabled
+            || previous.instance_limits.enabled != settings.instance_limits.enabled;
+        let notify = notifications_enabled(settings);
+        self.notification_opt_in |= !notifications_enabled(previous) && notify;
+        for (rules, other) in [
+            (
+                &previous.instance_limits.rules,
+                &settings.instance_limits.rules,
+            ),
+            (
+                &settings.instance_limits.rules,
+                &previous.instance_limits.rules,
+            ),
+        ] {
+            for rule in rules.iter().filter(|rule| {
+                settings.advanced.process_guard.changed_for_selector(
+                    &previous.advanced.process_guard,
+                    &rule.selector,
+                    identity,
+                ) || !other.iter().any(|other| rule.same_monitor(other))
+            }) {
+                if !self.paths.iter().any(|path| path == rule.selector.value()) {
+                    self.paths.push(rule.selector.value().to_owned());
+                }
+            }
+        }
+        if notify {
+            for rule in settings
+                .instance_limits
+                .rules
+                .iter()
+                .filter(|rule| rule.enabled && rule.notify)
+            {
+                if previous
+                    .instance_limits
+                    .rules
+                    .iter()
+                    .any(|old| !old.notify && rule.same_monitor(old))
+                    && !self
+                        .notification_paths
+                        .iter()
+                        .any(|path| path == rule.selector.value())
+                {
+                    self.notification_paths
+                        .push(rule.selector.value().to_owned());
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn enabled_selectors(settings: &InstanceLimitsSettings) -> Vec<&ExecutableSelector> {
+    settings
+        .rules
+        .iter()
+        .filter(|rule| rule.enabled)
+        .map(|rule| &rule.selector)
+        .collect()
+}
+
+/// Expand the compact response to the configured order before committing the sample.
+pub(crate) fn ordered_counts(
+    settings: &InstanceLimitsSettings,
+    requested: usize,
+    observed: Vec<PathCounts>,
+) -> Vec<PathCounts> {
+    if observed.len() != requested {
+        return vec![
+            PathCounts::no_sample(
+                "Instance Limits received a mismatched collector result.",
+            );
+            settings.rules.len()
+        ];
+    }
+    if requested == settings.rules.len() {
+        return observed;
+    }
+    let mut counts = vec![PathCounts::no_sample("The rule is disabled."); settings.rules.len()];
+    for ((index, _), count) in settings
+        .rules
+        .iter()
+        .enumerate()
+        .filter(|(_, rule)| rule.enabled)
+        .zip(observed)
+    {
+        counts[index] = count;
+    }
+    counts
+}
+
+/// The native collector has already verified exact spellings and assigned
+/// overlapping selectors. Only name rules need grouping by observed path.
+pub(crate) fn project_counts(
+    selector: &ExecutableSelector,
+    total: CountObservation,
+    paths: impl Iterator<Item = String>,
+    identity: &impl ExecutableIdentity,
+) -> PathCounts {
+    if let Some(path) = selector.exact_path() {
+        return PathCounts {
+            present: vec![(path.into(), total)],
+            absent: CountObservation::Complete(0),
+        };
+    }
+    let absent = match total {
+        CountObservation::Complete(_) => CountObservation::Complete(0),
+        CountObservation::Incomplete { reason, .. } => CountObservation::Incomplete {
+            known_lower_bound: 0,
+            reason,
+        },
+        other => other,
+    };
+    let mut counts: Vec<(String, u32)> = Vec::new();
+    for path in paths {
+        if let Some((_, count)) = counts
+            .iter_mut()
+            .find(|(key, _)| identity.same_path(Path::new(key), Path::new(&path)))
+        {
+            *count += 1;
+        } else {
+            counts.push((path, 1));
+        }
+    }
+    let present = counts
+        .into_iter()
+        .map(|(path, count)| {
+            let observation = match &absent {
+                CountObservation::Incomplete { reason, .. } => CountObservation::Incomplete {
+                    known_lower_bound: count,
+                    reason: reason.clone(),
+                },
+                _ => CountObservation::Complete(count),
+            };
+            (path, observation)
+        })
+        .collect();
+    PathCounts { present, absent }
 }
 
 #[derive(Default)]
@@ -41,13 +213,30 @@ struct RuleState {
 }
 
 #[derive(Default)]
-pub(crate) struct InstanceLimitsManager {
+pub(crate) struct InstanceLimitsPolicy {
     enabled: bool,
     settings: InstanceLimitsSettings,
     rules: Vec<Vec<(String, RuleState)>>,
 }
 
-impl InstanceLimitsManager {
+impl InstanceLimitsPolicy {
+    pub(crate) fn apply_settings(&mut self, settings: &Settings, resets: &PendingResets) {
+        if resets.all {
+            self.sync(&settings.instance_limits, false);
+        } else {
+            self.reset_paths(&resets.paths);
+        }
+        if notifications_enabled(settings) {
+            if resets.notification_opt_in {
+                self.requalify_notifications();
+            }
+            if !resets.notification_paths.is_empty() {
+                self.requalify_rule_notifications(&resets.notification_paths);
+            }
+        }
+        self.sync(&settings.instance_limits, settings.general.enabled);
+    }
+
     pub(crate) fn sync(&mut self, settings: &InstanceLimitsSettings, master_enabled: bool) {
         let enabled = master_enabled && settings.enabled;
         if enabled == self.enabled && settings == &self.settings {
@@ -87,7 +276,7 @@ impl InstanceLimitsManager {
         self.settings = settings.clone();
     }
 
-    pub(crate) fn requalify_notifications(&mut self) {
+    fn requalify_notifications(&mut self) {
         for (_, state) in self.rules.iter_mut().flatten() {
             if !state.notification_attempted {
                 state.excess_since = None;
@@ -96,7 +285,7 @@ impl InstanceLimitsManager {
         }
     }
 
-    pub(crate) fn requalify_rule_notifications(&mut self, paths: &[String]) {
+    fn requalify_rule_notifications(&mut self, paths: &[String]) {
         for (rule, state) in self.settings.rules.iter().zip(&mut self.rules) {
             if paths.iter().any(|path| path == rule.selector.value()) {
                 state
@@ -115,7 +304,7 @@ impl InstanceLimitsManager {
         }
     }
 
-    pub(crate) fn reset_paths(&mut self, paths: &[String]) {
+    fn reset_paths(&mut self, paths: &[String]) {
         for (rule, state) in self.settings.rules.iter().zip(&mut self.rules) {
             if paths.iter().any(|path| path == rule.selector.value()) {
                 state.clear();
@@ -139,7 +328,7 @@ impl InstanceLimitsManager {
                 absent: CountObservation::Complete(0),
             })
             .collect();
-        self.observe_groups(&counts, now, true)
+        self.observe_groups(&counts, now, true, &crate::config::TestIdentity)
             .into_iter()
             .map(|entry| entry.event)
             .collect()
@@ -150,6 +339,7 @@ impl InstanceLimitsManager {
         counts: &[PathCounts],
         now: Instant,
         windows_notifications: bool,
+        identity: &impl ExecutableIdentity,
     ) -> Vec<PathEvent> {
         if !self.enabled {
             return Vec::new();
@@ -167,7 +357,10 @@ impl InstanceLimitsManager {
                 &mismatch
             };
             for (path, _) in &counts.present {
-                if !states.iter().any(|(key, _)| same_path(key, path)) {
+                if !states
+                    .iter()
+                    .any(|(key, _)| identity.same_path(Path::new(key), Path::new(path)))
+                {
                     states.push((path.clone(), RuleState::default()));
                 }
             }
@@ -178,7 +371,7 @@ impl InstanceLimitsManager {
                 let observed = counts
                     .present
                     .iter()
-                    .find(|(key, _)| same_path(key, path))
+                    .find(|(key, _)| identity.same_path(Path::new(key), Path::new(path)))
                     .map(|(_, count)| count);
                 let count = observed.unwrap_or(&counts.absent);
                 let n = match count {

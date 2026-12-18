@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::InstanceLimitsRule;
+use crate::config::{InstanceLimitsRule, TestIdentity};
 
 #[test]
 fn duplicate_and_out_of_order_samples_break_qualification() {
@@ -32,8 +32,8 @@ fn duplicate_and_out_of_order_samples_break_qualification() {
     );
 }
 
-fn manager() -> InstanceLimitsManager {
-    let mut manager = InstanceLimitsManager::default();
+fn manager() -> InstanceLimitsPolicy {
+    let mut manager = InstanceLimitsPolicy::default();
     manager.sync(
         &InstanceLimitsSettings {
             enabled: true,
@@ -49,7 +49,7 @@ fn manager() -> InstanceLimitsManager {
 fn stale_sample_gaps_restart_excess_and_recovery_qualification() {
     let mut manager = manager();
     let now = Instant::now();
-    let counts = |manager: &mut InstanceLimitsManager, count, seconds| {
+    let counts = |manager: &mut InstanceLimitsPolicy, count, seconds| {
         manager.observe(
             &[CountObservation::Complete(count)],
             now + Duration::from_secs(seconds),
@@ -251,9 +251,14 @@ fn windows_notifications_mute_preserves_incidents_and_attempts() {
         present: vec![(r"C:\Apps\app.exe".into(), CountObservation::Complete(2))],
         absent: CountObservation::Complete(0),
     }];
-    let tick = |manager: &mut InstanceLimitsManager, seconds, notify| {
+    let tick = |manager: &mut InstanceLimitsPolicy, seconds, notify| {
         manager
-            .observe_groups(&counts, start + Duration::from_secs(seconds), notify)
+            .observe_groups(
+                &counts,
+                start + Duration::from_secs(seconds),
+                notify,
+                &TestIdentity,
+            )
             .into_iter()
             .map(|entry| entry.event)
             .collect::<Vec<_>>()
@@ -289,7 +294,7 @@ fn rule_notify_changes_preserve_incidents_and_do_not_repeat_attempts() {
 
     let start = Instant::now();
     let count = [CountObservation::Complete(2)];
-    let observe = |manager: &mut InstanceLimitsManager, seconds| {
+    let observe = |manager: &mut InstanceLimitsPolicy, seconds| {
         manager.observe(&count, start + Duration::from_secs(seconds))
     };
     assert!(observe(&mut manager, 0).is_empty());
@@ -323,7 +328,7 @@ fn pattern_matches_track_excess_and_recovery_by_installation_path() {
     let start = Instant::now();
     let first = r"C:\Apps\app.exe";
     let second = r"C:\Other\app.exe";
-    let tick = |manager: &mut InstanceLimitsManager, second_offset, first_count, second_count| {
+    let tick = |manager: &mut InstanceLimitsPolicy, second_offset, first_count, second_count| {
         manager.observe_groups(
             &[PathCounts {
                 present: vec![
@@ -334,6 +339,7 @@ fn pattern_matches_track_excess_and_recovery_by_installation_path() {
             }],
             start + Duration::from_secs(second_offset),
             true,
+            &TestIdentity,
         )
     };
 
@@ -355,4 +361,154 @@ fn pattern_matches_track_excess_and_recovery_by_installation_path() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].event, InstanceLimitsEvent::Recovered(0));
     assert_eq!(events[0].path, second);
+}
+
+#[test]
+fn incomplete_counts_preserve_each_installations_lower_bound_and_unknown_absences() {
+    let selector = ExecutableSelector::from_name("app*.exe").unwrap();
+    let incomplete = |known_lower_bound| CountObservation::Incomplete {
+        known_lower_bound,
+        reason: "protected candidate".into(),
+    };
+    let first = r"C:\Apps\app.exe";
+    let second = r"D:\Apps\app.exe";
+    let counts = project_counts(
+        &selector,
+        incomplete(3),
+        [first.into(), second.into(), "c:/apps/APP.exe".into()].into_iter(),
+        &TestIdentity,
+    );
+    assert_eq!(
+        counts.present,
+        [
+            (first.to_owned(), incomplete(2)),
+            (second.to_owned(), incomplete(1))
+        ]
+    );
+    assert_eq!(counts.absent, incomplete(0));
+    for unknown in [
+        CountObservation::Conflict,
+        CountObservation::Unavailable {
+            reason: "catalog".into(),
+        },
+    ] {
+        let missing = project_counts(
+            &selector,
+            unknown.clone(),
+            std::iter::empty(),
+            &TestIdentity,
+        );
+        assert!(missing.present.is_empty());
+        assert_eq!(missing.absent, unknown);
+    }
+}
+
+#[test]
+fn verified_exact_counts_keep_selected_spelling_and_skip_member_path_grouping() {
+    let selected = r"C:\Apps\app.exe";
+    let total = CountObservation::Incomplete {
+        known_lower_bound: 2,
+        reason: "liveness unavailable".into(),
+    };
+    let counts = project_counts(
+        &selected.into(),
+        total.clone(),
+        std::iter::from_fn(|| panic!("exact-path total already verified")),
+        &TestIdentity,
+    );
+    assert_eq!(counts.present, [(selected.to_owned(), total)]);
+    assert_eq!(counts.absent, CountObservation::Complete(0));
+}
+
+#[test]
+fn disabled_rules_preserve_event_indices_and_short_batches_interrupt_qualification() {
+    let mut policy = manager();
+    let mut settings = policy.settings.clone();
+    let mut disabled = InstanceLimitsRule::new(r"C:\Apps\other.exe".into());
+    disabled.enabled = false;
+    settings.rules.insert(0, disabled);
+    policy.sync(&settings, true);
+    let selectors = enabled_selectors(&settings);
+    assert_eq!(selectors, [&settings.rules[1].selector]);
+    let start = Instant::now();
+    let mut tick = |seconds, complete| {
+        let batch = if complete {
+            vec![project_counts(
+                selectors[0],
+                CountObservation::Complete(2),
+                std::iter::empty(),
+                &TestIdentity,
+            )]
+        } else {
+            Vec::new()
+        };
+        let ordered = ordered_counts(&settings, selectors.len(), batch);
+        policy
+            .observe_groups(
+                &ordered,
+                start + Duration::from_secs(seconds),
+                true,
+                &TestIdentity,
+            )
+            .into_iter()
+            .map(|event| event.event)
+            .collect::<Vec<_>>()
+    };
+    assert!(tick(0, true).is_empty());
+    assert!(matches!(
+        tick(1, false).as_slice(),
+        [InstanceLimitsEvent::Error(1, _)]
+    ));
+    assert!(tick(2, true).is_empty());
+    assert_eq!(
+        tick(3, true),
+        [
+            InstanceLimitsEvent::Excess(1),
+            InstanceLimitsEvent::Notify(1)
+        ]
+    );
+}
+
+#[test]
+fn observed_case_aliases_need_positive_identity_for_grouping_and_incident_continuity() {
+    struct UnresolvedAliases;
+    impl ExecutableIdentity for UnresolvedAliases {
+        fn try_same_name(&self, _: &str, _: &str) -> Option<bool> {
+            panic!("the collector already matched the selector")
+        }
+
+        fn try_same_path(&self, left: &Path, right: &Path) -> Option<bool> {
+            (left.as_os_str() == right.as_os_str()).then_some(true)
+        }
+    }
+
+    let mut policy = manager();
+    let mut settings = policy.settings.clone();
+    settings.rules[0].selector = ExecutableSelector::from_name("app.exe").unwrap();
+    policy.sync(&settings, true);
+    let first = r"C:\Apps\app.exe";
+    let other = r"C:\Apps\APP.EXE";
+    let counts = [project_counts(
+        &settings.rules[0].selector,
+        CountObservation::Complete(3),
+        [first.to_owned(), other.to_owned(), first.to_owned()].into_iter(),
+        &UnresolvedAliases,
+    )];
+    assert_eq!(counts[0].present.len(), 2);
+    let start = Instant::now();
+    assert!(policy
+        .observe_groups(&counts, start, true, &UnresolvedAliases)
+        .is_empty());
+    let events = policy.observe_groups(
+        &counts,
+        start + Duration::from_secs(1),
+        true,
+        &UnresolvedAliases,
+    );
+    assert_eq!(events.len(), 2);
+    assert!(events
+        .iter()
+        .all(|entry| entry.path == first && entry.count == 2));
+    assert_eq!(events[0].event, InstanceLimitsEvent::Excess(0));
+    assert_eq!(events[1].event, InstanceLimitsEvent::Notify(0));
 }

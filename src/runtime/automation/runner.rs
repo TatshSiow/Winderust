@@ -192,7 +192,7 @@ pub(super) struct RuntimeCore {
     pub(super) sleep_prevention_manager: SleepPreventionManager,
     sleep_prevention_controller: SleepPreventionController,
     pub(super) keep_running: keep_running::KeepRunningCoordinator,
-    pub(super) instance_limits: InstanceLimitsManager,
+    pub(super) instance_limits: InstanceLimitsPolicy,
     pub(super) known_process_ids: Vec<u32>,
     process_ids_scratch: Vec<u32>,
     published_action_log_revision: u64,
