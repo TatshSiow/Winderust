@@ -147,12 +147,14 @@ def inject_watchdog(dest, source, study):
                 r'\1 panic!("unexpected native power request") }', 3)
 
 
-def build(dest, rev, heap, study):
+def build(dest, rev, heap, study, *, instrument=None):
     sha = checked("git", "rev-parse", "--verify", "--end-of-options", rev + "^{commit}")
     archive = dest / "source.tar"
     subprocess.run(["git", "archive", "-o", archive, sha], cwd=ROOT, check=True)
     subprocess.run(["tar", "-xf", archive, "-C", dest], check=True)
     source = fixture(heap, study)
+    if instrument is not None:
+        source = instrument(dest, source)
     if study in ("sleep_prevention", "resource_thresholds"):
         inject_watchdog(dest, source, study)
     elif study == "instance_limits":
@@ -217,7 +219,7 @@ def sample(parent, build, n, warm, passes):
 
 
 def run(dest, args):
-    versions = [json.loads((WORK / v / "build.json").read_text()) for v in args.builds]
+    versions = [json.loads((dest.parent / v / "build.json").read_text()) for v in args.builds]
     for b in versions:
         if digest(Path(b["binary"])) != b["sha256"]:
             raise ValueError("Binary has changed")
