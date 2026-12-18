@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     control::process_restart::{RestartOutcome, RestartResult},
-    foreground::ProcessActionTarget,
+    process_values::{ForegroundProcess, ProcessActionTarget},
 };
 
 #[test]
@@ -20,14 +20,15 @@ fn skipped_termination_reports_only_a_successful_restart_of_the_same_instances()
         Ok(RestartOutcome::Relaunched),
         Err("Replacement could not start.".to_owned()),
     ] {
-        let mut cycle = ResourceThresholdsActionCycle::default();
+        let mut cycle = ActionCycle::default();
         assert_eq!(cycle.skipped_termination_reason(&targets), None);
         let expected = if result.is_ok() {
-            "resource_thresholds.already_restarted"
+            TerminationSkip::Restarted
         } else {
-            "resource_thresholds.termination_already_handled"
+            TerminationSkip::Handled
         };
-        let _ = cycle.restart_once(
+        let _ = restart_once(
+            &mut cycle,
             &targets,
             &mut Vec::new(),
             now,
@@ -46,8 +47,9 @@ fn skipped_termination_reports_only_a_successful_restart_of_the_same_instances()
         replacement.creation_time += 1;
         assert_eq!(cycle.skipped_termination_reason(&[replacement]), None);
     }
-    let mut cycle = ResourceThresholdsActionCycle::default();
-    let _ = cycle.restart_once(
+    let mut cycle = ActionCycle::default();
+    let _ = restart_once(
+        &mut cycle,
         &[target(3)],
         &mut Vec::new(),
         now,
@@ -57,12 +59,12 @@ fn skipped_termination_reports_only_a_successful_restart_of_the_same_instances()
             result: Ok(RestartOutcome::Relaunched),
         },
     );
-    cycle.termination_handled.insert((1, 1));
+    cycle.note_termination(1, 1);
     assert_eq!(cycle.skipped_termination_reason(&targets), None);
-    cycle.termination_handled.insert((2, 2));
+    cycle.note_termination(2, 2);
     assert_eq!(
         cycle.skipped_termination_reason(&targets),
-        Some("resource_thresholds.termination_already_handled")
+        Some(TerminationSkip::Handled)
     );
     assert_eq!(cycle.skipped_termination_reason(&[]), None);
 }
@@ -73,7 +75,7 @@ fn restarts_share_an_attempt_across_monitors_and_cool_down_across_replacements()
         Ok(RestartOutcome::Relaunched),
         Err("Stopped one process; another was denied.".to_owned()),
     ] {
-        let mut cycle = ResourceThresholdsActionCycle::default();
+        let mut cycle = ActionCycle::default();
         let target = |id| ProcessActionTarget {
             id,
             name: "app.exe".into(),
@@ -94,7 +96,8 @@ fn restarts_share_an_attempt_across_monitors_and_cool_down_across_replacements()
             ),
         ] {
             assert_eq!(
-                cycle.restart_once(
+                restart_once(
+                    &mut cycle,
                     &batch,
                     &mut cooldowns,
                     start,
@@ -111,14 +114,17 @@ fn restarts_share_an_attempt_across_monitors_and_cool_down_across_replacements()
             );
         }
         assert_eq!(launches, 1);
-        assert_eq!(cycle.termination_handled, BTreeSet::from([(1, 1)]));
+        assert!(cycle
+            .remaining(&[target(1), target(2)])
+            .map(|t| t.id)
+            .eq([2]));
         let mut replacement = target(3);
         replacement.executable_path = "c:/apps/APP.exe".into();
-        let mut next_cycle = ResourceThresholdsActionCycle::default();
-        let just_before_expiry =
-            start + RESOURCE_THRESHOLDS_RESTART_COOLDOWN - Duration::from_millis(1);
+        let mut next_cycle = ActionCycle::default();
+        let just_before_expiry = start + RESTART_COOLDOWN - Duration::from_millis(1);
         assert_eq!(
-            next_cycle.restart_once(
+            restart_once(
+                &mut next_cycle,
                 std::slice::from_ref(&replacement),
                 &mut cooldowns,
                 just_before_expiry,
@@ -135,7 +141,8 @@ fn restarts_share_an_attempt_across_monitors_and_cool_down_across_replacements()
         let mut independent = target(4);
         independent.executable_path = r"C:\Other\app.exe".into();
         assert_eq!(
-            next_cycle.restart_once(
+            restart_once(
+                &mut next_cycle,
                 &[independent],
                 &mut cooldowns,
                 just_before_expiry,
@@ -148,10 +155,11 @@ fn restarts_share_an_attempt_across_monitors_and_cool_down_across_replacements()
             Ok(ResourceThresholdsRestartOutcome::Applied)
         );
         assert_eq!(
-            ResourceThresholdsActionCycle::default().restart_once(
+            restart_once(
+                &mut ActionCycle::default(),
                 &[replacement],
                 &mut cooldowns,
-                start + RESOURCE_THRESHOLDS_RESTART_COOLDOWN,
+                start + RESTART_COOLDOWN,
                 || Ok(false),
                 || RestartResult {
                     termination_handled: vec![(3, 3)],
@@ -185,8 +193,9 @@ fn blocked_or_cancelled_restarts_leave_cooldown_and_termination_untouched() {
             Err("Job membership unavailable".to_owned()),
         ),
     ] {
-        let mut cycle = ResourceThresholdsActionCycle::default();
-        let outcome = cycle.restart_once(
+        let mut cycle = ActionCycle::default();
+        let outcome = restart_once(
+            &mut cycle,
             &targets,
             &mut cooldowns,
             now,
@@ -197,9 +206,10 @@ fn blocked_or_cancelled_restarts_leave_cooldown_and_termination_untouched() {
         assert!(cooldowns.is_empty());
         assert_eq!(cycle.skipped_termination_reason(&targets), None);
     }
-    let mut cycle = ResourceThresholdsActionCycle::default();
+    let mut cycle = ActionCycle::default();
     assert_eq!(
-        cycle.restart_once(
+        restart_once(
+            &mut cycle,
             &targets,
             &mut cooldowns,
             now,
@@ -213,4 +223,110 @@ fn blocked_or_cancelled_restarts_leave_cooldown_and_termination_untouched() {
     );
     assert!(cooldowns.is_empty());
     assert_eq!(cycle.skipped_termination_reason(&targets), None);
+}
+
+#[test]
+fn simultaneous_responses_keep_stable_order_with_trim_after_all_stops() {
+    use crate::config::ResourceThresholdsAction::{Alert, Restart, Terminate, TrimMemory};
+    let mut actions = [TrimMemory, Terminate, Restart, Alert, Terminate, Restart];
+    actions.sort_by_key(|action| dispatch_order(*action));
+    assert_eq!(
+        actions,
+        [Restart, Restart, Terminate, Alert, Terminate, TrimMemory]
+    );
+}
+
+#[test]
+fn trim_reservation_is_lazy_and_only_skips_stopped_generations() {
+    use crate::config::{MemoryTrimSettings, ProcessExclusionRule};
+
+    let target = |creation_time| ProcessActionTarget {
+        id: 1,
+        name: "app.exe".into(),
+        executable_path: r"C:\Apps\app.exe".into(),
+        creation_time,
+        session_id: Some(1),
+        is_service_account: Some(false),
+    };
+    let foreground = |path: &str| {
+        Some(ForegroundProcess {
+            id: 2,
+            name: "app.exe".into(),
+            executable_path: path.into(),
+            is_critical: Some(false),
+        })
+    };
+    let mut cycle = ActionCycle::default();
+    cycle.note_termination(1, 10);
+    let stopped = [target(10)];
+    let replacement = [target(11)];
+    let mut cooldowns = Vec::new();
+    let mut settings = MemoryTrimSettings {
+        exclusions: vec![ProcessExclusionRule {
+            selector: r"C:\Apps\app.exe".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for (targets, skipped) in [
+        (&stopped, TrimSkip::NoTargets),
+        (&replacement, TrimSkip::Excluded),
+    ] {
+        assert_eq!(
+            cycle
+                .reserve_trim(
+                    targets,
+                    &settings,
+                    &ExecutableObservations,
+                    || panic!("Ineligible targets need no foreground lookup"),
+                    &mut cooldowns,
+                    || panic!("No cooldown before eligibility"),
+                )
+                .err(),
+            Some(skipped)
+        );
+    }
+
+    settings.exclusions.clear();
+    for (focus, skipped) in [
+        (None, TrimSkip::ForegroundUnknown),
+        (foreground("app.exe"), TrimSkip::ForegroundUnknown),
+        (foreground("c:/apps/APP.exe"), TrimSkip::Foreground),
+    ] {
+        assert_eq!(
+            cycle
+                .reserve_trim(
+                    &replacement,
+                    &settings,
+                    &ExecutableObservations,
+                    || focus,
+                    &mut cooldowns,
+                    || panic!("No cooldown before foreground verification"),
+                )
+                .err(),
+            Some(skipped)
+        );
+    }
+    assert!(cooldowns.is_empty());
+
+    let start = Instant::now();
+    let mut reserve = |now| {
+        cycle
+            .reserve_trim(
+                &replacement,
+                &settings,
+                &ExecutableObservations,
+                || foreground(r"C:\Other\app.exe"),
+                &mut cooldowns,
+                || now,
+            )
+            .map(|mut targets| targets.next().map(|target| target.creation_time))
+    };
+    assert_eq!(reserve(start), Ok(Some(11)));
+    assert_eq!(
+        reserve(start + TRIM_COOLDOWN - Duration::from_millis(1)),
+        Err(TrimSkip::CoolingDown)
+    );
+    assert_eq!(reserve(start + TRIM_COOLDOWN), Ok(Some(11)));
+    assert_eq!(cooldowns.len(), 1);
 }

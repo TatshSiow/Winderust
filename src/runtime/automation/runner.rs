@@ -433,9 +433,11 @@ impl RuntimeCore {
             self.power_plan_controller.cancel_temporary_restoration();
         }
         if events.resource_thresholds_policy_changed {
-            self.resource_thresholds_manager.reset_incidents();
+            self.resource_thresholds_manager.policy.reset_incidents();
         } else if events.resource_thresholds_observations_interrupted() {
-            self.resource_thresholds_manager.interrupt_observations();
+            self.resource_thresholds_manager
+                .policy
+                .interrupt_observations();
         }
         self.action_log.set_mode(settings.advanced.action_log_mode);
         set_execution_failure_suppression_threshold(

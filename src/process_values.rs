@@ -11,6 +11,26 @@ pub(crate) mod app_suspension;
 pub(crate) mod cpu_limiter;
 pub(crate) mod sleep_prevention;
 
+/// Identity evidence for a requested action. Control revalidates it before mutation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessActionTarget {
+    pub id: u32,
+    pub name: String,
+    pub executable_path: PathBuf,
+    pub creation_time: u64,
+    pub(crate) session_id: Option<u32>,
+    pub(crate) is_service_account: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ResourceThresholdsSnapshot {
+    pub observation_known: bool,
+    pub monitored_processes: usize,
+    pub alerting_processes: usize,
+    pub skipped_processes: usize,
+    pub last_error: Option<String>,
+}
+
 /// A comparison key for one process generation. It grants no permission to act.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ProcessTargetKey {

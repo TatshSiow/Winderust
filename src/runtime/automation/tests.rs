@@ -4277,7 +4277,7 @@ fn resource_thresholds_requalify_after_policy_edits_that_restore_the_original_se
             private_commit_bytes: None,
             efficiency_mode: None,
         };
-        let (_, events) = runner.resource_thresholds_manager.evaluate(
+        let (_, events) = runner.resource_thresholds_manager.policy.evaluate(
             &snapshot.settings.resource_thresholds,
             std::slice::from_ref(&process),
             &BTreeMap::from([(process.id, sample)]),
@@ -4414,7 +4414,7 @@ fn resource_thresholds_restart_qualification_after_interruptions_and_preserve_fi
                         },
                     )
                 }));
-            let (_, events) = runner.resource_thresholds_manager.evaluate(
+            let (_, events) = runner.resource_thresholds_manager.policy.evaluate(
                 &snapshot.settings.resource_thresholds,
                 &processes,
                 &samples,
