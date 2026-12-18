@@ -2,16 +2,9 @@ mod resource_thresholds;
 mod suspension;
 
 use crate::application::process_rules::executable_identity;
-use std::{
-    collections::BTreeMap,
-    ops::RangeInclusive,
-    path::Path,
-    sync::mpsc,
-    time::{Instant, SystemTime},
-};
+use std::{collections::BTreeMap, ops::RangeInclusive, path::Path, sync::mpsc};
 
 use cpui::{Align, IconName, TableColumn, Tone, Ui};
-use jiff::Timestamp;
 use rust_i18n::t;
 
 use super::{
@@ -31,7 +24,12 @@ use super::{
     },
 };
 use crate::{
-    application::{navigation::Page, process_rules, SettingsEditor},
+    application::{
+        navigation::Page,
+        process_rules,
+        sleep_prevention::{local_end_time, TemporaryRequests},
+        SettingsEditor,
+    },
     config::executable_validation::validate_path,
     config::{
         ExecutableSelector, InstanceLimitsRule, KeepRunningRule, MemoryTrimSettings,
@@ -41,9 +39,10 @@ use crate::{
     foreground::same_executable_path,
     memory_trim_values::{MemoryTrimSnapshot, MemoryTrimStatus},
     memory_units::capacity_label,
-    platform::windows::local_clock::local_time,
+    process_values::sleep_prevention::{
+        SleepPreventionSnapshot, TemporarySleepPrevention, TemporarySleepPreventionDuration,
+    },
     runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
-    sleep_prevention::{TemporarySleepPrevention, TemporarySleepPreventionDuration},
 };
 
 const KEEP_RUNNING_DIALOG: &str = "cpui-keep-running-rule";
@@ -271,7 +270,13 @@ impl Editor {
             Page::ResourceThresholds => self.thresholds.view(ui, tab, settings),
             Page::MemoryTrim => self.memory_trim(ui, tab, settings, runtime),
             Page::KeepRunning => self.keep_running(ui, settings, runtime, status),
-            Page::SleepPrevention => self.sleep_prevention(ui, tab, settings, runtime, status),
+            Page::SleepPrevention => self.sleep_prevention(
+                ui,
+                tab,
+                settings,
+                runtime.map(TemporaryRequests::new),
+                &status.sleep_prevention,
+            ),
             Page::InstanceLimits => self.instance_limits(ui, settings),
             Page::AppSuspension => self.suspension.view(ui, tab, settings, runtime, status),
             _ => unreachable!("only Watchdog feature pages reach the editor"),
@@ -450,11 +455,10 @@ impl Editor {
         ui: &mut Ui<'_>,
         tab: Tab,
         settings: &mut SettingsEditor,
-        runtime: Option<&RuntimeHandle>,
-        status: &RuntimeFeatureStatus,
+        requests: Option<TemporaryRequests<'_>>,
+        live: &SleepPreventionSnapshot,
     ) {
         if tab == Tab::Setup {
-            let live = &status.sleep_prevention;
             let help = t!("sleep_prevention.enable_help");
             let detail = if let Some(error) = &live.last_error {
                 Some(error.as_str().into())
@@ -499,7 +503,7 @@ impl Editor {
                         if index > 0 {
                             ui.separator();
                         }
-                        let until = status.sleep_prevention.temporary.until(kind);
+                        let until = live.temporary.until(kind);
                         let duration =
                             self.sleep_minutes[index].get_or_insert_with(|| "15".to_owned());
                         let mut request = None;
@@ -509,15 +513,9 @@ impl Editor {
                             setting_row(ui, &title, None, |ui| {
                                 ui.row().items_center().gap(8).children(|ui| {
                                     if let Some(until) = until {
-                                        let end = SystemTime::now()
-                                            + until.saturating_duration_since(Instant::now());
-                                        let time = Timestamp::try_from(end)
-                                            .ok()
-                                            .and_then(|end| local_time(end).ok())
-                                            .map_or_else(
-                                                || t!("common.unavailable").into_owned(),
-                                                |local| local.strftime("%H:%M").to_string(),
-                                            );
+                                        let time = local_end_time(until).unwrap_or_else(|| {
+                                            t!("common.unavailable").into_owned()
+                                        });
                                         ui.text(t!(
                                             "sleep_prevention.temporary_ends_at",
                                             time = time
@@ -547,7 +545,7 @@ impl Editor {
                                         .button(label)
                                         .outline()
                                         .disabled(
-                                            runtime.is_none()
+                                            requests.is_none()
                                                 || self.sleep_request.pending()
                                                 || until.is_none() && minutes.is_none(),
                                         )
@@ -559,12 +557,10 @@ impl Editor {
                                 })
                             });
                         });
-                        if let (Some(runtime), Some(duration)) = (runtime, request) {
-                            let (sender, receiver) = mpsc::sync_channel(1);
-                            if let Err(error) = runtime
-                                .request_temporary_sleep_prevention(kind, duration, sender)
-                                .map_err(|error| error.to_string())
-                                .and_then(|_| self.sleep_request.wait(ui, receiver))
+                        if let (Some(requests), Some(duration)) = (&requests, request) {
+                            if let Err(error) = requests
+                                .submit(kind, duration)
+                                .and_then(|receiver| self.sleep_request.wait(ui, receiver))
                             {
                                 notifications::error(ui, error);
                             } else {
@@ -1311,9 +1307,7 @@ mod tests {
 
     #[test]
     fn sleep_prevention_status_reports_live_windows_requests() {
-        use crate::sleep_prevention::SleepPreventionSnapshot;
-
-        struct Setup(Editor, SettingsEditor, RuntimeFeatureStatus);
+        struct Setup(Editor, SettingsEditor, SleepPreventionSnapshot);
 
         impl cpui::App for Setup {
             fn ui(&mut self, ui: &mut Ui<'_>) {
@@ -1325,7 +1319,7 @@ mod tests {
         let mut setup = Setup(
             Editor::default(),
             SettingsEditor::with_settings(Settings::default()),
-            RuntimeFeatureStatus::default(),
+            SleepPreventionSnapshot::default(),
         );
         let mut context = cpui::Context::new(cpui::Theme::dark());
         let mut surface = cpui::Offscreen::new(440.0, 500.0, 1.0).expect("setup surface");
@@ -1350,7 +1344,7 @@ mod tests {
             (Some("common.unknown"), true, false, false, false, None),
             (None, true, true, true, false, Some("Request rejected")),
         ] {
-            setup.2.sleep_prevention = SleepPreventionSnapshot {
+            setup.2 = SleepPreventionSnapshot {
                 enabled,
                 observation_known: known,
                 system_requested: system,

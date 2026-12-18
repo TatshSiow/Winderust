@@ -17,6 +17,7 @@ pub(crate) mod process_priority_at_launch;
 pub(crate) mod process_rules;
 pub mod settings;
 pub(crate) mod shutdown;
+pub(crate) mod sleep_prevention;
 pub(crate) mod timer_resolution_values;
 pub(crate) mod win32_priority_separation;
 

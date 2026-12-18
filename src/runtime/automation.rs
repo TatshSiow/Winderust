@@ -63,10 +63,7 @@ use crate::{
             PauseReason,
         },
         resource_thresholds::{ResourceThresholdsManager, ResourceThresholdsSnapshot},
-        sleep_prevention::{
-            SleepPreventionManager, SleepPreventionSnapshot, TemporarySleepPrevention,
-            TemporarySleepPreventionDuration,
-        },
+        sleep_prevention::SleepPreventionPolicy,
     },
     foreground::{
         cursor_is_shell_window, cursor_process, cursor_process_id, same_executable_path,
@@ -79,6 +76,9 @@ use crate::{
     power_source,
     process_values::app_suspension::{AppSuspensionSnapshot, AppSuspensionStatus},
     process_values::cpu_limiter::CpuLimiterSnapshot,
+    process_values::sleep_prevention::{
+        SleepPreventionSnapshot, TemporarySleepPrevention, TemporarySleepPreventionDuration,
+    },
     rules::{
         power_plan_inputs::{
             activity_power_plan_required, by_cpu_load_rules_required, by_cpu_load_sample_required,
@@ -127,6 +127,8 @@ mod priority_reconciliation;
 mod refresh_plan;
 mod requirements;
 mod runner;
+mod sleep_prevention;
+use sleep_prevention::SleepPreventionManager;
 mod source_policy;
 mod static_placement;
 use cpu_limiter::CpuLimiterManager;
@@ -610,7 +612,7 @@ impl PendingSleepPreventionSettings {
         let SleepPreventionSettingsHistory::Complete(intermediate) = &mut self.history else {
             return;
         };
-        if SleepPreventionManager::same_rearm_policy(settings, next) {
+        if SleepPreventionPolicy::same_rearm_policy(settings, next) {
             return;
         }
         if intermediate.len() == MAX_INTERMEDIATE_SETTINGS {

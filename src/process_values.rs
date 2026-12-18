@@ -9,6 +9,7 @@ use std::{
 
 pub(crate) mod app_suspension;
 pub(crate) mod cpu_limiter;
+pub(crate) mod sleep_prevention;
 
 /// A comparison key for one process generation. It grants no permission to act.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

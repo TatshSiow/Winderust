@@ -1,4 +1,4 @@
-"""Replay App Suspension on synthetic sibling groups. Only trusted local Git revisions."""
+"""Replay App Suspension or Sleep Prevention. Only trusted local Git revisions."""
 import argparse
 import ctypes
 import csv
@@ -36,8 +36,8 @@ def power_source():
     return "unknown"
 
 
-def fixture(heap):
-    source = (HERE / "suspension.rs").read_text(encoding="utf-8")
+def fixture(heap, study):
+    source = (HERE / f"{study}.rs").read_text(encoding="utf-8")
     catalog = (ROOT / "benchmark/catalog.rs").read_text(encoding="utf-8")
     # Reuse the catalog's CPU/cycle counters and separate allocation instrumentation.
     for fn in ["cycles", "process_cpu_100ns"]:
@@ -50,12 +50,7 @@ def fixture(heap):
     return source
 
 
-def build(dest, rev, heap):
-    sha = checked("git", "rev-parse", "--verify", "--end-of-options", rev + "^{commit}")
-    archive = dest / "source.tar"
-    subprocess.run(["git", "archive", "-o", archive, sha], cwd=ROOT, check=True)
-    subprocess.run(["tar", "-xf", archive, "-C", dest], check=True)
-    source = fixture(heap)
+def inject_suspension(dest, source):
     # Locate the one manager even after its move from Policy into Runtime.
     module, = [p for p in (dest / "src").rglob("app_suspension.rs")
                if "struct AppSuspensionManager" in p.read_text(encoding="utf-8")]
@@ -71,7 +66,51 @@ def build(dest, rev, heap):
     if count != 1:
         raise ValueError("Could not block native assignment")
     control.write_text(blocked, encoding="utf-8")
-    name = f"suspension_{sha[:12]}_{dest.name}"
+
+
+def inject_sleep_prevention(dest, source):
+    src = dest / "src"
+    module, = [p for p in src.rglob("sleep_prevention.rs")
+               if "struct SleepPreventionManager" in p.read_text(encoding="utf-8")]
+    with module.open("a", encoding="utf-8") as f:
+        f.write("\n#[cfg(test)]\npub(crate) mod sleep_prevention_study;\n")
+    module.with_suffix("").mkdir(exist_ok=True)
+    (module.with_suffix("") / "sleep_prevention_study.rs").write_text(source, encoding="utf-8")
+    # The manager can stay private. Only re-export the injected test module.
+    with module.parent.with_suffix(".rs").open("a", encoding="utf-8") as f:
+        f.write("\n#[cfg(test)]\npub(crate) use self::sleep_prevention::sleep_prevention_study;\n")
+    path = "::".join(module.parent.relative_to(src).parts)
+    hook = f"crate::{path}::sleep_prevention_study"
+
+    def replace(file, pattern, replacement, expected):
+        text, count = re.subn(pattern, replacement, file.read_text(encoding="utf-8"), flags=re.M | re.S)
+        if count != expected:
+            raise ValueError(f"Could not isolate {file.name}: {count} matches for {pattern!r}")
+        file.write_text(text, encoding="utf-8")
+
+    # Both the old direct session lookup and cycle provider use the same injected evidence.
+    catalog = src / "foreground/process_list.rs"
+    replace(catalog, r"^(pub fn process_session_id\([^{]+\{).*?^\}", rf"\1 {hook}::session() }}", 1)
+    # Fail closed if the synthetic catalog or fake power platform is bypassed.
+    for file, n in [(catalog, 4), (src / "platform/windows/process.rs", 1)]:
+        replace(file, r"unsafe \{ (?:OpenProcess|CreateToolhelp32Snapshot)\([^;\n]+\) \}",
+                f"{hook}::unexpected_handle()", n)
+    replace(src / "platform/windows/sleep_prevention.rs",
+            r"^(    fn (?:create|set|clear)\([^;{]+\{).*?^    \}",
+            r'\1 panic!("unexpected native power request") }', 3)
+
+
+def build(dest, rev, heap, study):
+    sha = checked("git", "rev-parse", "--verify", "--end-of-options", rev + "^{commit}")
+    archive = dest / "source.tar"
+    subprocess.run(["git", "archive", "-o", archive, sha], cwd=ROOT, check=True)
+    subprocess.run(["tar", "-xf", archive, "-C", dest], check=True)
+    source = fixture(heap, study)
+    if study == "sleep_prevention":
+        inject_sleep_prevention(dest, source)
+    else:
+        inject_suspension(dest, source)
+    name = f"{study}_{sha[:12]}_{dest.name}"
     with (dest / "Cargo.toml").open("a", encoding="utf-8") as f:
         f.write(f'\n[[bin]]\nname="{name}"\npath="src/main.rs"\n')
     cmd = ["cargo", "test", "--locked", "--offline", "--release", "--bin", name,
@@ -88,7 +127,7 @@ def build(dest, rev, heap):
             raise RuntimeError("Compilation failed")
     exe, = artifacts
     test, = [s.removesuffix(": test") for s in checked(exe, "--list", cwd=dest).splitlines()
-             if s.endswith("::suspension_study::suspension_update_cost: test")]
+             if s.endswith(f"::{study}_study::{study}_update_cost: test")]
     meta = dict(
         sha=sha, heap=heap, fixture=hashlib.sha256(source.encode()).hexdigest(),
         script=digest(Path(__file__)), binary=str(exe), sha256=digest(exe), test=test,
@@ -178,6 +217,7 @@ def label(value):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sleep-prevention", action="store_true")
     modes = parser.add_subparsers(dest="mode", required=True)
     b = modes.add_parser("build")
     b.add_argument("label", type=label)
@@ -190,9 +230,12 @@ if __name__ == "__main__":
     r.add_argument("--passes", type=int, default=180)
     r.add_argument("--warm", type=int, default=20)
     args = parser.parse_args()
+    study = "sleep_prevention" if args.sleep_prevention else "suspension"
+    if args.sleep_prevention:
+        WORK = ROOT / "target/m6d/sleep-study"
     target = WORK / args.label
     target.mkdir(parents=True)
     if args.mode == "build":
-        build(target, args.revision, args.heap)
+        build(target, args.revision, args.heap, study)
     else:
         run(target, args)

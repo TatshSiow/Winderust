@@ -1,88 +1,53 @@
-use crate::runtime::observations::ExecutableObservations;
+//! Rule eligibility, interrupted coverage and temporary Sleep Prevention claims.
+//! The controller reports which requests Windows accepted after each transition.
+use crate::{
+    config::{
+        executable_identity::path_has_executable_name, ExecutableIdentity, ExecutableSelector,
+        ProcessGuardSettings, Settings, SleepPreventionSettings,
+    },
+    process_values::{
+        sleep_prevention::{
+            SleepPreventionMode, SleepPreventionRequests, SleepPreventionSnapshot,
+            TemporarySleepPrevention, TemporarySleepPreventionDuration,
+            TemporarySleepPreventionTimers,
+        },
+        ProcessInfo,
+    },
+    runtime::observations::ExecutableObservations,
+};
 use std::{
     collections::BTreeMap,
     path::Path,
     time::{Duration, Instant},
 };
 
-use crate::{
-    action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    config::{ExecutableSelector, ProcessGuardSettings, Settings, SleepPreventionSettings},
-    control::sleep_prevention::{
-        SleepPreventionController, SleepPreventionMode, SleepPreventionRequests,
-    },
-    foreground::{process_session_id, same_executable_path, ProcessInfo},
-    runtime::observations::CycleObservations,
-};
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SleepPreventionSnapshot {
-    pub enabled: bool,
-    pub matched_rules: usize,
-    pub matched_processes: usize,
-    pub system_requested: bool,
-    pub display_requested: bool,
-    pub observation_known: bool,
-    pub failed_actions: usize,
-    pub last_error: Option<String>,
-    pub(crate) temporary: TemporarySleepPreventionTimers,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TemporarySleepPrevention {
-    KeepAwake,
-    KeepDisplayOn,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TemporarySleepPreventionDuration(u16);
-
-impl TemporarySleepPreventionDuration {
-    pub(crate) const MAX_MINUTES: u16 = 24 * 60;
-
-    pub(crate) fn from_minutes(minutes: u16) -> Option<Self> {
-        (1..=Self::MAX_MINUTES)
-            .contains(&minutes)
-            .then_some(Self(minutes))
-    }
-
-    fn duration(self) -> Duration {
-        Duration::from_secs(u64::from(self.0) * 60)
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct TemporarySleepPreventionTimers([Option<Instant>; 2]);
-
-impl TemporarySleepPreventionTimers {
-    pub(crate) fn until(self, kind: TemporarySleepPrevention) -> Option<Instant> {
-        self.0[kind as usize]
-    }
-
-    pub(crate) fn any_active(self) -> bool {
-        self.0.iter().any(Option::is_some)
-    }
-
-    pub(crate) fn set(&mut self, kind: TemporarySleepPrevention, deadline: Option<Instant>) {
-        self.0[kind as usize] = deadline;
-    }
-}
-
 type AppIdentity = (u32, u64);
 
-pub(crate) struct SleepPreventionEnvironment<'a> {
-    pub(crate) windows_event_watcher_active: bool,
-    pub(crate) suspended_instances: &'a [AppIdentity],
+pub(crate) struct ProcessContext {
+    pub(crate) own_pid: u32,
+    pub(crate) current_session: Option<u32>,
+    pub(crate) allow_cross_session: bool,
+    pub(crate) is_helper: fn(u32) -> bool,
 }
 
+pub(crate) enum ObservationPlan {
+    Inactive { enabled: bool },
+    WatcherUnavailable,
+    MatchApps,
+}
+
+const TIMERS: [TemporarySleepPrevention; 2] = [
+    TemporarySleepPrevention::KeepAwake,
+    TemporarySleepPrevention::KeepDisplayOn,
+];
+
 #[derive(Default)]
-pub struct SleepPreventionManager {
+pub(crate) struct SleepPreventionPolicy {
     matches: Matches,
     suppressed: BTreeMap<AppIdentity, String>,
     suppress_next_observation: bool,
     rearmed_targets: Vec<ExecutableSelector>,
     configuration: Option<(bool, SleepPreventionSettings, ProcessGuardSettings)>,
-    snapshot: SleepPreventionSnapshot,
     temporary: TemporarySleepPreventionTimers,
     rule_requests: SleepPreventionRequests,
 }
@@ -101,7 +66,7 @@ struct MatchedApp {
     suspended: bool,
 }
 
-impl SleepPreventionManager {
+impl SleepPreventionPolicy {
     pub(crate) fn set_temporary(
         &mut self,
         kind: TemporarySleepPrevention,
@@ -113,40 +78,44 @@ impl SleepPreventionManager {
     }
 
     pub(crate) fn temporary_wait(&self, now: Instant) -> Option<Duration> {
-        self.temporary
-            .0
+        TIMERS
             .into_iter()
-            .flatten()
+            .filter_map(|kind| self.temporary.until(kind))
             .min()
             .map(|deadline| deadline.saturating_duration_since(now))
     }
 
     pub(crate) fn end_temporary_if_due(&mut self, now: Instant, permitted: bool) -> bool {
         let previous = self.temporary;
-        for deadline in &mut self.temporary.0 {
-            if deadline.is_some_and(|expiry| !permitted || now >= expiry) {
-                *deadline = None;
+        for kind in TIMERS {
+            if self
+                .temporary
+                .until(kind)
+                .is_some_and(|expiry| !permitted || now >= expiry)
+            {
+                self.temporary.set(kind, None);
             }
         }
         self.temporary != previous
     }
 
-    pub(crate) fn rule_system_requested(&self) -> bool {
+    pub(crate) fn cancel_temporary(&mut self) {
+        self.temporary = TemporarySleepPreventionTimers::default();
+    }
+
+    pub(crate) fn interrupted(&self, suspend_resume: bool, watcher_changed: bool) -> bool {
+        suspend_resume || (watcher_changed && self.rule_system_requested())
+    }
+
+    fn rule_system_requested(&self) -> bool {
         self.rule_requests.system
     }
 
-    pub(crate) fn update<P: crate::platform::windows::sleep_prevention::SleepPreventionPlatform>(
+    pub(crate) fn plan(
         &mut self,
-        controller: &mut SleepPreventionController<P>,
         configured_settings: &Settings,
-        environment: SleepPreventionEnvironment<'_>,
-        observations: &mut CycleObservations,
-        action_log: &mut ActionLog,
-    ) -> SleepPreventionSnapshot {
-        let SleepPreventionEnvironment {
-            windows_event_watcher_active,
-            suspended_instances,
-        } = environment;
+        windows_event_watcher_active: bool,
+    ) -> ObservationPlan {
         let settings = &configured_settings.sleep_prevention;
         let process_guard = &configured_settings.advanced.process_guard;
         let enabled = configured_settings.general.enabled && settings.enabled;
@@ -158,67 +127,54 @@ impl SleepPreventionManager {
                 .any(|rule| rule.enabled && matchable_target(&rule.selector, process_guard))
         {
             self.matches = Matches::default();
-            return self.apply(
-                controller,
-                SleepPreventionMode::Off,
-                SleepPreventionSnapshot {
-                    enabled,
-                    observation_known: true,
-                    ..Default::default()
-                },
-                action_log,
-            );
+
+            return ObservationPlan::Inactive { enabled };
         }
         if !windows_event_watcher_active {
             if self.rule_system_requested() {
                 self.suppress_current();
             }
-            return self.unavailable(
-                controller,
-                action_log,
-                &rust_i18n::t!("sleep_prevention.watcher_unavailable"),
-            );
+            return ObservationPlan::WatcherUnavailable;
         }
-        let allow_cross_session_process_control = configured_settings
-            .general
-            .allow_cross_session_process_control;
-        let error = match observations.processes_for_path_matching(|process| {
-            self.needs_path_observation(process, settings, process_guard)
-        }) {
-            Ok(processes) => {
-                let own_pid = std::process::id();
-                let current_session = processes.first().and_then(|_| process_session_id(own_pid));
-                self.observe(
-                    settings,
-                    process_guard,
-                    &processes,
-                    own_pid,
-                    current_session,
-                    allow_cross_session_process_control,
-                );
-                None
-            }
-            Err(error) => {
-                self.retain_enabled_claims(
-                    settings,
-                    process_guard,
-                    allow_cross_session_process_control,
-                );
-                self.matches.known = false;
-                Some(error)
-            }
-        };
+        ObservationPlan::MatchApps
+    }
+
+    pub(crate) fn catalog_unavailable(&mut self, settings: &Settings) {
+        self.retain_enabled_claims(
+            &settings.sleep_prevention,
+            &settings.advanced.process_guard,
+            settings.general.allow_cross_session_process_control,
+        );
+        self.matches.known = false;
+    }
+
+    pub(crate) fn rule_decision(
+        &mut self,
+        suspended_instances: &[AppIdentity],
+        error: Option<String>,
+    ) -> (SleepPreventionMode, SleepPreventionSnapshot) {
         self.update_app_suspension(suspended_instances);
-        let snapshot = SleepPreventionSnapshot {
-            enabled,
+        (
+            self.permitted_mode(self.rule_requests),
+            SleepPreventionSnapshot {
+                enabled: true,
+                matched_rules: self.matches.rules,
+                matched_processes: self.matches.apps.len(),
+                observation_known: self.matches.known,
+                last_error: error,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub(crate) fn unavailable_snapshot(&self, reason: &str) -> SleepPreventionSnapshot {
+        SleepPreventionSnapshot {
+            enabled: true,
             matched_rules: self.matches.rules,
             matched_processes: self.matches.apps.len(),
-            observation_known: self.matches.known,
-            last_error: error,
+            last_error: Some(reason.to_owned()),
             ..Default::default()
-        };
-        let mode = self.permitted_mode(self.rule_requests);
-        self.apply(controller, mode, snapshot, action_log)
+        }
     }
 
     pub(crate) fn same_rearm_policy(previous: &Settings, next: &Settings) -> bool {
@@ -317,12 +273,7 @@ impl SleepPreventionManager {
         }
     }
 
-    pub(crate) fn suppress_and_release(
-        &mut self,
-        controller: &mut SleepPreventionController,
-        configured_settings: &Settings,
-        action_log: &mut ActionLog,
-    ) -> SleepPreventionSnapshot {
+    pub(crate) fn interrupt(&mut self, configured_settings: &Settings) {
         // Settings observed with the interruption may have been saved before it.
         self.configuration = Some((
             configured_settings.general.enabled,
@@ -330,48 +281,9 @@ impl SleepPreventionManager {
             configured_settings.advanced.process_guard.clone(),
         ));
         self.suppress_current();
-        let mut snapshot = self.snapshot.clone();
-        snapshot.failed_actions = 0;
-        snapshot.last_error = None;
-        self.apply(controller, SleepPreventionMode::Off, snapshot, action_log)
     }
 
-    pub(crate) fn reset(
-        &mut self,
-        controller: &mut SleepPreventionController,
-        action_log: &mut ActionLog,
-    ) -> SleepPreventionSnapshot {
-        self.temporary = TemporarySleepPreventionTimers::default();
-        self.apply(
-            controller,
-            SleepPreventionMode::Off,
-            SleepPreventionSnapshot {
-                observation_known: true,
-                ..Default::default()
-            },
-            action_log,
-        )
-    }
-
-    pub(crate) fn unavailable<
-        P: crate::platform::windows::sleep_prevention::SleepPreventionPlatform,
-    >(
-        &mut self,
-        controller: &mut SleepPreventionController<P>,
-        action_log: &mut ActionLog,
-        reason: &str,
-    ) -> SleepPreventionSnapshot {
-        let snapshot = SleepPreventionSnapshot {
-            enabled: true,
-            matched_rules: self.matches.rules,
-            matched_processes: self.matches.apps.len(),
-            last_error: Some(reason.to_owned()),
-            ..Default::default()
-        };
-        self.apply(controller, SleepPreventionMode::Off, snapshot, action_log)
-    }
-
-    fn needs_path_observation(
+    pub(crate) fn needs_path_observation(
         &self,
         process: &ProcessInfo,
         settings: &SleepPreventionSettings,
@@ -394,24 +306,20 @@ impl SleepPreventionManager {
             })
     }
 
-    fn observe(
+    pub(crate) fn observe(
         &mut self,
         settings: &SleepPreventionSettings,
         process_guard: &ProcessGuardSettings,
         processes: &[ProcessInfo],
-        own_pid: u32,
-        current_session: Option<u32>,
-        allow_cross_session: bool,
+        context: ProcessContext,
     ) {
         let previous = std::mem::take(&mut self.matches.apps);
-        self.matches = match_rules(
-            settings,
-            process_guard,
-            processes,
-            own_pid,
+        self.matches = match_rules(settings, process_guard, processes, &context);
+        let ProcessContext {
             current_session,
             allow_cross_session,
-        );
+            ..
+        } = context;
         if !self.matches.known {
             for (identity, app) in previous {
                 if processes.iter().any(|process| {
@@ -419,10 +327,9 @@ impl SleepPreventionManager {
                         && process
                             .creation_time
                             .is_none_or(|creation| creation == identity.1)
-                        && process
-                            .image_path
-                            .as_ref()
-                            .is_none_or(|path| same_executable_path(path, Path::new(&app.path)))
+                        && process.image_path.as_ref().is_none_or(|path| {
+                            ExecutableObservations.same_path(path, Path::new(&app.path))
+                        })
                         && process.is_critical != Some(true)
                         && process.is_service_account != Some(true)
                         && process.session_id != Some(0)
@@ -536,16 +443,8 @@ impl SleepPreventionManager {
         retain_accepted_requests(desired, accepted)
     }
 
-    fn apply<P: crate::platform::windows::sleep_prevention::SleepPreventionPlatform>(
-        &mut self,
-        controller: &mut SleepPreventionController<P>,
-        mode: SleepPreventionMode,
-        mut snapshot: SleepPreventionSnapshot,
-        action_log: &mut ActionLog,
-    ) -> SleepPreventionSnapshot {
-        let before = controller.requests();
-        let reason = rust_i18n::t!("sleep_prevention.request_reason");
-        let requested = if self
+    pub(crate) fn requested_mode(&self, mode: SleepPreventionMode) -> SleepPreventionMode {
+        if self
             .temporary
             .until(TemporarySleepPrevention::KeepDisplayOn)
             .is_some()
@@ -555,26 +454,32 @@ impl SleepPreventionManager {
             SleepPreventionMode::System
         } else {
             mode
-        };
-        if let Err(error) = controller.reconcile(requested, &reason) {
-            if requested == SleepPreventionMode::System && before.display {
-                // A failed clear must not keep a display request alive after its last claim.
-                let _ = controller.shutdown();
-            }
-            snapshot.last_error = Some(error.to_string());
         }
-        let after = controller.requests();
+    }
+
+    /// Drop timers Windows did not accept. A display-only start can leave
+    /// an unclaimed system request, which the controller must release.
+    pub(crate) fn release_unclaimed_system(
+        &mut self,
+        mode: SleepPreventionMode,
+        after: SleepPreventionRequests,
+    ) -> bool {
         if !after.system {
-            self.temporary = TemporarySleepPreventionTimers::default();
+            self.cancel_temporary();
         } else if !after.display {
             self.temporary
                 .set(TemporarySleepPrevention::KeepDisplayOn, None);
-            // A failed display-only start may have established an unclaimed System request.
-            if mode == SleepPreventionMode::Off && !self.temporary.any_active() {
-                let _ = controller.shutdown();
-            }
+            return mode == SleepPreventionMode::Off && !self.temporary.any_active();
         }
-        let after = controller.requests();
+        false
+    }
+
+    pub(crate) fn record_accepted(
+        &mut self,
+        mode: SleepPreventionMode,
+        after: SleepPreventionRequests,
+        snapshot: &mut SleepPreventionSnapshot,
+    ) {
         snapshot.temporary = self.temporary;
         self.rule_requests = SleepPreventionRequests {
             system: mode != SleepPreventionMode::Off && after.system,
@@ -582,46 +487,6 @@ impl SleepPreventionManager {
         };
         snapshot.system_requested = after.system;
         snapshot.display_requested = after.display;
-        if before != after {
-            let (result, key) = if !after.system {
-                (ActionLogResult::Restored, "sleep_prevention.log_released")
-            } else if after.display {
-                (
-                    ActionLogResult::Applied,
-                    "sleep_prevention.log_display_requested",
-                )
-            } else {
-                (
-                    if before.display {
-                        ActionLogResult::Restored
-                    } else {
-                        ActionLogResult::Applied
-                    },
-                    "sleep_prevention.log_system_requested",
-                )
-            };
-            action_log.record(
-                ActionLogFeature::SleepPrevention,
-                None,
-                "System",
-                result,
-                rust_i18n::t!(key),
-            );
-        }
-        if let Some(error) = &snapshot.last_error {
-            snapshot.failed_actions = 1;
-            if self.snapshot.last_error.as_ref() != Some(error) {
-                action_log.record(
-                    ActionLogFeature::SleepPrevention,
-                    None,
-                    "System",
-                    ActionLogResult::Failed,
-                    rust_i18n::t!("sleep_prevention.log_failed", error = error),
-                );
-            }
-        }
-        self.snapshot = snapshot.clone();
-        snapshot
     }
 }
 
@@ -652,10 +517,14 @@ fn match_rules(
     settings: &SleepPreventionSettings,
     process_guard: &ProcessGuardSettings,
     processes: &[ProcessInfo],
-    own_pid: u32,
-    current_session: Option<u32>,
-    allow_cross_session: bool,
+    context: &ProcessContext,
 ) -> Matches {
+    let ProcessContext {
+        own_pid,
+        current_session,
+        allow_cross_session,
+        is_helper,
+    } = *context;
     let mut matches = Matches {
         known: processes.is_empty() || allow_cross_session || current_session.is_some(),
         ..Default::default()
@@ -674,7 +543,7 @@ fn match_rules(
                 || !rule
                     .selector
                     .basename_may_match(&process.name, &ExecutableObservations)
-                || crate::backend::is_helper_process(process.id)
+                || is_helper(process.id)
                 || process_guard.excludes(&process.name)
                 || process.is_critical == Some(true)
                 || process.is_service_account == Some(true)
@@ -694,10 +563,7 @@ fn match_rules(
             if !rule
                 .selector
                 .matches_path(actual_path, &ExecutableObservations)
-                || !crate::foreground::process_list::path_has_executable_name(
-                    actual_path,
-                    &process.name,
-                )
+                || !path_has_executable_name(actual_path, &process.name, &ExecutableObservations)
             {
                 continue;
             }
@@ -735,4 +601,4 @@ fn match_rules(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

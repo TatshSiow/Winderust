@@ -417,3 +417,27 @@ It alternates shared and split processor affinity for the target and generated
 background workers, restores the target's original affinity on exit, and saves
 frame-time results under `benchmark/results/`. This isolates static affinity
 placement and leaves Winderust settings alone.
+
+## Sleep Prevention replay
+
+Use the App Suspension commands above with `--sleep-prevention` immediately
+before each `build` or `run` subcommand. The runner uses the same release
+profile, counter definitions, isolation, launch order and repeat counts.
+Keep `sleep_prevention.rs` beside `suspension.py`. The runner saves raw
+results under `target/m6d/sleep-study`.
+
+The real manager and controller receive a synthetic catalog and a fake
+request platform. Each disposable export blocks native power requests,
+catalog snapshot handles and process opening on the tested paths. The
+untimed checks compare ordered operations through final handle closure,
+snapshots, catalog scans, session lookups and exact metadata and image
+read sequences. They exercise failed scans, watcher loss, confirmed freezes,
+stale generations, PID reuse, disable and reactivation.
+
+Two same-path instances request the display. A basename rule requests only
+the system for the other eligible processes. In total, 90% of rows match.
+The timed update alternates which display instance is frozen, keeping both
+requests active without additional setter calls. Each returned snapshot is
+checked after timing. This measures steady manager work with fresh catalogs.
+Live Windows acquisition, request latency, sleep behavior, worker scheduling
+and energy use require separate validation.
