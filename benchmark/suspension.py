@@ -1,4 +1,4 @@
-"""Replay App Suspension, Sleep Prevention or Resource Thresholds. Only trusted local Git revisions."""
+"""Replay App Suspension, Sleep Prevention, Resource Thresholds or Instance Limits. Only trusted local Git revisions."""
 import argparse
 import ctypes
 import csv
@@ -68,6 +68,42 @@ def inject_suspension(dest, source):
     control.write_text(blocked, encoding="utf-8")
 
 
+def inject_limits(dest, source):
+    src = dest / "src"
+    control = src / "control/instance_limits.rs"
+    runtime = src / "runtime/automation/instance_limits.rs"
+    policy = src / "features/watchdog/instance_limits.rs"
+    # Replace the single catalog owner, including the admission checks. Any placement read fails.
+    text, n = re.subn(r"^fn collect\([^{]+\{.*?^\}", r"""fn collect(
+    _: &[&ExecutableSelector], _: &ProcessGuardSettings, catalog: native::Catalog,
+) -> Vec<MembershipObservation> {
+    assert!(matches!(catalog, native::Catalog::Counts));
+    crate::runtime::automation::instance_limits_study::take_batch()
+}""", control.read_text(encoding="utf-8"), flags=re.S | re.M)
+    if n != 1:
+        raise ValueError("Cannot isolate count acquisition")
+    control.write_text(text, encoding="utf-8")
+    migrated = "struct InstanceLimitsPolicy" in policy.read_text(encoding="utf-8")
+    policy_type = "InstanceLimitsPolicy" if migrated else "InstanceLimitsManager"
+    extra = ", &crate::runtime::observations::ExecutableObservations" if migrated else ""
+    owner = "super" if migrated else "crate::control::instance_limits"
+    values = "crate::process_values" if migrated else "crate::control"
+    source += f"""
+use {owner}::collect_selectors;
+use crate::features::watchdog::instance_limits::{policy_type} as StudyPolicy;
+fn observe(policy: &mut StudyPolicy, counts: &[{values}::instance_limits::PathCounts], now: Instant)
+ -> Vec<crate::features::watchdog::instance_limits::PathEvent> {{
+    policy.observe_groups(counts, now, true{extra})
+}}
+"""
+    with runtime.open("a", encoding="utf-8") as f:
+        f.write("\n#[cfg(test)]\npub(crate) mod instance_limits_study;\n")
+    runtime.with_suffix("").mkdir(exist_ok=True)
+    (runtime.with_suffix("") / "instance_limits_study.rs").write_text(source, encoding="utf-8")
+    with runtime.parent.with_suffix(".rs").open("a", encoding="utf-8") as f:
+        f.write("\n#[cfg(test)]\npub(crate) use instance_limits::instance_limits_study;\n")
+
+
 def inject_watchdog(dest, source, study):
     src = dest / "src"
     manager = "".join(part.title() for part in study.split("_")) + "Manager"
@@ -119,6 +155,8 @@ def build(dest, rev, heap, study):
     source = fixture(heap, study)
     if study in ("sleep_prevention", "resource_thresholds"):
         inject_watchdog(dest, source, study)
+    elif study == "instance_limits":
+        inject_limits(dest, source)
     else:
         inject_suspension(dest, source)
     name = f"{study}_{sha[:12]}_{dest.name}"
@@ -231,6 +269,7 @@ if __name__ == "__main__":
     studies = parser.add_mutually_exclusive_group()
     studies.add_argument("--sleep-prevention", action="store_true")
     studies.add_argument("--resource-thresholds", action="store_true")
+    studies.add_argument("--instance-limits", action="store_true")
     modes = parser.add_subparsers(dest="mode", required=True)
     b = modes.add_parser("build")
     b.add_argument("label", type=label)
@@ -249,6 +288,9 @@ if __name__ == "__main__":
     if args.resource_thresholds:
         study = "resource_thresholds"
         WORK = ROOT / "target/m6d/resource-study"
+    if args.instance_limits:
+        study = "instance_limits"
+        WORK = ROOT / "target/m6d/limits-study"
     target = WORK / args.label
     target.mkdir(parents=True)
     if args.mode == "build":

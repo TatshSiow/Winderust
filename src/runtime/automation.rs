@@ -57,7 +57,7 @@ use crate::{
     features::power_plan_control::by_running_app::{ByRunningAppManager, ByRunningAppSnapshot},
     features::power_plan_control::ByCpuLoadScheduler,
     features::watchdog::{
-        instance_limits::{InstanceLimitsEvent, InstanceLimitsManager},
+        instance_limits::{instance_limits_required, InstanceLimitsEvent, InstanceLimitsPolicy},
         keep_running::{
             CommitDisposition, KeepRunningManager, KeepRunningSnapshot, LaunchTicket, Observation,
             PauseReason,
@@ -1631,33 +1631,9 @@ fn run_background_automation(
             &configured_settings.keep_running,
             configured_settings.general.enabled,
         );
-        if snapshot.instance_limits_resets.all {
-            runner
-                .instance_limits
-                .sync(&configured_settings.instance_limits, false);
-        } else {
-            runner
-                .instance_limits
-                .reset_paths(&snapshot.instance_limits_resets.paths);
-        }
-        if instance_limits::notifications_enabled(&configured_settings) {
-            if snapshot.instance_limits_resets.notification_opt_in {
-                runner.instance_limits.requalify_notifications();
-            }
-            if !snapshot
-                .instance_limits_resets
-                .notification_paths
-                .is_empty()
-            {
-                runner.instance_limits.requalify_rule_notifications(
-                    &snapshot.instance_limits_resets.notification_paths,
-                );
-            }
-        }
-        runner.instance_limits.sync(
-            &configured_settings.instance_limits,
-            configured_settings.general.enabled,
-        );
+        runner
+            .instance_limits
+            .apply_settings(&configured_settings, &snapshot.instance_limits_resets);
         let instance_balancing_reset = snapshot.instance_balancing_resets.all
             || !snapshot.instance_balancing_resets.targets.is_empty();
         runner.instance_balancing.sync(

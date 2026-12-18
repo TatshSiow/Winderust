@@ -1,79 +1,33 @@
+//! Acquire one fresh count catalog, reject stale results and dispatch accepted events.
 use super::*;
-use crate::runtime::observations::ExecutableObservations;
 use crate::{
     action_log::{ActionLogFeature, ActionLogResult},
-    control::instance_limits::{self, PathCounts},
+    config::{ExecutableSelector, ProcessGuardSettings},
+    control::instance_limits::collect_counts,
+    features::watchdog::instance_limits::{enabled_selectors, ordered_counts, project_counts},
+    process_values::instance_limits::PathCounts,
+    runtime::observations::ExecutableObservations,
 };
 use rust_i18n::t;
 
-#[derive(Default)]
-pub(super) struct PendingResets {
-    pub(super) all: bool,
-    pub(super) notification_opt_in: bool,
-    pub(super) notification_paths: Vec<String>,
-    pub(super) paths: Vec<String>,
-}
-
-pub(super) fn notifications_enabled(settings: &Settings) -> bool {
-    settings.general.windows_notifications && settings.instance_limits.notify
-}
+pub(super) use crate::features::watchdog::instance_limits::PendingResets;
 
 pub(super) fn record_settings_changes(state: &mut AutomationWorkerState, settings: &Settings) {
-    let previous = &state.settings;
-    let pending = &mut state.pending_instance_limits_resets;
-    pending.all |= previous.general.enabled != settings.general.enabled
-        || previous.instance_limits.enabled != settings.instance_limits.enabled;
-    let notify = notifications_enabled(settings);
-    pending.notification_opt_in |= !notifications_enabled(previous) && notify;
-    for (rules, other) in [
-        (
-            &previous.instance_limits.rules,
-            &settings.instance_limits.rules,
-        ),
-        (
-            &settings.instance_limits.rules,
-            &previous.instance_limits.rules,
-        ),
-    ] {
-        for rule in rules.iter().filter(|rule| {
-            settings.advanced.process_guard.changed_for_selector(
-                &previous.advanced.process_guard,
-                &rule.selector,
-                &ExecutableObservations,
-            ) || !other.iter().any(|other| rule.same_monitor(other))
-        }) {
-            if !pending
-                .paths
-                .iter()
-                .any(|path| path == rule.selector.value())
-            {
-                pending.paths.push(rule.selector.value().to_owned());
-            }
-        }
-    }
-    if notify {
-        for rule in settings
-            .instance_limits
-            .rules
-            .iter()
-            .filter(|rule| rule.enabled && rule.notify)
-        {
-            if previous
-                .instance_limits
-                .rules
-                .iter()
-                .any(|old| !old.notify && rule.same_monitor(old))
-                && !pending
-                    .notification_paths
-                    .iter()
-                    .any(|path| path == rule.selector.value())
-            {
-                pending
-                    .notification_paths
-                    .push(rule.selector.value().to_owned());
-            }
-        }
-    }
+    state
+        .pending_instance_limits_resets
+        .record(&state.settings, settings, &ExecutableObservations);
+}
+
+fn collect_selectors(
+    selectors: &[&ExecutableSelector],
+    guard: &ProcessGuardSettings,
+) -> Vec<PathCounts> {
+    collect_counts(selectors, guard)
+        .zip(selectors)
+        .map(|((total, paths), selector)| {
+            project_counts(selector, total, paths, &ExecutableObservations)
+        })
+        .collect()
 }
 
 impl RuntimeCore {
@@ -90,32 +44,12 @@ impl RuntimeCore {
             self.instance_limits.invalidate();
             return;
         }
-        let mut counts = vec![
-            PathCounts::no_sample("The rule is disabled.");
-            settings.instance_limits.rules.len()
-        ];
-        let enabled: Vec<_> = settings
-            .instance_limits
-            .rules
-            .iter()
-            .enumerate()
-            .filter(|(_, rule)| rule.enabled)
-            .collect();
-        let selectors: Vec<_> = enabled.iter().map(|(_, rule)| &rule.selector).collect();
+        let selectors = enabled_selectors(&settings.instance_limits);
         // Native queries use one fresh catalog and never hold the shared intake mutex.
-        let observed =
-            instance_limits::collect_selectors(&selectors, &settings.advanced.process_guard);
+        let observed = collect_selectors(&selectors, &settings.advanced.process_guard);
         #[cfg(test)]
         super::tests::idle_profile::record_scan(&observed);
-        if observed.len() == enabled.len() {
-            for ((index, _), count) in enabled.into_iter().zip(observed) {
-                counts[index] = count;
-            }
-        } else {
-            counts.fill(PathCounts::no_sample(
-                "Instance Limits received a mismatched collector result.",
-            ));
-        }
+        let counts = ordered_counts(&settings.instance_limits, selectors.len(), observed);
         let events = {
             let state = shared.lock_state();
             if sample_is_current(&state, settings, watcher_active) {
@@ -123,6 +57,7 @@ impl RuntimeCore {
                     &counts,
                     Instant::now(),
                     state.settings.general.windows_notifications,
+                    &ExecutableObservations,
                 )
             } else {
                 self.instance_limits.invalidate();
@@ -205,15 +140,14 @@ fn sample_is_current(
         && !state.pending_events.suspend_resume
         && !state.pending_events.session_changed
         && state.pending_events.windows_event_watcher_change.is_none()
-        && !state.pending_instance_limits_resets.all
-        && state.pending_instance_limits_resets.paths.is_empty()
+        && !state.pending_instance_limits_resets.invalidates_sample()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::application::settings::RuntimeSettingsSnapshot;
-    use crate::control::instance_limits::CountObservation;
+    use crate::process_values::instance_limits::CountObservation;
 
     fn runtime() -> RuntimeHandle {
         RuntimeHandle::start(&RuntimeSettingsSnapshot {
@@ -344,7 +278,7 @@ mod tests {
                 r"C:\Apps\app.exe".into(),
             )];
             state.settings = Arc::new(settings.clone());
-            let mut manager = InstanceLimitsManager::default();
+            let mut manager = InstanceLimitsPolicy::default();
             manager.sync(&settings.instance_limits, true);
             let now = Instant::now();
             let counts = [CountObservation::Complete(2)];
@@ -362,8 +296,7 @@ mod tests {
             let pending = std::mem::take(&mut state.pending_instance_limits_resets);
             assert!(!pending.all && pending.paths.is_empty());
             assert!(pending.notification_opt_in);
-            manager.requalify_notifications();
-            manager.sync(&settings.instance_limits, true);
+            manager.apply_settings(&settings, &pending);
             assert!(manager
                 .observe(&counts, now + Duration::from_secs(1))
                 .is_empty());
@@ -389,7 +322,7 @@ mod tests {
             .collect();
         state.settings = Arc::new(settings.clone());
 
-        let mut manager = InstanceLimitsManager::default();
+        let mut manager = InstanceLimitsPolicy::default();
         manager.sync(&settings.instance_limits, true);
         let start = Instant::now();
         let counts = [CountObservation::Complete(2), CountObservation::Complete(2)];
@@ -403,8 +336,7 @@ mod tests {
         let pending = std::mem::take(&mut state.pending_instance_limits_resets);
         assert!(pending.paths.is_empty());
         assert_eq!(pending.notification_paths, [r"C:\Apps\app.exe"]);
-        manager.requalify_rule_notifications(&pending.notification_paths);
-        manager.sync(&settings.instance_limits, true);
+        manager.apply_settings(&settings, &pending);
         assert_eq!(
             manager.observe(&counts, start + Duration::from_secs(1)),
             [

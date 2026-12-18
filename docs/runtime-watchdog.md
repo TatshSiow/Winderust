@@ -55,18 +55,24 @@
 
 ## Instance Limits
 
+- [Policy](../src/features/watchdog/instance_limits.rs) selects enabled rules, maps counts to their configured
+  indices and owns per-path qualification, reset intents and notification eligibility.
+  [Runtime](../src/runtime/automation/instance_limits.rs) requests a fresh sample, checks that settings and
+  watcher coverage are still current, then delivers accepted events. Only
+  [count values](../src/process_values/instance_limits.rs) and observed paths reach the policy.
 - Instance Limits is disabled by default and shares one configuration across power sources. Rules count process
   objects for the current user SID and Windows session. Each verified full Win32 image path has its own count,
   qualification, and recovery, including under a rule that matches multiple installations. Queryable elevated or
   restricted apps are included. Logon authentication IDs do not partition the count. The feature neither prevents
   launches nor stops, suspends, relaunches, or places processes.
-- Paths compare by Windows ordinal-ignore-case after slash normalization. Different hardlink names and directories
+- Native selector paths compare by Windows ordinal-ignore-case after slash normalization. Different hardlink names and directories
   remain separate targets. Normal drive-rooted and UNC syntax is accepted; relative/device paths, dot components,
   ambiguous trailing dots/spaces, invalid characters and duplicate rules are rejected. For an exact path rule, each
   pass verifies the selected file's final path spelling. Missing, inaccessible or differently resolved
-  short/reparse aliases produce Unknown. Case-distinct paths intentionally compare equivalent even on a
-  case-sensitive filesystem; those directories and native UNC behavior have no controlled compatibility evidence
-  yet.
+  short/reparse aliases produce Unknown. The collector compares case variants as ordinal equivalents.
+  For name rules, grouping and incident continuity use the shared executable comparison. Only a confirmed
+  match joins observed paths, including case variants that require alias resolution. Case-sensitive directories
+  and native UNC behavior still lack controlled compatibility evidence.
 - One fresh catalog serves all rules. Read-only counts use the basic process snapshot when available and fall back
   to Toolhelp if the snapshot is invalid or incomplete. Instance Balancing keeps its own fresh Toolhelp catalog.
   Only a complete usable executable basename may exclude a different

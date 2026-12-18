@@ -30,6 +30,7 @@ use crate::{
         executable_validation::{normalized_path, usable_basename},
         ExecutableSelector,
     },
+    process_values::instance_limits::CountObservation,
     win_util::{filetime_to_u64, last_error, WinHandle},
 };
 
@@ -40,19 +41,6 @@ use super::{
 };
 
 type Result<T> = std::result::Result<T, String>;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CountObservation {
-    Complete(u32),
-    Incomplete {
-        known_lower_bound: u32,
-        reason: String,
-    },
-    Unavailable {
-        reason: String,
-    },
-    Conflict,
-}
 
 /// Read-only membership evidence; the retained handle does not authorize mutation.
 pub(crate) struct Member {
@@ -82,17 +70,18 @@ pub(crate) enum MembershipObservation {
 }
 
 impl MembershipObservation {
-    pub(crate) fn count(&self) -> CountObservation {
+    pub(crate) fn into_counted_members(self) -> (CountObservation, Vec<Member>) {
         match self {
-            Self::Complete(members) => CountObservation::Complete(members.len() as u32),
-            Self::Incomplete { members, reason } => CountObservation::Incomplete {
-                known_lower_bound: members.len() as u32,
-                reason: reason.clone(),
-            },
-            Self::Unavailable { reason } => CountObservation::Unavailable {
-                reason: reason.clone(),
-            },
-            Self::Conflict => CountObservation::Conflict,
+            Self::Complete(members) => (CountObservation::Complete(members.len() as u32), members),
+            Self::Incomplete { members, reason } => (
+                CountObservation::Incomplete {
+                    known_lower_bound: members.len() as u32,
+                    reason,
+                },
+                members,
+            ),
+            Self::Unavailable { reason } => (CountObservation::Unavailable { reason }, Vec::new()),
+            Self::Conflict => (CountObservation::Conflict, Vec::new()),
         }
     }
 }
@@ -642,7 +631,9 @@ mod tests {
             ),
             (MembershipObservation::Conflict, CountObservation::Conflict),
         ] {
-            assert_eq!(members.count(), expected);
+            let (count, retained) = members.into_counted_members();
+            assert_eq!(count, expected);
+            assert!(retained.is_empty());
         }
     }
 
@@ -785,8 +776,8 @@ mod tests {
                 &|_| false,
                 |_, _, _, _| panic!("conflicts cannot acquire targets")
             )
-            .iter()
-            .map(MembershipObservation::count)
+            .into_iter()
+            .map(|observation| observation.into_counted_members().0)
             .collect::<Vec<_>>(),
             vec![CountObservation::Conflict, CountObservation::Conflict]
         );

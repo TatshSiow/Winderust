@@ -9,6 +9,7 @@ use std::{
 
 pub(crate) mod app_suspension;
 pub(crate) mod cpu_limiter;
+pub(crate) mod instance_limits;
 pub(crate) mod sleep_prevention;
 
 /// Identity evidence for a requested action. Control revalidates it before mutation.

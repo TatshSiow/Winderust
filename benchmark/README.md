@@ -459,3 +459,23 @@ Steady updates stay below both thresholds. Validate the snapshot and empty
 event list after timing. Each process starts with a fresh fixture. These
 numbers include matching and grouping, with one shared sample batch. They
 exclude input preparation, live process reads, action latency and recovery.
+
+## Instance Limits replay
+
+Use the App Suspension commands above with `--instance-limits` before
+each `build` or `run`. Keep `instance_limits.rs` beside `suspension.py`.
+The runner writes results under `target/m6d/limits-study`.
+
+One injected count catalog supplies an exact path and four installations
+of a named executable. The untimed check compares ordered counts, excess,
+notification, error and recovery decisions across complete and partial
+observations, conflict and unavailability. A read-only exclusive file must stay locked until projection
+and reopen immediately afterward. `handles.csv` records process-wide totals
+separately, including any unrelated startup changes. No live process is selected or notified.
+
+Each pass measures count projection, closing duplicated read-only file
+handles and evaluating incidents. It excludes fabrication of the batch,
+selector setup, watcher and intake checks, native discovery, logging and
+delivery. The outer elapsed time includes warmup and fixture preparation.
+Use cycles and latency when process CPU time falls below timer resolution.
+Compare allocations in separate heap builds.
