@@ -610,7 +610,6 @@ fn observed_image_and_visible_siblings_require_the_captured_generation() {
         std::fs::canonicalize(&path).unwrap(),
         std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap()
     );
-    let path_text = path.to_str().expect("current image path should be Unicode");
     let mut observed = ProcessInfo {
         id,
         creation_time: Some(creation_time),
@@ -653,14 +652,17 @@ fn observed_image_and_visible_siblings_require_the_captured_generation() {
         process_executable_path(&observed).as_deref(),
         Some(path.as_path())
     );
-    assert!(process_matches_executable_path(&observed, path_text));
+    assert_eq!(
+        verified_process_executable_path(&observed).as_deref(),
+        Some(path.as_path())
+    );
     assert!(capture(&observed).contains(sibling_id, &path));
 
     observed.creation_time = Some(creation_time ^ 1);
     assert_eq!(observed_process_executable_path(&observed), None);
     assert_eq!(observed_process_executable_path_and_cpu(&observed), None);
     assert_eq!(process_executable_path(&observed), None);
-    assert!(!process_matches_executable_path(&observed, path_text));
+    assert!(verified_process_executable_path(&observed).is_none());
     let stale = capture(&observed);
     assert!(stale.contains(id, &path));
     assert!(!stale.contains(sibling_id, &path));
@@ -669,7 +671,7 @@ fn observed_image_and_visible_siblings_require_the_captured_generation() {
     assert_eq!(observed_process_executable_path(&observed), None);
     assert_eq!(observed_process_executable_path_and_cpu(&observed), None);
     assert_eq!(process_executable_path(&observed), None);
-    assert!(!process_matches_executable_path(&observed, path_text));
+    assert!(verified_process_executable_path(&observed).is_none());
     let cached_path = PathBuf::from(r"C:\Apps\cached.exe");
     observed.image_path = Some(cached_path.clone());
     assert_eq!(process_executable_path(&observed), None);
@@ -1035,31 +1037,25 @@ fn executable_path_matching_distinguishes_same_named_binaries() {
         image_path: Some(PathBuf::from(r"C:\Games\game.exe")),
     };
 
-    assert!(process_matches_executable_path(
-        &process,
-        r"C:\Games\game.exe"
-    ));
-    assert!(process_matches_executable_path(
-        &process,
-        "C:/Games/game.exe"
-    ));
-    assert!(process_matches_executable_path(
-        &process,
-        "c:/games/GAME.exe"
-    ));
-    assert!(!process_matches_executable_path(
-        &process,
-        r"C:\Other\game.exe"
-    ));
-    assert!(!process_matches_executable_path(&process, "game.exe"));
+    let image = verified_process_executable_path(&process).unwrap();
+    for (selected, expected) in [
+        (r"C:\Games\game.exe", true),
+        ("C:/Games/game.exe", true),
+        ("c:/games/GAME.exe", true),
+        (r"C:\Other\game.exe", false),
+        ("game.exe", false),
+    ] {
+        assert_eq!(
+            WindowsIdentity.try_same_path(&image, Path::new(selected)),
+            Some(expected)
+        );
+    }
+
     let process = ProcessInfo {
         image_path: None,
         ..process
     };
-    assert!(!process_matches_executable_path(
-        &process,
-        r"C:\Games\game.exe"
-    ));
+    assert!(verified_process_executable_path(&process).is_none());
 
     let unicode_path = r"C:\Games\éditeur.exe";
     let process = ProcessInfo {
@@ -1067,7 +1063,14 @@ fn executable_path_matching_distinguishes_same_named_binaries() {
         image_path: Some(unicode_path.into()),
         ..process
     };
-    assert!(process_matches_executable_path(&process, unicode_path));
+    let image = verified_process_executable_path(&process).unwrap();
+    assert!(
+        crate::config::ExecutableSelector::from(unicode_path.to_owned()).matches_observed_path(
+            &image,
+            &process.name,
+            &WindowsIdentity
+        )
+    );
 }
 
 #[test]

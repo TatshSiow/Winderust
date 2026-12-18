@@ -33,7 +33,7 @@ impl ResourceThresholdsManager {
         let own_pid = observations.current_process_id();
         let executables = Executables {
             identity: ExecutableObservations,
-            verified_match: crate::foreground::process_matches_executable_path,
+            verified_path: reads.path,
         };
         let processes = match observations
             .processes_for_path_matching(|row| plan.needs_path(row, &executables.identity))
@@ -41,7 +41,7 @@ impl ResourceThresholdsManager {
             Ok(processes) => processes,
             Err(error) => return (self.policy.unavailable(settings, error), Vec::new()),
         };
-        let candidates = plan.select(&processes, reads.helper, &executables);
+        let candidates = plan.select(&processes, own_pid, reads.helper, &executables);
         let sampling = if needs_working_sets(settings) {
             ProcessResourceSampling::CpuAndMemory
         } else {
@@ -58,7 +58,6 @@ impl ResourceThresholdsManager {
                 samples: &samples,
                 total_memory,
                 now: Instant::now(),
-                own_pid,
             },
             &executables,
             process_cpu_usage_batch(),

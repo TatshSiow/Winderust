@@ -28,14 +28,6 @@ pub(crate) fn path_has_executable_name(
             .is_some_and(|name| identity.same_name(name, executable_name))
 }
 
-pub(crate) fn executable_basename_may_match(
-    process_name: &str,
-    basename: &str,
-    identity: &impl ExecutableIdentity,
-) -> bool {
-    try_executable_basename_match(process_name, basename, identity) == Some(true)
-}
-
 pub(crate) fn try_executable_basename_match(
     process_name: &str,
     basename: &str,
