@@ -130,10 +130,11 @@ mod tests {
         for name in ["editor.exe", "viewer.exe"] {
             profile.rules.push(TimerResolutionRule {
                 enabled: true,
-                selector: name.into(),
+                selector: crate::config::ExecutableSelector::from_name(name).unwrap(),
                 desired_100ns: 10_000,
             });
         }
+        assert!(!same_policy(Some(&profile), None));
         let mut reversed = profile.clone();
         reversed.rules.reverse();
         assert!(!same_policy(Some(&profile), Some(&reversed)));
