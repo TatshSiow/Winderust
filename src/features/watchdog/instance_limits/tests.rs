@@ -471,17 +471,6 @@ fn disabled_rules_preserve_event_indices_and_short_batches_interrupt_qualificati
 
 #[test]
 fn observed_case_aliases_need_positive_identity_for_grouping_and_incident_continuity() {
-    struct UnresolvedAliases;
-    impl ExecutableIdentity for UnresolvedAliases {
-        fn try_same_name(&self, _: &str, _: &str) -> Option<bool> {
-            panic!("the collector already matched the selector")
-        }
-
-        fn try_same_path(&self, left: &Path, right: &Path) -> Option<bool> {
-            (left.as_os_str() == right.as_os_str()).then_some(true)
-        }
-    }
-
     let mut policy = manager();
     let mut settings = policy.settings.clone();
     settings.rules[0].selector = ExecutableSelector::from_name("app.exe").unwrap();
@@ -492,18 +481,24 @@ fn observed_case_aliases_need_positive_identity_for_grouping_and_incident_contin
         &settings.rules[0].selector,
         CountObservation::Complete(3),
         [first.to_owned(), other.to_owned(), first.to_owned()].into_iter(),
-        &UnresolvedAliases,
+        &AliasEvidence(None),
     )];
-    assert_eq!(counts[0].present.len(), 2);
+    assert_eq!(
+        counts[0].present,
+        [
+            (first.to_owned(), CountObservation::UnresolvedAliases(2)),
+            (other.to_owned(), CountObservation::UnresolvedAliases(1)),
+        ]
+    );
     let start = Instant::now();
     assert!(policy
-        .observe_groups(&counts, start, true, &UnresolvedAliases)
+        .observe_groups(&counts, start, true, &AliasEvidence(None))
         .is_empty());
     let events = policy.observe_groups(
         &counts,
         start + Duration::from_secs(1),
         true,
-        &UnresolvedAliases,
+        &AliasEvidence(None),
     );
     assert_eq!(events.len(), 2);
     assert!(events
@@ -511,4 +506,199 @@ fn observed_case_aliases_need_positive_identity_for_grouping_and_incident_contin
         .all(|entry| entry.path == first && entry.count == 2));
     assert_eq!(events[0].event, InstanceLimitsEvent::Excess(0));
     assert_eq!(events[1].event, InstanceLimitsEvent::Notify(0));
+}
+
+/// The source differs only in case. A fresh comparison can be unavailable
+/// without either member exiting or changing installation.
+struct AliasEvidence(Option<bool>);
+
+impl ExecutableIdentity for AliasEvidence {
+    fn try_same_name(&self, _: &str, _: &str) -> Option<bool> {
+        panic!("selector matching is complete")
+    }
+
+    fn try_same_path(&self, left: &Path, right: &Path) -> Option<bool> {
+        if left != right && TestIdentity.same_path(left, right) {
+            self.0
+        } else {
+            TestIdentity.try_same_path(left, right)
+        }
+    }
+}
+
+fn name_policy() -> InstanceLimitsPolicy {
+    let mut policy = manager();
+    let mut settings = policy.settings.clone();
+    settings.rules[0].selector = ExecutableSelector::from_name("app.exe").unwrap();
+    policy.sync(&settings, true);
+    policy
+}
+
+fn observe_aliases(
+    policy: &mut InstanceLimitsPolicy,
+    now: Instant,
+    paths: &[&str],
+    projection: Option<bool>,
+    continuity: Option<bool>,
+) -> Vec<PathEvent> {
+    let sample = project_counts(
+        &policy.settings.rules[0].selector,
+        CountObservation::Complete(paths.len() as u32),
+        paths.iter().map(|path| (*path).to_owned()),
+        &AliasEvidence(projection),
+    );
+    policy.observe_groups(&[sample], now, true, &AliasEvidence(continuity))
+}
+
+fn alias_events(stages: &[(&[&str], Option<bool>)]) -> Vec<(u64, String, InstanceLimitsEvent)> {
+    let mut policy = name_policy();
+    let start = Instant::now();
+    let mut events = Vec::new();
+    for (stage, &(paths, resolved)) in stages.iter().enumerate() {
+        for second in [2 * stage as u64, 2 * stage as u64 + 1] {
+            let now = start + Duration::from_secs(second);
+            events.extend(
+                observe_aliases(&mut policy, now, paths, resolved, resolved)
+                    .into_iter()
+                    .map(|entry| (second, entry.path, entry.event)),
+            );
+        }
+    }
+    events
+}
+
+#[test]
+fn reordered_verified_groups_do_not_repeat_failed_alias_comparisons() {
+    let mut policy = name_policy();
+    let start = Instant::now();
+    let a = r"C:\Apps\app.exe";
+    let b = r"C:\Apps\APP.EXE";
+    let mut tick = |second, paths: &[&str]| {
+        observe_aliases(
+            &mut policy,
+            start + Duration::from_secs(second),
+            paths,
+            Some(false),
+            None,
+        )
+    };
+    assert!(tick(0, &[a, a, b]).is_empty());
+    assert_eq!(tick(1, &[a, a, b]).len(), 2);
+    assert!(tick(2, &[b, b, a, a]).is_empty());
+    let events = tick(3, &[a, a, b, b]);
+    assert_eq!(events.len(), 2);
+    assert!(events
+        .iter()
+        .all(|entry| entry.path == b && entry.count == 2));
+    assert_eq!(events[0].event, InstanceLimitsEvent::Excess(0));
+    assert_eq!(events[1].event, InstanceLimitsEvent::Notify(0));
+}
+
+#[test]
+fn stale_alias_evidence_cannot_discard_a_notification_attempt() {
+    let mut policy = name_policy();
+    let start = Instant::now();
+    let a = r"C:\Apps\app.exe";
+    let b = r"C:\Apps\APP.EXE";
+    let mut tick = |second, same| {
+        observe_aliases(
+            &mut policy,
+            start + Duration::from_secs(second),
+            &[a, a, b, b],
+            Some(same),
+            Some(same),
+        )
+    };
+    assert!(tick(0, false).is_empty());
+    assert_eq!(tick(1, false).len(), 4);
+    let stale = tick(1, true);
+    assert_eq!(stale.len(), 2);
+    assert!(stale
+        .iter()
+        .all(|entry| matches!(entry.event, InstanceLimitsEvent::Error(..))));
+    assert!(tick(2, false).is_empty());
+    assert!(tick(3, false).is_empty());
+}
+
+#[test]
+fn ambiguous_aliases_cannot_recover_or_rearm_an_active_incident() {
+    use InstanceLimitsEvent::{Excess, Notify, Recovered};
+    let path = r"C:\Apps\app.exe";
+    let alias = r"C:\Apps\APP.EXE";
+    let events = alias_events(&[
+        (&[path, path], Some(true)),
+        (&[path, alias], None),
+        (&[alias, path], Some(true)),
+        (&[path], Some(true)),
+    ]);
+    assert_eq!(
+        events,
+        [
+            (1, path.to_owned(), Excess(0)),
+            (1, path.to_owned(), Notify(0)),
+            (7, path.to_owned(), Recovered(0)),
+        ]
+    );
+}
+
+#[test]
+fn an_unresolved_spelling_change_preserves_only_the_affected_incident() {
+    use InstanceLimitsEvent::{Excess, Notify, Recovered};
+    let path = r"C:\Apps\app.exe";
+    let alias = r"C:\Apps\APP.EXE";
+    let other = r"D:\Other\app.exe";
+    let events = alias_events(&[
+        (&[path, path, other, other], Some(true)),
+        (&[alias, alias, other], None),
+        (&[alias, alias, other], Some(true)),
+    ]);
+    assert_eq!(
+        events,
+        [
+            (1, path.to_owned(), Excess(0)),
+            (1, path.to_owned(), Notify(0)),
+            (1, other.to_owned(), Excess(0)),
+            (1, other.to_owned(), Notify(0)),
+            (3, other.to_owned(), Recovered(0)),
+        ]
+    );
+}
+
+#[test]
+fn unresolved_installations_qualify_only_once_after_a_confirmed_match() {
+    use InstanceLimitsEvent::{Excess, Notify};
+    let path = r"C:\Apps\app.exe";
+    let alias = r"C:\Apps\APP.EXE";
+    let events = alias_events(&[(&[path, alias], None), (&[path, alias], Some(true))]);
+    assert_eq!(
+        events,
+        [
+            (3, path.to_owned(), Excess(0)),
+            (3, path.to_owned(), Notify(0)),
+        ]
+    );
+}
+
+#[test]
+fn confirmed_case_sensitive_installations_recover_and_qualify_separately() {
+    use InstanceLimitsEvent::{Excess, Notify, Recovered};
+    let path = r"C:\Apps\app.exe";
+    let other = r"C:\Apps\APP.EXE";
+    let events = alias_events(&[
+        (&[path, path, other], Some(false)),
+        (&[path, other], None),
+        (&[path, other, other], Some(false)),
+        (&[path, other], Some(false)),
+    ]);
+    assert_eq!(
+        events,
+        [
+            (1, path.to_owned(), Excess(0)),
+            (1, path.to_owned(), Notify(0)),
+            (5, path.to_owned(), Recovered(0)),
+            (5, other.to_owned(), Excess(0)),
+            (5, other.to_owned(), Notify(0)),
+            (7, other.to_owned(), Recovered(0)),
+        ]
+    );
 }
