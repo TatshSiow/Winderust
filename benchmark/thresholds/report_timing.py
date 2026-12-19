@@ -47,6 +47,10 @@ def validate(runs):
             "Reverse the starting revision in the second timing series")
     require(len(set(revisions)) == 2, "Select two distinct revisions")
     for i, run in enumerate(runs):
+        require(run["args"].get("workload", "cached") == a["args"].get("workload", "cached"),
+                "Mismatched workload")
+        require(all(v.get("workloads", False) == a["versions"][0].get("workloads", False)
+                    for v in run["versions"]), "Mismatched workload fixture")
         require(run["power"] == a["power"] and run["plan"] == a["plan"], "Power mismatch")
         require({v["sha"] for v in run["versions"]} == set(revisions), "Revision mismatch")
         require({v["heap"] for v in run["versions"]} == {i == 2}, "Wrong heap series")
@@ -104,7 +108,7 @@ def summarize(labels, out):
     build = runs[0]["versions"][0]
     settings = runs[0]["args"]
     count = settings["pairs"]
-    say("### Paired timing and allocations")
+    say(f"### Paired timing and allocations for {settings.get('workload', 'cached')} inputs")
     say()
     say(f"Compared {revisions[0]} with {revisions[1]}. Both used locked offline release "
         f"tests, {build['compiler'].splitlines()[0]}, {build['os']}, {build['processor']}, "
@@ -154,7 +158,7 @@ def summarize(labels, out):
             result.append(" to ".join(cells) if cells[0] != cells[1] else cells[0])
         say(f"| {size} | " + " | ".join(result) + " |")
     say()
-    say("Captured absolute paths and synthetic samples exclude Windows process opens, "
+    say("Synthetic catalogs and resource samples exclude Windows process opens, "
         "native mutations, scheduler wakeups, sustained idle behavior and energy use.")
     say()
     for run in (runs[0], runs[2]):

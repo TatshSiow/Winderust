@@ -255,15 +255,18 @@ type Groups<'a> = BTreeMap<(usize, &'a Path), Group<'a>>;
 
 /// Distinct spellings may identify one installation. A failed comparison
 /// cannot justify acting on either partial total.
-fn group_for<'g, 'a>(
-    groups: &'g mut Groups<'a>,
+fn record_group<'a>(
+    groups: &mut Groups<'a>,
     index: usize,
     path: &'a Path,
     identity: &impl ExecutableIdentity,
-) -> &'g mut Group<'a> {
+    member: Option<&'a ProcessInfo>,
+) {
     let mut key = (index, path);
-    let mut incomplete = false;
-    if !groups.is_empty() && !groups.contains_key(&key) {
+    let group = if let Some(group) = groups.get_mut(&key) {
+        group
+    } else {
+        let mut incomplete = false;
         for (&other, group) in groups
             .range_mut((index, Path::new(""))..)
             .take_while(|((rule, _), _)| *rule == index)
@@ -280,10 +283,15 @@ fn group_for<'g, 'a>(
                 }
             }
         }
+        let group = groups.entry(key).or_default();
+        group.incomplete |= incomplete;
+        group
+    };
+    if let Some(process) = member {
+        group.rows.push(process);
+    } else {
+        group.incomplete = true;
     }
-    let group = groups.entry(key).or_default();
-    group.incomplete |= incomplete;
-    group
 }
 
 pub(crate) struct ObservationPlan<'a> {
@@ -336,9 +344,13 @@ impl<'a> ObservationPlan<'a> {
                 match matched {
                     Membership::Different => continue,
                     Membership::Confirmed(path) => {
-                        group_for(&mut candidates.groups, index, path, &executables.identity)
-                            .rows
-                            .push(process);
+                        record_group(
+                            &mut candidates.groups,
+                            index,
+                            path,
+                            &executables.identity,
+                            Some(process),
+                        );
                         selected = true;
                         if process.image_path.is_none() {
                             confirmed_fallback.get_or_insert(path);
@@ -347,8 +359,13 @@ impl<'a> ObservationPlan<'a> {
                     Membership::Unknown => {
                         let selected_path = rule.selector.exact_path().map(Path::new);
                         if let Some(path) = selected_path.or(process.image_path.as_deref()) {
-                            group_for(&mut candidates.groups, index, path, &executables.identity)
-                                .incomplete = true;
+                            record_group(
+                                &mut candidates.groups,
+                                index,
+                                path,
+                                &executables.identity,
+                                None,
+                            );
                             candidates
                                 .gaps
                                 .insert((index, process.id), Gap::unknown(process));
@@ -563,15 +580,18 @@ impl ResourceThresholdsPolicy {
             };
             // An unreadable row can still be a prior member. Keep its incident state
             // without using the old identity or CPU sample to qualify or target it.
-            for &identity in state.members.keys() {
-                let std::collections::btree_map::Entry::Vacant(member) = members.entry(identity)
-                else {
-                    continue;
-                };
-                if unresolved(&gaps, &key, &identity, samples, &executables.identity) {
-                    member.insert(None);
-                    activity.entry(identity.0).or_default().skipped = true;
-                    complete = false;
+            if !gaps.is_empty() {
+                for &identity in state.members.keys() {
+                    let std::collections::btree_map::Entry::Vacant(member) =
+                        members.entry(identity)
+                    else {
+                        continue;
+                    };
+                    if unresolved(&gaps, &key, &identity, samples, &executables.identity) {
+                        member.insert(None);
+                        activity.entry(identity.0).or_default().skipped = true;
+                        complete = false;
+                    }
                 }
             }
             if members.is_empty() {
