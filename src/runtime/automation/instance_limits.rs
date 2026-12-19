@@ -2,9 +2,11 @@
 use super::*;
 use crate::{
     action_log::{ActionLogFeature, ActionLogResult},
-    config::{ExecutableSelector, ProcessGuardSettings},
+    config::{ExecutableIdentity, ExecutableSelector, ProcessGuardSettings},
     control::instance_limits::collect_counts,
-    features::watchdog::instance_limits::{enabled_selectors, ordered_counts, project_counts},
+    features::watchdog::instance_limits::{
+        enabled_selectors, ordered_counts, project_counts, PathEvent,
+    },
     process_values::instance_limits::PathCounts,
     runtime::observations::ExecutableObservations,
 };
@@ -31,6 +33,28 @@ fn collect_selectors(
 }
 
 impl RuntimeCore {
+    fn accept_instance_limits_sample(
+        &mut self,
+        shared: &SharedAutomationState,
+        settings: &Arc<Settings>,
+        watcher_active: bool,
+        counts: &[PathCounts],
+        identity: &impl ExecutableIdentity,
+    ) -> Vec<PathEvent> {
+        let resolved = self.instance_limits.resolve_counts(counts, identity);
+        let state = shared.lock_state();
+        if sample_is_current(&state, settings, watcher_active) {
+            self.instance_limits.commit_counts(
+                resolved,
+                Instant::now(),
+                state.settings.general.windows_notifications,
+            )
+        } else {
+            self.instance_limits.invalidate();
+            Vec::new()
+        }
+    }
+
     pub(super) fn run_instance_limits_update(
         &mut self,
         shared: &SharedAutomationState,
@@ -50,20 +74,13 @@ impl RuntimeCore {
         #[cfg(test)]
         super::tests::idle_profile::record_scan(&observed);
         let counts = ordered_counts(&settings.instance_limits, selectors.len(), observed);
-        let events = {
-            let state = shared.lock_state();
-            if sample_is_current(&state, settings, watcher_active) {
-                self.instance_limits.observe_groups(
-                    &counts,
-                    Instant::now(),
-                    state.settings.general.windows_notifications,
-                    &ExecutableObservations,
-                )
-            } else {
-                self.instance_limits.invalidate();
-                Vec::new()
-            }
-        };
+        let events = self.accept_instance_limits_sample(
+            shared,
+            settings,
+            watcher_active,
+            &counts,
+            &ExecutableObservations,
+        );
         for entry in events {
             let index = match &entry.event {
                 InstanceLimitsEvent::Excess(index)
@@ -155,6 +172,83 @@ mod tests {
             runtime_revision: SettingsRevision::initial(),
             persisted_revision: SettingsRevision::initial(),
         })
+    }
+
+    #[test]
+    fn alias_resolution_releases_intake_and_rechecks_freshness_before_commit() {
+        use crate::config::{ExecutableIdentity, InstanceLimitsRule, TestIdentity};
+        use std::path::Path;
+
+        struct ChangeIntake<'a>(&'a SharedAutomationState, bool);
+        impl ExecutableIdentity for ChangeIntake<'_> {
+            fn try_same_name(&self, _: &str, _: &str) -> Option<bool> {
+                panic!("names were verified by the count collector")
+            }
+
+            fn try_same_path(&self, left: &Path, right: &Path) -> Option<bool> {
+                assert_ne!(left, right);
+                let mut intake = self.0.state.try_lock().expect("identity under intake lock");
+                if self.1 {
+                    let mut updated = (*intake.settings).clone();
+                    updated.instance_limits.rules[0].max_instances = 2;
+                    record_settings_changes(&mut intake, &updated);
+                    intake.settings = Arc::new(updated);
+                } else {
+                    intake.pending_events.session_changed = true;
+                }
+                TestIdentity.try_same_path(left, right)
+            }
+        }
+
+        let mut settings = Settings::default();
+        settings.general.enabled = true;
+        settings.instance_limits.enabled = true;
+        settings
+            .instance_limits
+            .rules
+            .push(InstanceLimitsRule::with_selector(
+                ExecutableSelector::from_name("app.exe").unwrap(),
+            ));
+        for edit_rule in [false, true] {
+            let shared = super::super::tests::shared_automation_state(settings.clone());
+            let settings = Arc::clone(&shared.lock_state().settings);
+            let mut runner = RuntimeCore::default();
+            runner.instance_limits.sync(&settings.instance_limits, true);
+            let sample = |path: &str| PathCounts {
+                present: vec![(path.to_owned(), CountObservation::Complete(2))],
+                absent: CountObservation::Complete(0),
+            };
+            let old = [sample(r"C:\Apps\app.exe")];
+            let current = [sample(r"C:\Apps\APP.EXE")];
+            let start = Instant::now() - Duration::from_secs(1);
+            assert!(runner
+                .instance_limits
+                .observe_groups(&old, start, true, &TestIdentity)
+                .is_empty());
+            let events = runner.accept_instance_limits_sample(
+                &shared,
+                &settings,
+                true,
+                &current,
+                &ChangeIntake(&shared, edit_rule),
+            );
+            assert!(!sample_is_current(&shared.lock_state(), &settings, true));
+            assert!(events.is_empty());
+            let fresh = Instant::now();
+            assert!(runner
+                .instance_limits
+                .observe_groups(&old, fresh, true, &TestIdentity)
+                .is_empty());
+            let events = runner.instance_limits.observe_groups(
+                &old,
+                fresh + Duration::from_secs(1),
+                true,
+                &TestIdentity,
+            );
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0].event, InstanceLimitsEvent::Excess(0));
+            assert_eq!(events[1].event, InstanceLimitsEvent::Notify(0));
+        }
     }
 
     #[test]

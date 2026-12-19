@@ -3890,7 +3890,7 @@ fn unrelated_wakes_preserve_periodic_power_plan_checks() {
     assert!(scheduler.is_due(RefreshDomain::PowerPlanCheck, now));
 }
 
-fn shared_automation_state(settings: Settings) -> SharedAutomationState {
+pub(super) fn shared_automation_state(settings: Settings) -> SharedAutomationState {
     SharedAutomationState {
         report_active_plan_read_error: |_| {},
         report_suspension_cleanup_error: |_, _| {},

@@ -174,31 +174,130 @@ pub(crate) fn project_counts(
         },
         other => other,
     };
-    let mut counts: Vec<(String, u32)> = Vec::new();
-    for path in paths {
-        if let Some((_, count)) = counts
-            .iter_mut()
-            .find(|(key, _)| identity.same_path(Path::new(key), Path::new(&path)))
-        {
-            *count += 1;
-        } else {
-            counts.push((path, 1));
+    let mut counts: Vec<(String, u32, bool)> = Vec::new();
+    'members: for path in paths {
+        let mut uncertain = false;
+        for (key, count, partial) in &mut counts {
+            match identity.try_same_path(Path::new(key), Path::new(&path)) {
+                Some(true) => {
+                    *count += 1;
+                    continue 'members;
+                }
+                Some(false) => {}
+                None => {
+                    *partial = true;
+                    uncertain = true;
+                }
+            }
         }
+        counts.push((path, 1, uncertain));
     }
     let present = counts
         .into_iter()
-        .map(|(path, count)| {
+        .map(|(path, count, uncertain)| {
             let observation = match &absent {
                 CountObservation::Incomplete { reason, .. } => CountObservation::Incomplete {
                     known_lower_bound: count,
                     reason: reason.clone(),
                 },
+                _ if uncertain => CountObservation::UnresolvedAliases(count),
                 _ => CountObservation::Complete(count),
             };
             (path, observation)
         })
         .collect();
     PathCounts { present, absent }
+}
+
+/// Resolve every filesystem-dependent comparison before Runtime accepts the sample.
+#[derive(Clone, Copy)]
+enum PathSample {
+    Absent,
+    Uncertain,
+    Observed(usize),
+    Superseded,
+}
+
+pub(crate) struct ResolvedCounts<'a> {
+    counts: &'a [PathCounts],
+    samples: Vec<Vec<PathSample>>,
+}
+
+fn resolve_paths(
+    states: &[(String, RuleState)],
+    counts: &PathCounts,
+    identity: &impl ExecutableIdentity,
+) -> Vec<PathSample> {
+    // A complete spelling was distinguished from every other group in this pass.
+    // Repeating those comparisons could turn known differences into uncertainty.
+    let mut samples: Vec<_> = states
+        .iter()
+        .map(|(key, _)| {
+            counts
+                .present
+                .iter()
+                .position(|(path, count)| {
+                    key == path && matches!(count, CountObservation::Complete(_))
+                })
+                .map_or(PathSample::Absent, PathSample::Observed)
+        })
+        .collect();
+    for (index, (path, _)) in counts.present.iter().enumerate() {
+        let mut matched = None;
+        let mut possible_incident = false;
+        for (slot, (key, state)) in states.iter().enumerate() {
+            let same = match samples[slot] {
+                PathSample::Superseded => continue,
+                PathSample::Observed(i) if i == index => Some(true),
+                PathSample::Observed(i)
+                    if matches!(counts.present[i].1, CountObservation::Complete(_)) =>
+                {
+                    continue
+                }
+                _ => identity.try_same_path(Path::new(key), Path::new(path)),
+            };
+            match same {
+                Some(false) => {}
+                None => {
+                    if state.incident {
+                        possible_incident = true;
+                        if matches!(samples[slot], PathSample::Absent) {
+                            samples[slot] = PathSample::Uncertain;
+                        }
+                    }
+                }
+                Some(true)
+                    if matches!(samples[slot], PathSample::Observed(i) if i != index)
+                        || (key != path
+                            && counts.present.iter().any(|(other, _)| key == other)) =>
+                {
+                    // A retry cannot combine two groups that projection kept separate.
+                    possible_incident |= state.incident;
+                }
+                Some(true) => {
+                    // A fresh match can reunite spellings that were previously separate.
+                    // Retain the original notification reservation exactly once.
+                    let rank = (state.notification_attempted, state.incident, key == path);
+                    if let Some((prior, priority)) = matched {
+                        if priority >= rank {
+                            samples[slot] = PathSample::Superseded;
+                            continue;
+                        }
+                        samples[prior] = PathSample::Superseded;
+                    }
+                    matched = Some((slot, rank));
+                }
+            }
+        }
+        match matched {
+            Some((slot, _)) if !possible_incident || states[slot].1.incident => {
+                samples[slot] = PathSample::Observed(index);
+            }
+            None if !possible_incident => samples.push(PathSample::Observed(index)),
+            _ => {}
+        }
+    }
+    samples
 }
 
 #[derive(Default)]
@@ -334,12 +433,51 @@ impl InstanceLimitsPolicy {
             .collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn observe_groups(
         &mut self,
         counts: &[PathCounts],
         now: Instant,
         windows_notifications: bool,
         identity: &impl ExecutableIdentity,
+    ) -> Vec<PathEvent> {
+        let resolved = self.resolve_counts(counts, identity);
+        self.commit_counts(resolved, now, windows_notifications)
+    }
+
+    pub(crate) fn resolve_counts<'a>(
+        &self,
+        counts: &'a [PathCounts],
+        identity: &impl ExecutableIdentity,
+    ) -> ResolvedCounts<'a> {
+        // Stable complete batches already have a one-to-one order. No alias lookup or
+        // temporary routing table is needed for them.
+        let aligned = self.rules.iter().zip(counts).all(|(states, counts)| {
+            states.len() == counts.present.len()
+                && states
+                    .iter()
+                    .zip(&counts.present)
+                    .all(|((key, _), (path, count))| {
+                        key == path && matches!(count, CountObservation::Complete(_))
+                    })
+        });
+        let samples = if self.enabled && counts.len() == self.rules.len() && !aligned {
+            self.rules
+                .iter()
+                .zip(counts)
+                .map(|(states, counts)| resolve_paths(states, counts, identity))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        ResolvedCounts { counts, samples }
+    }
+
+    pub(crate) fn commit_counts(
+        &mut self,
+        resolved: ResolvedCounts<'_>,
+        now: Instant,
+        windows_notifications: bool,
     ) -> Vec<PathEvent> {
         if !self.enabled {
             return Vec::new();
@@ -351,35 +489,43 @@ impl InstanceLimitsPolicy {
             if !rule.enabled {
                 continue;
             }
-            let counts = if counts.len() == self.settings.rules.len() {
-                &counts[index]
+            let counts = if resolved.counts.len() == self.settings.rules.len() {
+                &resolved.counts[index]
             } else {
                 &mismatch
             };
-            for (path, _) in &counts.present {
-                if !states
-                    .iter()
-                    .any(|(key, _)| identity.same_path(Path::new(key), Path::new(path)))
-                {
-                    states.push((path.clone(), RuleState::default()));
+            let samples = resolved
+                .samples
+                .get(index)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            for sample in samples.iter().skip(states.len()) {
+                if let PathSample::Observed(i) = *sample {
+                    states.push((counts.present[i].0.clone(), RuleState::default()));
                 }
             }
             if states.is_empty() && counts.absent != CountObservation::Complete(0) {
                 states.push((rule.selector.value().to_owned(), RuleState::default()));
             }
+            let mut slot = 0;
             states.retain_mut(|(path, state)| {
-                let observed = counts
-                    .present
-                    .iter()
-                    .find(|(key, _)| identity.same_path(Path::new(key), Path::new(path)))
-                    .map(|(_, count)| count);
-                let count = observed.unwrap_or(&counts.absent);
-                let n = match count {
-                    CountObservation::Complete(n) => *n,
-                    CountObservation::Incomplete {
-                        known_lower_bound, ..
-                    } => *known_lower_bound,
-                    _ => 0,
+                let sample = if samples.is_empty() && slot < counts.present.len() {
+                    PathSample::Observed(slot)
+                } else {
+                    samples.get(slot).copied().unwrap_or(PathSample::Absent)
+                };
+                slot += 1;
+                let count = match sample {
+                    PathSample::Superseded if state.is_fresh(now) => return false,
+                    PathSample::Uncertain
+                        if matches!(counts.absent, CountObservation::Complete(_)) =>
+                    {
+                        &CountObservation::UnresolvedAliases(0)
+                    }
+                    PathSample::Observed(i) => &counts.present[i].1,
+                    PathSample::Absent | PathSample::Uncertain | PathSample::Superseded => {
+                        &counts.absent
+                    }
                 };
                 events.extend(
                     state
@@ -388,10 +534,12 @@ impl InstanceLimitsPolicy {
                         .map(|event| PathEvent {
                             event,
                             path: path.clone(),
-                            count: n,
+                            count: count.lower_bound(),
                         }),
                 );
-                observed.is_some() || state.incident || state.last_error.is_some()
+                matches!(sample, PathSample::Observed(_))
+                    || state.incident
+                    || state.last_error.is_some()
             });
         }
         events
@@ -399,6 +547,10 @@ impl InstanceLimitsPolicy {
 }
 
 impl RuleState {
+    fn is_fresh(&self, now: Instant) -> bool {
+        self.sampled_at.is_none_or(|previous| now > previous)
+    }
+
     fn observe(
         &mut self,
         rule: &InstanceLimitsRule,
@@ -416,7 +568,7 @@ impl RuleState {
             self.notification_since = None;
             self.recovery_since = None;
         }
-        let fresh = self.sampled_at.is_none_or(|previous| now > previous);
+        let fresh = self.is_fresh(now);
         let count = if rule.max_instances == 0 {
             CountObservation::Unavailable {
                 reason: "Instance Limits received an invalid zero maximum.".into(),
@@ -429,7 +581,7 @@ impl RuleState {
             count.clone()
         };
         let error = match &count {
-            CountObservation::Complete(_) => None,
+            CountObservation::Complete(_) | CountObservation::UnresolvedAliases(_) => None,
             CountObservation::Incomplete { reason, .. }
             | CountObservation::Unavailable { reason } => Some(reason.clone()),
             CountObservation::Conflict => {
@@ -442,13 +594,7 @@ impl RuleState {
             }
             self.last_error = error;
         }
-        let excess = match count {
-            CountObservation::Complete(n) => n > rule.max_instances,
-            CountObservation::Incomplete {
-                known_lower_bound, ..
-            } => known_lower_bound > rule.max_instances,
-            CountObservation::Unavailable { .. } | CountObservation::Conflict => false,
-        };
+        let excess = count.lower_bound() > rule.max_instances;
         let complete_within_limit =
             matches!(count, CountObservation::Complete(n) if n <= rule.max_instances);
         if fresh {
