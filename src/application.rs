@@ -10,6 +10,7 @@ pub(crate) mod cpu_placement_presets;
 pub(crate) mod dashboard_values;
 pub(crate) mod efficiency_mode;
 pub(crate) mod feature_status;
+pub(crate) mod interrupt_timing;
 pub(crate) mod navigation;
 pub(crate) mod power_plan_tuning_editor;
 pub(crate) mod priority_control;

@@ -30,7 +30,7 @@ use crate::{
     cpu_topology::CpuSelection,
     features::{priority_control::skip_priority_target, record_process_mutation_failure},
     foreground::{
-        process_count_label, process_failure_key,
+        process_count_label,
         process_list::{
             observed_process_executable_path_and_cpu, process_age, verified_process_executable_path,
         },
@@ -38,7 +38,8 @@ use crate::{
     },
     process_values::ProcessTargetKey,
     rules::{
-        execution_failure_suppression_threshold, ExecutionFailureTracker, RunningAppSelection,
+        execution_failure::process_failure_key, execution_failure_suppression_threshold,
+        ExecutionFailureTracker, RunningAppSelection,
     },
     runtime::observations::{
         foreground_process_group_ids, AdaptiveWorkload, CycleObservations, ExecutableObservations,

@@ -68,7 +68,7 @@ has no separate Windows boundary listed here.
 | Page | Implementation | Tests | Policy or design | Windows API |
 | --- | --- | --- | --- | --- |
 | Advanced Controls (`AdvancedControls`) | [workspace.rs](../src/ui/workspace.rs) | [workspace.rs](../src/ui/workspace.rs) | [Navigation](architecture.md#navigation) | - |
-| Timer Resolution (`TimerResolution`) | [timer_resolution.rs](../src/features/advanced_controls/timer_resolution.rs) | [timer_resolution.rs](../src/features/advanced_controls/timer_resolution.rs) | [Timer Resolution](runtime-suspension.md#timer-resolution) | [Timer Resolution](windows-cpu.md#timer-resolution) |
+| Timer Resolution (`TimerResolution`) | [Policy](../src/features/advanced_controls/timer_resolution.rs), [Runtime](../src/runtime/automation/timer_resolution.rs) | [Bounds and release](../src/features/advanced_controls/timer_resolution.rs), [retry](../src/runtime/automation/refresh_plan/tests.rs) | [Timer Resolution](runtime-suspension.md#timer-resolution) | [Timer Resolution](windows-cpu.md#timer-resolution) |
 | Win32 Priority Separation (`Win32PrioritySeparation`) | [win32_priority_separation.rs](../src/application/win32_priority_separation.rs) | [win32_priority_separation.rs](../src/application/win32_priority_separation.rs) | [State classes](architecture.md#state-classes) | [Win32 Priority Separation](windows-cpu.md#win32-priority-separation) |
 
 ## Settings and About

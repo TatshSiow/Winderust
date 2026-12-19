@@ -21,7 +21,6 @@ use crate::{
         ControllerActivityDetector, CONTROLLER_ACTIVITY_POLL_INTERVAL,
     },
     application::settings::{AutoExclusionPatch, RuntimeSettingsSnapshot, SettingsRevision},
-    bottleneck_classifier::{BottleneckClassifier, BottleneckSnapshot},
     config::{
         AccentColorSource, AppThemeMode, CpuAllocationSettings, PowerSourceProfile,
         ProcessDynamicPriorityBoostSetting, ProcessGpuPriority, ProcessIoPriority,
@@ -69,7 +68,8 @@ use crate::{
         shell_window_mouse_pressed, ProcessActionTarget, ProcessActionTargetError,
     },
     memory_trim_values::MemoryTrimSnapshot,
-    metric_values::{CpuUsageSnapshot, IoUsageSnapshot},
+    metric_values::timer_resolution::TimerResolutionSnapshot,
+    metric_values::{BottleneckSnapshot, CpuUsageSnapshot, IoUsageSnapshot},
     platform::windows::local_clock::ByTimeClock,
     power::{AdaptivePowerDemand, AdaptivePowerProfile},
     power_source,
@@ -95,13 +95,14 @@ use crate::{
         scheduler::{RefreshDomain, RefreshSchedule, RefreshScheduler, SchedulerEvent},
     },
     self_power::SelfPowerRetryWatcher,
-    timer_resolution::{TimerResolutionManager, TimerResolutionSnapshot},
     tray::{self, TrayVisibilityWatcher},
     windows_events::{WindowsAutomationEvent, WindowsEventWatcher, WindowsEventWatcherMode},
 };
 
 pub(super) mod app_suspension;
 use app_suspension::AppSuspensionManager;
+mod timer_resolution;
+use timer_resolution::TimerResolutionManager;
 mod by_time;
 mod dynamic_priority_boost;
 mod gpu_priority;

@@ -105,7 +105,8 @@ Several existing modules still mix responsibilities. The [source map](#source-ma
 The model defines [settings revisions](../src/config/revision.rs) and the
 [failure suppression threshold](../src/config/settings.rs). The [settings editor](../src/application/settings.rs)
 advances revisions. The [failure tracker](../src/rules/execution_failure.rs) owns the live threshold and
-per-process counters. For Power Plan Control, Policy supplies the normalized limit with each
+per-process counters. It normalizes path separators while preserving case and installation identity.
+For Power Plan Control, Policy supplies the normalized limit with each
 decision. The controller counts failed switches per normalized plan GUID. A failed
 restoration counts toward later switches but never blocks another restoration.
 
@@ -270,6 +271,9 @@ and limits of source analysis.
   timeout diagnostics and connection blocking. `src/backend/crash_recovery/journal.rs` groups entries
   by target and property, compacts committed changes and determines the baseline
   to restore. Pending intents stay separate until replay.
+  Only Control may record, settle or forget recovery entries. The architecture checker rejects
+  direct and aliased journal mutations from Runtime and Host, even though both may use other
+  Control interfaces for status or lifecycle management.
 - `src/foreground/process_list.rs` owns live Process List observations and the
   per-refresh account cache. Display refreshes share the basic snapshot reader
   in `src/platform/windows/basic_snapshot.rs` with foreground ancestry and
@@ -385,7 +389,9 @@ and limits of source analysis.
   return typed results. Stop Tree preserves captured roots through confirmation. Abort on changed roots. Accept
   parent edges only with known creation times and children no older than parents.
 - `src/control/timer_resolution.rs` owns WinMM capabilities, period changes, exact begin/end pairing, shutdown and
-  Drop cleanup. Matching and logging stay with Timer Resolution.
+  Drop cleanup. [Timer Resolution policy](../src/features/advanced_controls/timer_resolution.rs) selects
+  the period and release reason. [Runtime](../src/runtime/automation/timer_resolution.rs) sequences capability
+  reads, release and acquisition and records confirmed transitions.
 - [Instance Limits](../src/features/watchdog/instance_limits.rs) selects enabled rules, groups counts
   per installation and qualifies incidents. [Runtime](../src/runtime/automation/instance_limits.rs)
   coordinates the worker and rejects stale batches. [Control](../src/control/instance_limits.rs)

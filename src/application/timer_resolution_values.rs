@@ -1,3 +1,5 @@
+use crate::features::advanced_controls::timer_resolution::normalize_desired_resolution;
+
 pub(crate) struct ParsedResolution {
     pub(crate) entered_ms: f64,
     pub(crate) bounded_ms: f64,
@@ -24,11 +26,8 @@ pub(crate) fn parse_resolution(value: &str, min: u32, max: u32) -> Option<Parsed
         to_ms(1_000_u32.clamp(lower, upper)),
         to_ms(10_000_000_u32.clamp(lower, upper)),
     );
-    let desired_100ns = crate::timer_resolution::normalize_desired_resolution(
-        (bounded_ms * 10_000.0).round() as u32,
-        min,
-        max,
-    );
+    let desired_100ns =
+        normalize_desired_resolution((bounded_ms * 10_000.0).round() as u32, min, max);
     Some(ParsedResolution {
         entered_ms,
         bounded_ms,

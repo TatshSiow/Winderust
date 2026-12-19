@@ -189,6 +189,54 @@ fn desktop_and_application_cannot_open_native_process_or_thread_handles() {
 }
 
 #[test]
+fn recovery_mutations_are_private_to_control() {
+    let scan = graph(
+        r#"
+        mod backend { pub mod crash_recovery {
+            pub fn record_power_plan_change(_: &str, _: &str) {}
+            pub fn forget_power_plan_changes() {}
+            pub fn recovery_commands_blocked() -> bool { false }
+            pub struct DeferredRecoveryIntent;
+            impl DeferredRecoveryIntent { pub fn resolve(&mut self, _: bool) {} }
+        } }
+        use backend::crash_recovery;
+        fn host() { crash_recovery::forget_power_plan_changes(); }
+        mod runtime {
+            use crate::backend::crash_recovery as recovery;
+            fn begin() { recovery::record_power_plan_change("before", "after"); }
+            fn finish(intent: &mut recovery::DeferredRecoveryIntent) { intent.resolve(true); }
+            fn blocked() -> bool { recovery::recovery_commands_blocked() }
+        }
+        mod control {
+            fn release() { crate::crash_recovery::forget_power_plan_changes(); }
+        }
+        "#,
+    );
+    for (caller, symbol) in [
+        ("host\tcontrol\t#host", "forget_power_plan_changes"),
+        (
+            "runtime\tcontrol\truntime#begin",
+            "record_power_plan_change",
+        ),
+        (
+            "runtime\tcontrol\truntime#finish",
+            "DeferredRecoveryIntent::resolve",
+        ),
+    ] {
+        let id = format!("default\t{caller}\tbackend::crash_recovery::{symbol}");
+        assert!(
+            scan.violations.contains_key(&id),
+            "{id}: {:?}",
+            scan.references
+        );
+    }
+    assert!(!scan
+        .violations
+        .keys()
+        .any(|id| id.contains("#blocked") || id.contains("#release")));
+}
+
+#[test]
 fn tcp_statistics_enrollment_is_a_control_write_even_through_an_alias() {
     for setter in ["SetPerTcpConnectionEStats", "SetPerTcp6ConnectionEStats"] {
         let scan = graph(&format!(

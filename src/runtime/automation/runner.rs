@@ -6,6 +6,7 @@ use super::*;
 use crate::memory_trim_values::MemoryTrimStatus;
 #[cfg(test)]
 use crate::power::decision::DecisionState;
+use crate::runtime::bottleneck::BottleneckSampler;
 use crate::runtime::observations::{
     CycleObservations, ExecutableObservations, ForegroundCpuHistory,
 };
@@ -146,7 +147,7 @@ pub(super) struct RuntimeCore {
     cpu_usage: CpuUsageSnapshot,
     cpu_usage_sampled_at: Option<Instant>,
     cpu_monitor: CpuUsageMonitor,
-    bottleneck_classifier: BottleneckClassifier,
+    bottleneck_classifier: BottleneckSampler,
     per_processor_cpu_monitor: PerProcessorUsageMonitor,
     io_monitor: IoUsageMonitor,
     adaptive_processor_topology: Vec<LogicalProcessorInfo>,
