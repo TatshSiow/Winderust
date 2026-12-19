@@ -22,6 +22,7 @@ const MAP: &[(&str, &str)] = &[
     ("backend::update_checker", "app"),
     ("backend::diagnostics", "host"),
     ("backend::privilege", "host"),
+    ("benchmark", "host"),
     ("bottleneck_classifier", "policy"),
     ("config", "model"),
     ("config::storage", "app"),

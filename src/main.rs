@@ -8,6 +8,8 @@ mod action_log;
 mod activity;
 mod application;
 mod backend;
+#[cfg(feature = "runtime-benchmark")]
+mod benchmark;
 mod bottleneck_classifier;
 mod config;
 mod control;
@@ -105,12 +107,7 @@ fn main() {
         return;
     }
     #[cfg(feature = "runtime-benchmark")]
-    if runtime::benchmark::run_if_requested(
-        report_active_plan_read_error,
-        report_suspension_cleanup_error,
-        report_unobserved_capture,
-        application::interrupt_timing::export_report,
-    ) {
+    if benchmark::run_if_requested() {
         return;
     }
     if std::env::args_os().any(|argument| argument == "--cpui-preview") {
@@ -361,9 +358,6 @@ fn acquire_single_instance(wait_ms: u32) -> std::io::Result<Option<win_util::Nam
 mod tests {
     use super::*;
 
-    #[cfg(feature = "runtime-benchmark")]
-    mod benchmark_interrupt;
-
     #[test]
     fn translations_support_language_switching_and_interpolation() {
         const CHILD: &str = "WINDERUST_TEST_LOCALE_CHILD";
@@ -549,7 +543,11 @@ mod tests {
             "fn main()",
             "struct SingleInstanceRestoreEvent",
             &[
+                "interrupt_timing::run_worker_if_requested",
+                "recovery_smoke_driver::run_if_requested",
                 "run_watchdog_if_requested",
+                "benchmark::run_if_requested",
+                "--cpui-preview",
                 "elevated_relaunch_requested",
                 "acquire_single_instance",
                 "is_running_as_admin",

@@ -189,6 +189,10 @@ and limits of source analysis.
 ### Startup and UI
 
 - `src/main.rs`: app entry, single-instance guard, elevation, and runtime startup.
+- With `runtime-benchmark`, Host dispatches the headless Adaptive Engine and CPU Limiter
+  modes in `src/benchmark.rs` and `src/benchmark/cpu_limiter.rs` before UI startup.
+  They use the production runtime, controllers and recovery client. Runtime records
+  optional pressure events in `src/runtime/pressure_trace.rs`.
 - `src/ui/workspace.rs` owns CPUI composition, page dispatch and settings
   publication. `src/ui/workspace/exit.rs` handles Exit confirmation, runs cleanup
   on a worker and keeps the result across redraws. `src/ui/lifecycle.rs` owns native window and tray integration.
@@ -211,8 +215,6 @@ and limits of source analysis.
   and history. Its `feature_toggles!` list maps each switchable page to one
   settings field. Navigation, tray switches, and keyboard shortcuts use the
   generated read and write accessors. Profile selection stays with the caller.
-- `src/runtime/benchmark.rs` and `src/runtime/benchmark/`: optional runtime measurement and CPU Limiter benchmark
-  entry points.
 - `src/config/settings.rs` assembles the persisted settings and their defaults.
   Within `src/config/settings/`, `power_plan_control.rs`, `app_suspension.rs`,
   `memory_trim.rs` and `sleep_prevention.rs` own their feature types and rules.
