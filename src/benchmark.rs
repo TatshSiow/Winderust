@@ -15,10 +15,9 @@ use crate::{
     config::{AdaptiveEngineExclusionRule, PowerSourceProfile, Settings},
     control::power_plan::PowerPlanOwner,
     metric_values::interrupt_timing::CaptureUpdate,
-    power, report_active_plan_read_error, report_suspension_cleanup_error,
-    report_unobserved_capture,
+    power, report_suspension_cleanup_error, report_unobserved_capture,
     runtime::{
-        automation::{RuntimeHandle, RuntimeStartup, RuntimeStatusSnapshot},
+        automation::{RuntimeHandle, RuntimeStatusSnapshot},
         pressure_trace::PressureTrace,
     },
     win_util::NamedMutexGuard,
@@ -315,15 +314,11 @@ fn run(path: &Path, case: &str) -> Result<(), String> {
     if let Some(error) = crash_recovery::startup_error() {
         return Err(error);
     }
-    let runtime = RuntimeHandle::start(RuntimeStartup {
-        report_active_plan_read_error,
-        report_suspension_cleanup_error,
-        settings: &RuntimeSettingsSnapshot {
-            runtime_revision: Default::default(),
-            persisted_revision: Default::default(),
-            value: Arc::clone(&settings),
-        },
-    });
+    let runtime = RuntimeHandle::start(crate::runtime_startup(&RuntimeSettingsSnapshot {
+        runtime_revision: Default::default(),
+        persisted_revision: Default::default(),
+        value: Arc::clone(&settings),
+    }));
     let capture_request = path.join("capture-interrupt-timing");
     let capture_report = path.join("interrupt-timing.json");
     let mut capture: Option<InterruptTimingCapture> = None;

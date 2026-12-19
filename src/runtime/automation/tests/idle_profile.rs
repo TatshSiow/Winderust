@@ -66,6 +66,7 @@ fn measure(case: &str, settings: Settings) {
         input_hook: Mutex::default(),
         self_power: Mutex::default(),
         tray_visibility_watcher: Mutex::default(),
+        is_hidden: || false,
     };
     let passes = Arc::new(AtomicU64::new(0));
     let scans = Arc::new(AtomicU64::new(0));

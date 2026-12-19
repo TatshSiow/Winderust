@@ -38,9 +38,9 @@ use windows_sys::Win32::{
     },
 };
 
-use super::diagnostics;
 use crate::{
     platform::windows::message_loop::{MessageLoop, MessageLoopStartError},
+    runtime::RuntimeDiagnostics,
     win_util::{last_error, wide_null},
 };
 
@@ -59,7 +59,11 @@ pub enum WindowsAutomationEvent {
 type EventCallback = Arc<dyn Fn(WindowsAutomationEvent) + Send + Sync>;
 
 thread_local! {
-    static EVENT_CALLBACK: RefCell<Option<EventCallback>> = RefCell::new(None);
+    static EVENT_CALLBACK: RefCell<Option<(EventCallback, RuntimeDiagnostics)>> = const { RefCell::new(None) };
+}
+
+fn set_event_callback(callback: EventCallback, diagnostics: RuntimeDiagnostics) {
+    EVENT_CALLBACK.with_borrow_mut(|slot| *slot = Some((callback, diagnostics)));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +97,7 @@ pub struct WindowsEventWatcher {
     mode: WindowsEventWatcherMode,
     message_loop: Arc<MessageLoop>,
     thread: Option<JoinHandle<()>>,
+    diagnostics: RuntimeDiagnostics,
     stopped: Arc<AtomicBool>,
 }
 
@@ -120,6 +125,7 @@ impl WindowsEventWatcher {
         mode: WindowsEventWatcherMode,
         callback: EventCallback,
         on_stopped: Arc<dyn Fn() + Send + Sync>,
+        diagnostics: RuntimeDiagnostics,
     ) -> Result<Self, MessageLoopStartError<Self>> {
         let (sender, receiver) = mpsc::channel();
         let message_loop = Arc::new(MessageLoop::new().map_err(|error| {
@@ -135,7 +141,14 @@ impl WindowsEventWatcher {
                     stopped: worker_stopped,
                     callback: on_stopped,
                 };
-                event_thread(sender, callback, mode, &worker_loop, notification);
+                event_thread(
+                    sender,
+                    callback,
+                    mode,
+                    &worker_loop,
+                    notification,
+                    diagnostics,
+                );
             })
             .map_err(|error| {
                 format!("Could not start the Windows event watcher thread: {error}")
@@ -145,6 +158,7 @@ impl WindowsEventWatcher {
             mode,
             message_loop,
             thread: Some(thread),
+            diagnostics,
             stopped,
         };
         match watcher
@@ -186,7 +200,7 @@ impl Drop for WindowsEventWatcher {
             .is_some_and(|thread| !thread.is_finished())
         {
             if let Err(error) = self.message_loop.request_stop() {
-                diagnostics::error(
+                (self.diagnostics.error)(
                     "windows.watcher.shutdown_failed",
                     format_args!("Windows event watcher shutdown failed: {error}"),
                 );
@@ -201,6 +215,7 @@ fn event_thread(
     mode: WindowsEventWatcherMode,
     message_loop: &Arc<MessageLoop>,
     notification: WatcherStopped,
+    diagnostics: RuntimeDiagnostics,
 ) {
     let full = mode == WindowsEventWatcherMode::Full;
     let window = match create_event_window() {
@@ -217,9 +232,7 @@ fn event_thread(
             callback(event);
         }
     });
-    EVENT_CALLBACK.with(|slot| {
-        *slot.borrow_mut() = Some(callback);
-    });
+    set_event_callback(callback, diagnostics);
 
     let (foreground_hook, window_hook) = if full {
         (
@@ -241,7 +254,7 @@ fn event_thread(
         && !session_notifications_registered
         && power_notifications.suspend_resume != 0
     {
-        diagnostics::native_error(
+        (diagnostics.native_error)(
             "windows.watcher.session_unavailable",
             "Resource Thresholds could only register for suspend and resume notifications.",
             last_error(),
@@ -270,7 +283,7 @@ fn event_thread(
                         && register_session_notifications(window)
                 },
             ) {
-                diagnostics::error(
+                (diagnostics.error)(
                     "windows.watcher.loop_failed",
                     format_args!("Windows event watcher message loop failed: {error}"),
                 );
@@ -541,21 +554,24 @@ extern "system" fn win_event_proc(
 }
 
 fn notify_event(event: WindowsAutomationEvent) {
-    let callback = EVENT_CALLBACK.with(|slot| slot.borrow().clone());
-    if let Some(callback) = callback {
-        if catch_unwind(AssertUnwindSafe(|| callback(event))).is_err()
-            && EVENT_CALLBACK.with(RefCell::take).is_some()
-        {
-            // SAFETY: Both the hidden window and the out-of-context hooks dispatch on the
-            // watcher thread. The quit message targets only this thread's message loop.
-            unsafe { PostQuitMessage(0) };
-            diagnostics::error(
-                "windows.watcher.subscriber_panicked",
-                format_args!(
+    let Some(callback) =
+        EVENT_CALLBACK.with_borrow(|slot| slot.as_ref().map(|(callback, _)| Arc::clone(callback)))
+    else {
+        return;
+    };
+    if catch_unwind(AssertUnwindSafe(|| callback(event))).is_ok() {
+        return;
+    }
+    if let Some((_, diagnostics)) = EVENT_CALLBACK.with(RefCell::take) {
+        // SAFETY: Both the hidden window and the out-of-context hooks dispatch on the
+        // watcher thread. The quit message targets only this thread's message loop.
+        unsafe { PostQuitMessage(0) };
+        (diagnostics.error)(
+            "windows.watcher.subscriber_panicked",
+            format_args!(
                 "Windows event callback panicked while handling {event:?}. Stopping the watcher."
             ),
-            );
-        }
+        );
     }
 }
 

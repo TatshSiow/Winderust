@@ -11,7 +11,7 @@ use crate::{
         smoke::{self, CleanExit, Request},
     },
     config::{ProcessPrioritySetting, Settings},
-    runtime::automation::{RuntimeHandle, RuntimeStartup},
+    runtime::automation::RuntimeHandle,
 };
 
 pub(crate) fn run_if_requested() -> bool {
@@ -42,15 +42,11 @@ fn run_clean_exit_parent(fixture: CleanExit) -> Result<(), String> {
     let mut settings = Settings::default();
     settings.general.enabled = false;
     settings.general.allow_cross_session_process_control = false;
-    let runtime = RuntimeHandle::start(RuntimeStartup {
-        report_active_plan_read_error: crate::report_active_plan_read_error,
-        report_suspension_cleanup_error: crate::report_suspension_cleanup_error,
-        settings: &RuntimeSettingsSnapshot {
-            runtime_revision: SettingsRevision::initial(),
-            persisted_revision: SettingsRevision::initial(),
-            value: std::sync::Arc::new(settings),
-        },
-    });
+    let runtime = RuntimeHandle::start(crate::runtime_startup(&RuntimeSettingsSnapshot {
+        runtime_revision: SettingsRevision::initial(),
+        persisted_revision: SettingsRevision::initial(),
+        value: std::sync::Arc::new(settings),
+    }));
     let action = fixture.action();
     let result = (|| {
         let receiver = runtime

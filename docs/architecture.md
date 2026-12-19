@@ -189,6 +189,10 @@ and limits of source analysis.
 ### Startup and UI
 
 - `src/main.rs`: app entry, single-instance guard, elevation, and runtime startup.
+- Host supplies tray and diagnostic callbacks when starting Runtime. The tray owns
+  visibility and localized notification delivery. Runtime unregisters its own listener
+  before joining the worker. Input hooks and Windows event watchers report errors on
+  their existing threads through the same diagnostic callbacks.
 - With `runtime-benchmark`, Host dispatches the headless Adaptive Engine and CPU Limiter
   modes in `src/benchmark.rs` and `src/benchmark/cpu_limiter.rs` before UI startup.
   They use the production runtime, controllers and recovery client. Runtime records
