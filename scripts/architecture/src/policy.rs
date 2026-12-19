@@ -181,6 +181,20 @@ pub fn model_os_access(path: &str) -> bool {
     }
 }
 
+// Host starts the client and Runtime observes availability. Only Control
+// can create, settle or discard entries in its recovery journal.
+pub fn recovery_mutation(path: &str) -> bool {
+    let Some(member) = path.strip_prefix("backend::crash_recovery::") else {
+        return false;
+    };
+    member.starts_with("record_")
+        || member.starts_with("forget_")
+        || matches!(
+            member.split("::").next(),
+            Some("RecoveryIntent" | "DeferredRecoveryIntent" | "ProcessValue")
+        )
+}
+
 // Also inspect resolved aliases. The PowerShell gate restricts the precise
 // adapter files and covers raw declarations outside the bindings.
 pub fn managed_writer(path: &str) -> bool {

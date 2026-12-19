@@ -1,5 +1,6 @@
 use super::by_time::next_by_time_change_delay;
 use super::*;
+use crate::features::advanced_controls::timer_resolution as timer_policy;
 use crate::features::power_plan_control::by_running_app::same_exclusion_selectors;
 
 pub(super) fn automation_refresh_interval(
@@ -345,12 +346,7 @@ pub(super) fn cpu_limiter_policy_varies_by_source(settings: &Settings) -> bool {
 }
 
 pub(super) fn timer_resolution_required(settings: &Settings) -> bool {
-    settings.timer_resolution.enabled
-        && settings
-            .timer_resolution
-            .rules
-            .iter()
-            .any(|rule| rule.enabled && rule.selector.is_configured())
+    timer_policy::configured(&settings.timer_resolution)
 }
 
 pub(super) fn timer_resolution_enablement_varies_by_source(settings: &Settings) -> bool {
@@ -363,26 +359,15 @@ pub(super) fn timer_resolution_enablement_varies_by_source(settings: &Settings) 
 }
 
 pub(super) fn timer_resolution_policy_varies_by_source(settings: &Settings) -> bool {
-    fn intents(profile: &Settings) -> impl Iterator<Item = (u8, &str, u32)> {
-        let enabled = feature_refresh_required(profile, profile.timer_resolution.enabled);
-        profile
-            .timer_resolution
-            .rules
-            .iter()
-            .filter(move |rule| enabled && rule.enabled && rule.selector.is_configured())
-            .map(|rule| {
-                (
-                    rule.selector.specificity(),
-                    rule.selector.value().trim_start(),
-                    rule.desired_100ns,
-                )
-            })
+    fn active(profile: &Settings) -> Option<&crate::config::TimerResolutionSettings> {
+        feature_refresh_required(profile, profile.timer_resolution.enabled)
+            .then_some(&profile.timer_resolution)
     }
 
     settings
         .on_battery
         .as_deref()
-        .is_some_and(|battery| intents(settings).ne(intents(battery)))
+        .is_some_and(|battery| !timer_policy::same_policy(active(settings), active(battery)))
 }
 
 pub(super) fn sleep_prevention_required(settings: &Settings) -> bool {

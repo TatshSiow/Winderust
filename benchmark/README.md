@@ -479,3 +479,24 @@ selector setup, watcher and intake checks, native discovery, logging and
 delivery. The outer elapsed time includes warmup and fixture preparation.
 Use cycles and latency when process CPU time falls below timer resolution.
 Compare allocations in separate heap builds.
+
+## Timer Resolution replay
+
+Run the existing release exporter with the revisions before and after the migration. The timer test uses
+simulated bounds and traps raw WinMM operations. It checks name fallback, exact selection, uncertainty,
+recovery, power pause, disable and ordered Action Log entries outside the timing loop. Each timed update
+selects the final matching rule with an unchanged period. The catalog-size field counts configured rules
+(100, 500 or 1,000). This replay excludes Windows observation, scheduling and native timer costs.
+
+~~~powershell
+$env:CARGO_PROFILE_RELEASE_LTO = 'off'
+$env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '16'
+$study = 'benchmark/suspension.py'
+py -3 -B $study --timer-resolution build timerBase '<base-sha>'
+py -3 -B $study --timer-resolution build timerNext '<candidate-sha>'
+py -3 -B $study --timer-resolution run timerPairs timerBase timerNext --pairs 12 --warm 40 --passes 4000
+~~~
+
+For allocation measurements use fresh build labels with the --heap flag and a separate run label.
+Keep work per update, thread cycles and process CPU time separate. A short launch may fit within
+one process CPU counter tick. Use fresh labels for retries and retain the original evidence.

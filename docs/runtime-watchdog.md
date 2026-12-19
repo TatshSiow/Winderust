@@ -71,8 +71,12 @@
   pass verifies the selected file's final path spelling. Missing, inaccessible or differently resolved
   short/reparse aliases produce Unknown. The collector compares case variants as ordinal equivalents.
   For name rules, grouping and incident continuity use the shared executable comparison. Only a confirmed
-  match joins observed paths, including case variants that require alias resolution. Case-sensitive directories
-  and native UNC behavior still lack controlled compatibility evidence.
+  match joins observed paths, including case variants that require alias resolution. If a comparison fails,
+  keep the spellings separate. Their individual lower bounds can prove excess but cannot prove recovery.
+  An unresolved spelling change preserves an active incident and its notification attempt until the paths
+  can be distinguished again. A confirmed match carries the original attempt forward once. Confirmed
+  separate installations qualify and recover independently. Case-sensitive directories and native UNC
+  behavior still lack controlled compatibility evidence.
 - One fresh catalog serves all rules. Read-only counts use the basic process snapshot when available and fall back
   to Toolhelp if the snapshot is invalid or incomplete. Instance Balancing keeps its own fresh Toolhelp catalog.
   Only a complete usable executable basename may exclude a different
@@ -88,7 +92,9 @@
   collection report a conflict.
 - Counts are sampled and non-atomic: short-lived processes may be missed. Incomplete counts provide a verified
   lower bound to the incident policy. A missing event watcher pauses sampling until coverage returns. Native
-  queries run outside the shared intake mutex; one-second visible/tray cadence is not a Windows-call deadline.
+  queries and filesystem comparisons against prior incidents finish before Runtime locks the shared intake,
+  rechecks settings and watcher coverage, and accepts the sample. The one-second visible and tray interval
+  sets the sampling cadence. Windows calls can take longer.
 - Excess and recovery each need two fresh qualifying samples at least one second apart. A lower bound above the
   maximum proves excess; only complete within-limit counts prove recovery. Uncertainty and gaps longer than three
   seconds restart qualification while preserving an unresolved incident. Each incident allows one notification

@@ -214,11 +214,9 @@ cleanup of the owned session. The drain-time QPC sample identifies impossible fu
 
 ## Timer Resolution
 
-Implementation paths:
-
-- `src/features/advanced_controls/timer_resolution.rs`: foreground rule, snapshot, and Action Log policy.
-- `src/control/timer_resolution.rs`: sole request lifecycle, switch, and clean-release owner.
-- `src/platform/windows/timer_resolution.rs`: sole WinMM capability query, begin, and end adapter.
+[Control](../src/control/timer_resolution.rs) queries bounds and pairs requests through the
+[WinMM adapter](../src/platform/windows/timer_resolution.rs). The [runtime contract](runtime-suspension.md#timer-resolution)
+covers selection and release failures.
 
 | API | Used for | Reference |
 | --- | --- | --- |

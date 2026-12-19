@@ -2,7 +2,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::{collections::BTreeMap, ops::RangeInclusive, ptr::null, sync::mpsc::Sender};
 
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
 use windows_sys::{
     core::GUID,
     Win32::{
@@ -19,6 +18,10 @@ use windows_sys::{
     },
 };
 
+use crate::metric_values::interrupt_timing::{
+    InterruptKind, InterruptTimingCaptureStart, InterruptTimingCpuRow, InterruptTimingReport,
+    InterruptTimingRow, InterruptTimingSecond, CAPTURE_SECONDS,
+};
 use crate::platform::windows::local_clock::rfc3339_fraction_digits;
 use crate::win_util::{last_error, wide_null};
 
@@ -26,49 +29,6 @@ const MAX_INTERRUPTS: usize = 262_144;
 const MAX_IMAGE_RECORDS: usize = 4_096;
 const MAX_MODULE_ROWS: usize = 5;
 const KERNEL_ADDRESS: u64 = 0xffff_0000_0000_0000;
-pub(super) const CAPTURE_SECONDS: usize = 5;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub(crate) enum InterruptKind {
-    #[serde(rename = "DPC")]
-    Dpc,
-    #[serde(rename = "ISR")]
-    Isr,
-    #[serde(rename = "Threaded DPC")]
-    ThreadedDpc,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct InterruptTimingRow {
-    pub(crate) kind: InterruptKind,
-    pub(crate) module: Option<String>,
-    pub(crate) count: usize,
-    pub(crate) total_inclusive_ms: f64,
-    pub(crate) max_inclusive_ms: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct InterruptTimingCpuRow {
-    pub(crate) cpu: u16,
-    pub(crate) dpc_count: usize,
-    pub(crate) isr_count: usize,
-    pub(crate) dpc_ms: f64,
-    pub(crate) isr_ms: f64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct InterruptTimingSecond {
-    pub(crate) dpc_ms: f64,
-    pub(crate) isr_ms: f64,
-    pub(crate) threaded_dpc_ms: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct InterruptTimingCaptureStart {
-    utc_sample: String,
-    qpc_sample_span_ns: u64,
-}
-
 pub(super) struct CaptureClockSample {
     pub(super) utc: SystemTime,
     pub(super) after_tick: i64,
@@ -89,21 +49,6 @@ impl CaptureClockSample {
             qpc_sample_span_ns,
         })
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct InterruptTimingReport {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) capture_start: Option<Box<InterruptTimingCaptureStart>>,
-    pub(crate) events_lost: u32,
-    pub(crate) buffers_lost: u32,
-    pub(crate) invalid_intervals: usize,
-    pub(crate) incomplete_intervals: usize,
-    pub(crate) invalid_image_records: usize,
-    pub(crate) unresolved_attribution: usize,
-    pub(crate) modules: Vec<InterruptTimingRow>,
-    pub(crate) per_cpu: Option<Vec<InterruptTimingCpuRow>>,
-    pub(crate) timeline: [InterruptTimingSecond; CAPTURE_SECONDS],
 }
 
 #[derive(Debug, thiserror::Error)]

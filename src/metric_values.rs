@@ -1,6 +1,8 @@
 //! Shared measurement values consumed by Dashboard, preview and automation.
 use std::time::{Duration, Instant, SystemTime};
 
+pub(crate) mod timer_resolution;
+
 // Allow dispatch and worker jitter around the Dashboard's one-second sampling interval.
 pub(crate) const MAX_SAMPLE_GAP: Duration = Duration::from_millis(1_500);
 
@@ -28,6 +30,26 @@ pub(crate) struct Sample {
 pub(crate) struct SampleTimestamp {
     pub(crate) instant: Instant,
     pub(crate) wall: SystemTime,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BottleneckState {
+    #[default]
+    Unknown,
+    Headroom,
+    CpuBound,
+    GpuBound,
+    Mixed,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BottleneckSnapshot {
+    pub enabled: bool,
+    pub state: BottleneckState,
+    pub total_cpu_tenths: Option<u16>,
+    pub busiest_cpu_tenths: Option<u16>,
+    pub busiest_gpu_tenths: Option<u16>,
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -64,3 +86,5 @@ pub struct NetworkUsageSnapshot {
     pub download_bytes_per_second: Option<f64>,
     pub upload_bytes_per_second: Option<f64>,
 }
+
+pub(crate) mod interrupt_timing;

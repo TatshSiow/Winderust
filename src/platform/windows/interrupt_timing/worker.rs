@@ -28,10 +28,11 @@ use windows_sys::{
     },
 };
 
+use crate::metric_values::interrupt_timing::CAPTURE_SECONDS;
 use crate::platform::windows::cpu_allocation::topology;
 
 use super::{
-    decode::{decode_live, CaptureClockSample, CAPTURE_SECONDS},
+    decode::{decode_live, CaptureClockSample},
     InterruptTimingError, Outcome,
 };
 

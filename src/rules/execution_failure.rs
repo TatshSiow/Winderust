@@ -6,10 +6,9 @@ use std::{
 };
 
 use crate::config::{
-    normalize_execution_failure_suppression_threshold,
+    normalize_execution_failure_suppression_threshold, normalize_path_slashes,
     DEFAULT_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD,
 };
-use crate::foreground::process_failure_key as normalize_process_failure_key;
 
 static EXECUTION_FAILURE_SUPPRESSION_THRESHOLD: AtomicU8 =
     AtomicU8::new(DEFAULT_EXECUTION_FAILURE_SUPPRESSION_THRESHOLD);
@@ -145,25 +144,26 @@ impl ExecutionFailureTracker {
         if self.is_empty() {
             return ExecutionSuppression::default();
         }
-        let Some(key) = process_failure_key(process_name) else {
+        let Some(key) = nonempty_process_failure_key(process_name) else {
             return ExecutionSuppression::default();
         };
         self.key_suppression(&key)
     }
 
     pub fn record_process_failure(&mut self, process_name: &str) -> bool {
-        process_failure_key(process_name).is_some_and(|key| self.record_key_failure(&key))
+        nonempty_process_failure_key(process_name).is_some_and(|key| self.record_key_failure(&key))
     }
 
     pub fn suppress_process_failure(&mut self, process_name: &str) -> bool {
-        process_failure_key(process_name).is_some_and(|key| self.suppress_key_failure(&key))
+        nonempty_process_failure_key(process_name)
+            .is_some_and(|key| self.suppress_key_failure(&key))
     }
 
     pub fn clear_process_failure(&mut self, process_name: &str) {
         if self.is_empty() {
             return;
         }
-        if let Some(key) = process_failure_key(process_name) {
+        if let Some(key) = nonempty_process_failure_key(process_name) {
             self.clear_key_failure(&key);
         }
     }
@@ -184,13 +184,41 @@ impl ExecutionSuppression {
     }
 }
 
-fn process_failure_key(process_identity: &str) -> Option<String> {
-    (!process_identity.trim().is_empty()).then(|| normalize_process_failure_key(process_identity))
+pub(crate) fn process_failure_key(process_identity: &str) -> String {
+    normalize_path_slashes(process_identity).into_owned()
+}
+
+fn nonempty_process_failure_key(process_identity: &str) -> Option<String> {
+    (!process_identity.trim().is_empty()).then(|| process_failure_key(process_identity))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_failure_keys_preserve_exact_path_identity() {
+        assert_eq!(
+            process_failure_key(r"C:/Games/app.exe"),
+            process_failure_key(r"C:\Games\app.exe")
+        );
+        assert_ne!(
+            process_failure_key(r"C:\Games\APP.exe"),
+            process_failure_key(r"C:\Games\app.exe")
+        );
+        assert_ne!(
+            process_failure_key(r"C:\Games\app.exe"),
+            process_failure_key(r"C:\Tools\app.exe")
+        );
+        let mut tracker = ExecutionFailureTracker::default();
+        assert!(!tracker.record_process_failure(" \t"));
+        assert!(!tracker.suppress_process_failure(""));
+        assert!(tracker.is_empty());
+        assert!(tracker.suppress_process_failure(" C:/Games/app.exe "));
+        assert!(!tracker.process_suppression(r"C:\Games\app.exe").suppressed);
+        tracker.clear_process_failure(r" C:\Games\app.exe ");
+        assert!(tracker.is_empty());
+    }
 
     #[test]
     fn tracker_keeps_exact_paths_and_same_named_binaries_separate() {

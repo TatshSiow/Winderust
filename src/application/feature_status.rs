@@ -1,9 +1,9 @@
 use super::SettingsEditor;
 use crate::{
     adaptive_engine_process::{RestraintIdlePause, ZoneStatus},
-    bottleneck_classifier::BottleneckState,
     config::{PowerSourceProfile, Settings},
     control::priority_efficiency::AdaptiveRestraintState,
+    metric_values::BottleneckState,
     runtime::automation::adaptive_engine::AdaptiveEngineProcessSnapshot,
     runtime::automation::RuntimeStatusSnapshot,
 };
