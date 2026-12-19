@@ -10,11 +10,23 @@ pub(crate) trait TimerResolutionPlatform {
     fn release(&self, active_100ns: u32) -> Result<(), String>;
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct SimulatedTimerCalls {
+    pub(crate) requests: Vec<u32>,
+    pub(crate) release_attempts: Vec<u32>,
+    pub(crate) successful_releases: Vec<u32>,
+    pub(crate) fail_next_release: bool,
+}
+
+#[derive(Debug, Default, Clone)]
+#[cfg_attr(not(test), derive(Copy))]
 pub(crate) struct WindowsTimerResolutionPlatform {
     // Exercise the scheduler and real controller without changing this test process's period.
     #[cfg(test)]
     pub(crate) simulated_bounds: Option<TimerResolutionInfo>,
+    #[cfg(test)]
+    pub(crate) simulated_calls: Option<std::sync::Arc<std::sync::Mutex<SimulatedTimerCalls>>>,
 }
 
 impl TimerResolutionPlatform for WindowsTimerResolutionPlatform {
@@ -45,6 +57,9 @@ impl TimerResolutionPlatform for WindowsTimerResolutionPlatform {
     fn request(&self, desired_100ns: u32) -> Result<u32, String> {
         #[cfg(test)]
         if self.simulated_bounds.is_some() {
+            if let Some(calls) = &self.simulated_calls {
+                calls.lock().unwrap().requests.push(desired_100ns);
+            }
             return Ok(desired_100ns);
         }
         let period_ms = resolution_100ns_to_period_ms(desired_100ns);
@@ -56,6 +71,14 @@ impl TimerResolutionPlatform for WindowsTimerResolutionPlatform {
     fn release(&self, active_100ns: u32) -> Result<(), String> {
         #[cfg(test)]
         if self.simulated_bounds.is_some() {
+            if let Some(calls) = &self.simulated_calls {
+                let mut calls = calls.lock().unwrap();
+                calls.release_attempts.push(active_100ns);
+                if std::mem::take(&mut calls.fail_next_release) {
+                    return Err("simulated release failure".into());
+                }
+                calls.successful_releases.push(active_100ns);
+            }
             return Ok(());
         }
         let period_ms = resolution_100ns_to_period_ms(active_100ns);

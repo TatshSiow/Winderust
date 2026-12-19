@@ -2226,6 +2226,119 @@ mod settings_tests {
     use super::*;
 
     #[test]
+    fn timer_resolution_retries_the_owned_period_before_shutdown_after_observation_loss() {
+        use crate::{
+            config::{ExecutableSelector, TimerResolutionRule},
+            process_values::ForegroundProcess,
+            runtime::observations::ObservationSources,
+        };
+        use RefreshDomain::TimerResolution;
+
+        let mut settings = Settings::default();
+        settings.timer_resolution.enabled = true;
+        settings.timer_resolution.rules.push(TimerResolutionRule {
+            enabled: true,
+            selector: ExecutableSelector::from_name("editor.exe").unwrap(),
+            desired_100ns: 15_500,
+        });
+        settings.battery_profile_mut().timer_resolution.enabled = false;
+
+        for power_lost in [false, true] {
+            let mut runner = RuntimeCore::default();
+            let (controller, calls) = TimerResolutionController::simulated_with_failed_release();
+            runner.timer_resolution_controller = controller;
+            let mut foreground = CycleObservations::with_sources(ObservationSources {
+                foreground_process_id: || Some(41),
+                process_from_id: |id| {
+                    Some(ForegroundProcess {
+                        id,
+                        name: "editor.exe".into(),
+                        executable_path: r"C:\Apps\editor.exe".into(),
+                        is_critical: Some(false),
+                    })
+                },
+                ..Default::default()
+            });
+            let active = runner.run_timer_resolution_update(&settings, false, &mut foreground);
+            assert_eq!(active.requested_100ns, Some(20_000));
+
+            let plan = |runner: &RuntimeCore| {
+                RefreshPlan::new(
+                    PassInputs {
+                        configured: &settings,
+                        settings: &settings,
+                        plugged_in: (!power_lost).then_some(true),
+                        watcher_active: true,
+                        hidden: false,
+                        settings_changed: false,
+                        newly_blocked: false,
+                        instance_balancing_reset: false,
+                        controller_poll_required: false,
+                        wake: &WakeSchedule::new(&Default::default(), &Default::default()),
+                    },
+                    runner,
+                    &mut false,
+                )
+            };
+            let update = |runner: &mut RuntimeCore, plan: &RefreshPlan| {
+                assert_eq!(plan.source.timer_resolution_waits_for_source, power_lost);
+                runner.run_timer_resolution_update(
+                    &settings,
+                    plan.source.timer_resolution_waits_for_source,
+                    &mut CycleObservations::default().with_foreground_source(|| None),
+                )
+            };
+            let now = Instant::now();
+            let mut scheduler = RefreshScheduler::new(now);
+            let watched = plan(&runner);
+            let failed = update(&mut runner, &watched);
+            assert!(failed.observation_paused);
+            assert_eq!(failed.waiting_for_power_source, power_lost);
+            assert_eq!(
+                failed.last_error.as_deref(),
+                Some("simulated release failure")
+            );
+            assert_eq!(failed.requested_100ns, Some(20_000));
+            watched.schedule_timer_resolution(&mut scheduler, now, &failed);
+
+            // Rebuild the plan as the worker does. The outstanding period keeps the
+            // retry eligible even when the power source still cannot be determined.
+            let retry = plan(&runner);
+            let due = now + TIMER_RESOLUTION_REFRESH_INTERVAL;
+            assert!(!retry.schedule.is_due(
+                &scheduler,
+                TimerResolution,
+                due - Duration::from_millis(1)
+            ));
+            assert!(retry.schedule.is_due(&scheduler, TimerResolution, due));
+            let released = update(&mut runner, &retry);
+            assert!(released.observation_paused && released.last_error.is_none());
+            assert_eq!(released.requested_100ns, None);
+            assert!(!runner.timer_resolution_request_active());
+            runner.shutdown().unwrap();
+            assert_eq!(
+                runner
+                    .action_log
+                    .entries()
+                    .into_iter()
+                    .filter(|entry| entry.feature == ActionLogFeature::TimerResolution)
+                    .map(|entry| entry.result)
+                    .collect::<Vec<_>>(),
+                [
+                    ActionLogResult::Applied,
+                    ActionLogResult::Failed,
+                    ActionLogResult::Restored
+                ]
+            );
+            drop(runner);
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.requests, [20_000]);
+            assert_eq!(calls.release_attempts, [20_000, 20_000]);
+            assert_eq!(calls.successful_releases, [20_000]);
+        }
+    }
+
+    #[test]
     fn inactive_adaptive_power_clears_errors_after_the_managed_plan_is_released() {
         const CLEANUP_ERROR: &str = "Access is denied. (0x00000005)";
         const APPLY_ERROR: &str = "Adaptive plan apply failed";
