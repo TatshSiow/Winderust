@@ -103,6 +103,8 @@ def inject_limits(dest, source):
     migrated = "struct InstanceLimitsPolicy" in policy.read_text(encoding="utf-8")
     policy_type = "InstanceLimitsPolicy" if migrated else "InstanceLimitsManager"
     extra = ", &crate::runtime::observations::ExecutableObservations" if migrated else ""
+    if migrated and "instance_limits_paths()" in runtime.read_text(encoding="utf-8"):
+        extra = ", &super::instance_limits_paths()"
     owner = "super" if migrated else "crate::control::instance_limits"
     values = "crate::process_values" if migrated else "crate::control"
     source += f"""
