@@ -100,9 +100,10 @@ Per-process GPU Usage reads the decimal PID directly from each UTF-16 name.
 
 The observed provider instance convention is
 `pid_<pid>_luid_<high>_<low>_phys_<index>_eng_<index>_engtype_<type>`.
-For the system bottleneck observation in `src/bottleneck_classifier.rs`,
-the sampler sums process contributions with the same physical-engine suffix,
-clamps each engine to 100%, and reports the busiest engine.
+For the system bottleneck observation the GPU reader sums contributions with the same physical-engine
+suffix, clamps each engine to 100% and reports the busiest engine. The [runtime sampler](../src/runtime/bottleneck.rs)
+owns query warmup, retry and reset. The [classifier](../src/bottleneck_classifier.rs) stabilizes the observed
+CPU and GPU readings without opening a query.
 
 Process List requests per-process GPU Usage only while the page and column
 are visible. It associates readings only with processes whose creation times

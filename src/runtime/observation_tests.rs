@@ -630,7 +630,7 @@ fn app_suspension_reports_a_running_app_after_process_enrichment() {
 #[ignore = "profiles live Windows observations; run alone with --nocapture"]
 fn profile_live_observation_costs() {
     use std::time::{Duration, Instant};
-    let mut classifier = crate::bottleneck_classifier::BottleneckClassifier::default();
+    let mut classifier = super::bottleneck::BottleneckSampler::default();
     let mut cpu = crate::cpu::CpuUsageMonitor::default();
     for sample in 0..12 {
         let mut observations = CycleObservations::default();

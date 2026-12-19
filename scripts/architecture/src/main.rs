@@ -127,6 +127,7 @@ impl Graph {
                         || (from != "control" && policy::managed_writer(&path))
                 }
                 "UI-library" => from != "desktop" && from != "host",
+                "control" if from != "control" && policy::recovery_mutation(&path) => true,
                 _ => !policy::allowed(from, to) || cross_family,
             };
             if internal

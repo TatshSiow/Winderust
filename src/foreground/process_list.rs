@@ -942,10 +942,6 @@ pub fn process_executable_path(process: &ProcessInfo) -> Option<PathBuf> {
     verified_process_executable_path(process).map(Cow::into_owned)
 }
 
-pub fn process_failure_key(process_identity: &str) -> String {
-    normalize_path_slashes(process_identity).into_owned()
-}
-
 pub fn process_count_label(count: usize) -> String {
     if count == 1 {
         "1 process".to_owned()

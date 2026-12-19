@@ -10,8 +10,8 @@ use crate::{
         SettingsEditor, Win32PrioritySeparationError, Win32PrioritySeparationService,
     },
     config::PowerSourceProfile,
+    metric_values::timer_resolution::{format_resolution_ms, TimerResolutionSnapshot},
     runtime::automation::RuntimeFeatureStatus,
-    timer_resolution::{format_resolution_ms, TimerResolutionSnapshot},
     ui::inputs::{restrict, InputFormat},
 };
 

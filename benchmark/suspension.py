@@ -1,4 +1,4 @@
-"""Replay App Suspension, Sleep Prevention, Resource Thresholds or Instance Limits. Only trusted local Git revisions."""
+"""Replay App Suspension, Sleep Prevention, Resource Thresholds, Instance Limits or Timer Resolution. Only trusted local Git revisions."""
 import argparse
 import ctypes
 import csv
@@ -66,6 +66,23 @@ def inject_suspension(dest, source):
     if count != 1:
         raise ValueError("Could not block native assignment")
     control.write_text(blocked, encoding="utf-8")
+
+
+def inject_timer_resolution(dest, source):
+    src = dest / "src"
+    with (src / "runtime/automation.rs").open("a", encoding="utf-8") as f:
+        f.write("\n#[cfg(test)]\nmod timer_resolution_study;\n")
+    (src / "runtime/automation/timer_resolution_study.rs").write_text(source, encoding="utf-8")
+    # Fail closed even if a future controller bypasses its simulated bounds.
+    adapter = src / "platform/windows/timer_resolution.rs"
+    code, n = re.subn(r'^#\[link\(name = "winmm"\)\]\nunsafe extern "system" \{.*?^\}', """
+unsafe fn time_get_dev_caps(_: *mut TimeCaps, _: u32) -> u32 { panic!("native query") }
+unsafe fn time_begin_period(_: u32) -> u32 { panic!("native request") }
+unsafe fn time_end_period(_: u32) -> u32 { panic!("native release") }""",
+                      adapter.read_text(encoding="utf-8"), flags=re.M | re.S)
+    if n != 1:
+        raise ValueError("Cannot isolate WinMM timer operations")
+    adapter.write_text(code, encoding="utf-8")
 
 
 def inject_limits(dest, source):
@@ -159,6 +176,8 @@ def build(dest, rev, heap, study, *, instrument=None):
         source = instrument(dest, source)
     if study in ("sleep_prevention", "resource_thresholds"):
         inject_watchdog(dest, source, study)
+    elif study == "timer_resolution":
+        inject_timer_resolution(dest, source)
     elif study == "instance_limits":
         inject_limits(dest, source)
     else:
@@ -274,6 +293,7 @@ if __name__ == "__main__":
     studies.add_argument("--sleep-prevention", action="store_true")
     studies.add_argument("--resource-thresholds", action="store_true")
     studies.add_argument("--instance-limits", action="store_true")
+    studies.add_argument("--timer-resolution", action="store_true")
     modes = parser.add_subparsers(dest="mode", required=True)
     b = modes.add_parser("build")
     b.add_argument("label", type=label)
@@ -295,6 +315,9 @@ if __name__ == "__main__":
     if args.instance_limits:
         study = "instance_limits"
         WORK = ROOT / "target/m6d/limits-study"
+    if args.timer_resolution:
+        study = "timer_resolution"
+        WORK = ROOT / "target/m6e/timer-study"
     target = WORK / args.label
     target.mkdir(parents=True)
     if args.mode == "build":

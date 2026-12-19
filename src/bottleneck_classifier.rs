@@ -1,51 +1,24 @@
-use crate::{cpu::PerProcessorUsageMonitor, platform::windows::gpu_usage::GpuUsageQuery};
+use crate::metric_values::{BottleneckSnapshot, BottleneckState};
 
 const CPU_BUSY_PERCENT: f32 = 85.0;
 const BUSIEST_CPU_BUSY_PERCENT: f32 = 90.0;
 const GPU_BUSY_PERCENT: f32 = 75.0;
 const STABLE_SAMPLE_COUNT: u8 = 3;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum BottleneckState {
-    #[default]
-    Unknown,
-    Headroom,
-    CpuBound,
-    GpuBound,
-    Mixed,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct BottleneckSnapshot {
-    pub enabled: bool,
-    pub state: BottleneckState,
-    pub total_cpu_tenths: Option<u16>,
-    pub busiest_cpu_tenths: Option<u16>,
-    pub busiest_gpu_tenths: Option<u16>,
-    pub last_error: Option<String>,
-}
-
 #[derive(Default)]
 pub(crate) struct BottleneckClassifier {
-    processors: PerProcessorUsageMonitor,
-    gpu: Option<GpuUsageQuery>,
     candidate: BottleneckState,
     candidate_samples: u8,
     stable: BottleneckState,
 }
 
 impl BottleneckClassifier {
-    pub(crate) fn reset(&mut self) -> BottleneckSnapshot {
-        *self = Self::default();
-        BottleneckSnapshot::default()
-    }
-
-    pub(crate) fn sample(&mut self, total_cpu: Option<f32>) -> BottleneckSnapshot {
-        let busiest_cpu = self
-            .processors
-            .sample()
-            .and_then(|usage| usage.into_iter().reduce(f32::max));
-        let gpu = self.gpu_sample();
+    pub(crate) fn observe(
+        &mut self,
+        total_cpu: Option<f32>,
+        busiest_cpu: Option<f32>,
+        gpu: Result<Option<f32>, String>,
+    ) -> BottleneckSnapshot {
         let (busiest_gpu, last_error) = match gpu {
             Ok(value) => (value, None),
             Err(error) => (None, Some(error)),
@@ -75,20 +48,6 @@ impl BottleneckClassifier {
         if raw == BottleneckState::Unknown || self.candidate_samples >= STABLE_SAMPLE_COUNT {
             self.stable = raw;
         }
-    }
-
-    fn gpu_sample(&mut self) -> Result<Option<f32>, String> {
-        if self.gpu.is_none() {
-            self.gpu = Some(GpuUsageQuery::open().map_err(|error| error.to_string())?);
-        }
-        let Some(gpu) = self.gpu.as_mut() else {
-            return Err("GPU query was not initialized.".to_owned());
-        };
-        let result = gpu.sample().map_err(|error| error.to_string());
-        if result.is_err() {
-            self.gpu = None;
-        }
-        result
     }
 }
 
@@ -139,6 +98,11 @@ mod tests {
             classify(90.0, Some(95.0), Some(80.0)),
             BottleneckState::Mixed
         );
+        assert_eq!(classify(85.0, None, Some(75.0)), BottleneckState::Mixed);
+        assert_eq!(
+            classify(10.0, Some(90.0), Some(20.0)),
+            BottleneckState::CpuBound
+        );
         assert_eq!(classify(90.0, Some(95.0), None), BottleneckState::Unknown);
         assert_eq!(classify(20.0, None, Some(10.0)), BottleneckState::Unknown);
         assert_eq!(classify(90.0, None, Some(10.0)), BottleneckState::CpuBound);
@@ -146,38 +110,44 @@ mod tests {
 
     #[test]
     fn missing_data_clears_the_state_before_three_sample_recovery() {
+        use BottleneckState::{CpuBound, GpuBound, Unknown};
         let mut classifier = BottleneckClassifier::default();
-        classifier.stabilize(BottleneckState::GpuBound);
-        classifier.stabilize(BottleneckState::GpuBound);
-        assert_eq!(classifier.stable, BottleneckState::Unknown);
-        classifier.stabilize(BottleneckState::GpuBound);
-        assert_eq!(classifier.stable, BottleneckState::GpuBound);
-        classifier.stabilize(BottleneckState::CpuBound);
-        assert_eq!(classifier.stable, BottleneckState::GpuBound);
-
-        classifier.stabilize(BottleneckState::Unknown);
-        assert_eq!(classifier.stable, BottleneckState::Unknown);
-        for _ in 0..2 {
-            classifier.stabilize(BottleneckState::CpuBound);
-            assert_eq!(classifier.stable, BottleneckState::Unknown);
+        for expected in [Unknown, Unknown, GpuBound] {
+            assert_eq!(
+                classifier
+                    .observe(Some(10.0), Some(20.0), Ok(Some(75.0)))
+                    .state,
+                expected
+            );
         }
-        classifier.stabilize(BottleneckState::CpuBound);
-        assert_eq!(classifier.stable, BottleneckState::CpuBound);
-    }
-
-    #[test]
-    fn reset_discards_the_per_processor_baseline() {
-        let mut classifier = BottleneckClassifier::default();
-        classifier.processors.sample_busy_processor_for_test(10);
         assert_eq!(
-            classifier.processors.sample_busy_processor_for_test(20),
-            Some(vec![100.0])
+            classifier.observe(Some(86.0), None, Ok(Some(40.0))).state,
+            GpuBound
         );
 
-        assert_eq!(classifier.reset(), BottleneckSnapshot::default());
+        let failure = classifier.observe(Some(86.0), Some(92.5), Err("GPU read failed".into()));
         assert_eq!(
-            classifier.processors.sample_busy_processor_for_test(30),
-            None
+            failure,
+            BottleneckSnapshot {
+                enabled: true,
+                state: Unknown,
+                total_cpu_tenths: Some(860),
+                busiest_cpu_tenths: Some(925),
+                busiest_gpu_tenths: None,
+                last_error: Some("GPU read failed".into()),
+            }
         );
+        for expected in [Unknown, Unknown, CpuBound] {
+            let sample = classifier.observe(Some(86.0), None, Ok(Some(40.0)));
+            assert_eq!(sample.state, expected);
+            assert_eq!(sample.last_error, None);
+        }
+        let priming = classifier.observe(Some(86.0), Some(95.0), Ok(None));
+        assert_eq!(priming.state, Unknown);
+        assert_eq!(priming.last_error, None);
+        let missing_cpu = classifier.observe(None, Some(95.0), Ok(Some(89.0)));
+        assert_eq!(missing_cpu.state, Unknown);
+        assert_eq!(missing_cpu.total_cpu_tenths, None);
+        assert_eq!(missing_cpu.busiest_gpu_tenths, Some(890));
     }
 }

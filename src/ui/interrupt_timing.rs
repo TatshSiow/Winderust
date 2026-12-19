@@ -8,9 +8,10 @@ use std::{
 use cpui::{Align, FileDialog, TableColumn, Ui};
 use rust_i18n::t;
 
-use crate::backend::interrupt_timing::{
-    export_report, CaptureUpdate, InterruptKind, InterruptTimingCapture, InterruptTimingError,
-    InterruptTimingReport,
+use crate::application::interrupt_timing::export_report;
+use crate::backend::interrupt_timing::InterruptTimingCapture;
+use crate::metric_values::interrupt_timing::{
+    CaptureUpdate, InterruptKind, InterruptTimingError, InterruptTimingReport,
 };
 use crate::ui::{
     notifications,
@@ -35,8 +36,8 @@ enum Export {
     Writing(Receiver<Result<(), String>>),
 }
 
-#[derive(Default)]
 pub(super) struct Editor {
+    report_unobserved: fn(&InterruptTimingError),
     capture: Option<InterruptTimingCapture>,
     report: Option<InterruptTimingReport>,
     error: Option<InterruptTimingError>,
@@ -44,7 +45,25 @@ pub(super) struct Editor {
     export: Export,
 }
 
+#[cfg(test)]
+impl Default for Editor {
+    fn default() -> Self {
+        Self::new(|_| {})
+    }
+}
+
 impl Editor {
+    pub(super) fn new(report_unobserved: fn(&InterruptTimingError)) -> Self {
+        Self {
+            report_unobserved,
+            capture: None,
+            report: None,
+            error: None,
+            cancelling: false,
+            export: Export::Ready,
+        }
+    }
+
     pub(super) fn view(&mut self, ui: &mut Ui<'_>) {
         let open = settings_card(ui).children(|ui| {
             setting_row(ui, &t!("interrupt_timing.title"), None, |ui| {
@@ -110,7 +129,7 @@ impl Editor {
                     .clicked()
                 {
                     self.error = None;
-                    match InterruptTimingCapture::start() {
+                    match InterruptTimingCapture::start(self.report_unobserved) {
                         Ok(queued) => *capture = Some(queued),
                         Err(error) => self.error = Some(report_failure(ui, error)),
                     }
