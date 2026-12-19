@@ -275,31 +275,28 @@ static VISIBILITY_CALLBACK: Mutex<Option<VisibilityCallback>> = Mutex::new(None)
 
 type VisibilityCallback = Arc<dyn Fn(bool) + Send + Sync>;
 
-pub struct TrayVisibilityWatcher {
-    callback: VisibilityCallback,
+#[cfg(test)]
+pub(crate) fn has_visibility_listener() -> bool {
+    VISIBILITY_CALLBACK.lock().unwrap().is_some()
 }
 
-impl TrayVisibilityWatcher {
-    pub fn start(callback: VisibilityCallback) -> Self {
-        let mut slot = VISIBILITY_CALLBACK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *slot = Some(Arc::clone(&callback));
-        Self { callback }
-    }
+pub(crate) fn watch_visibility(callback: &VisibilityCallback) -> fn(&VisibilityCallback) {
+    let mut slot = VISIBILITY_CALLBACK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *slot = Some(Arc::clone(callback));
+    unwatch_visibility
 }
 
-impl Drop for TrayVisibilityWatcher {
-    fn drop(&mut self) {
-        let mut slot = VISIBILITY_CALLBACK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slot
-            .as_ref()
-            .is_some_and(|callback| Arc::ptr_eq(callback, &self.callback))
-        {
-            *slot = None;
-        }
+fn unwatch_visibility(callback: &VisibilityCallback) {
+    let mut slot = VISIBILITY_CALLBACK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if slot
+        .as_ref()
+        .is_some_and(|registered| Arc::ptr_eq(registered, callback))
+    {
+        *slot = None;
     }
 }
 
@@ -1034,6 +1031,22 @@ pub(crate) fn set_hidden_to_tray(hidden: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retiring_a_visibility_listener_preserves_its_replacement() {
+        let before: VisibilityCallback = Arc::new(|_| {});
+        let after: VisibilityCallback = Arc::new(|_| {});
+        let retire = watch_visibility(&before);
+        let remove = watch_visibility(&after);
+        retire(&before);
+        assert!(VISIBILITY_CALLBACK
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|c| Arc::ptr_eq(c, &after)));
+        remove(&after);
+        assert!(VISIBILITY_CALLBACK.lock().unwrap().is_none());
+    }
 
     fn tray_callback_payload(icon: u32, event: u32) -> LPARAM {
         ((icon << 16) | event) as LPARAM

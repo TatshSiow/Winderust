@@ -112,7 +112,7 @@ impl RuntimeCore {
                 ),
                 InstanceLimitsEvent::Error(_, error) => (ActionLogResult::Failed, error),
                 InstanceLimitsEvent::Notify(_) => {
-                    let result = tray::show_notification(
+                    let result = (shared.notify)(
                         &t!("instance_limits.notification_title"),
                         &t!(
                             "instance_limits.notification_body",
@@ -121,8 +121,7 @@ impl RuntimeCore {
                             maximum = maximum
                         ),
                         false,
-                    )
-                    .map_err(tray::NotificationError::localized);
+                    );
                     match result {
                         Ok(()) => (
                             ActionLogResult::Applied,

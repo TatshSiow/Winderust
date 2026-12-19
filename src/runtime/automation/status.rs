@@ -468,7 +468,7 @@ pub(super) fn update_worker_error(shared: &SharedAutomationState, error: Option<
     let mut state = shared.lock_state();
     if state.status.worker_error != error {
         if let Some(error) = &error {
-            crate::backend::diagnostics::error("runtime.automation.worker_failed", error);
+            (shared.diagnostics.error)("runtime.automation.worker_failed", format_args!("{error}"));
         }
         state.status.worker_error = error;
         bump_status_generation(shared, &mut state);

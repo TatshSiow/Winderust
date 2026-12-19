@@ -24,8 +24,8 @@ use windows_sys::Win32::{
 
 use super::input_tracker::{InputHookConfig, InputHookEvents};
 use crate::{
-    backend::diagnostics,
     platform::windows::message_loop::{MessageLoop, MessageLoopStartError},
+    runtime::RuntimeDiagnostics,
     win_util::last_error,
 };
 
@@ -48,6 +48,7 @@ pub struct InputHook {
     config: InputHookConfig,
     message_loop: Arc<MessageLoop>,
     thread: Option<JoinHandle<()>>,
+    diagnostics: RuntimeDiagnostics,
 }
 
 impl InputHook {
@@ -55,6 +56,7 @@ impl InputHook {
         config: InputHookConfig,
         callback: EventCallback,
         on_stopped: impl FnOnce() + Send + 'static,
+        diagnostics: RuntimeDiagnostics,
     ) -> Result<Self, MessageLoopStartError<Self>> {
         if !config.keyboard && !config.mouse {
             return Err("No input hooks are enabled.".to_owned().into());
@@ -75,6 +77,7 @@ impl InputHook {
                     sender,
                     &worker_loop,
                     InputHookExit(Some(on_stopped)),
+                    diagnostics,
                 );
             })
             .map_err(|error| format!("Could not start the input hook thread: {error}"))?;
@@ -83,6 +86,7 @@ impl InputHook {
             config,
             message_loop,
             thread: Some(thread),
+            diagnostics,
         };
         match hook.message_loop.wait_for_start(receiver, "The input hook") {
             Ok(()) => Ok(hook),
@@ -128,7 +132,7 @@ impl Drop for InputHook {
             .is_some_and(|thread| !thread.is_finished())
         {
             if let Err(error) = self.message_loop.request_stop() {
-                diagnostics::error(
+                (self.diagnostics.error)(
                     "activity.input_hook.shutdown_failed",
                     format_args!("Input hook shutdown failed: {error}"),
                 );
@@ -143,6 +147,7 @@ fn hook_thread(
     sender: mpsc::Sender<Result<(), String>>,
     message_loop: &Arc<MessageLoop>,
     on_exit: InputHookExit<impl FnOnce()>,
+    diagnostics: RuntimeDiagnostics,
 ) {
     // SAFETY: A null module name asks Windows for the current process module.
     let module = unsafe { GetModuleHandleW(null()) };
@@ -207,21 +212,14 @@ fn hook_thread(
 
     if !message_loop.is_stopping() && sender.send(Ok(())).is_ok() {
         if let Err(error) = message_loop.run() {
-            diagnostics::error(
+            (diagnostics.error)(
                 "activity.input_hook.loop_failed",
                 format_args!("Input hook message loop failed: {error}"),
             );
         }
     }
 
-    let callback_panicked = INPUT_EVENT_CALLBACK.take().is_none();
-    drop(on_exit);
-    if callback_panicked {
-        diagnostics::error(
-            "activity.input_hook.subscriber_panicked",
-            "Input hook callback panicked. The hook was stopped.",
-        );
-    }
+    finish_input_callback(on_exit, diagnostics);
     // SAFETY: each non-null hook belongs to this thread and is unhooked at most once.
     unsafe {
         if !keyboard_hook.is_null() {
@@ -230,6 +228,17 @@ fn hook_thread(
         if !mouse_hook.is_null() {
             UnhookWindowsHookEx(mouse_hook);
         }
+    }
+}
+
+fn finish_input_callback(on_exit: InputHookExit<impl FnOnce()>, diagnostics: RuntimeDiagnostics) {
+    let callback_panicked = INPUT_EVENT_CALLBACK.take().is_none();
+    drop(on_exit);
+    if callback_panicked {
+        (diagnostics.error)(
+            "activity.input_hook.subscriber_panicked",
+            format_args!("Input hook callback panicked. The hook was stopped."),
+        );
     }
 }
 
@@ -390,6 +399,22 @@ mod tests {
             record_input_event(MOUSE_EVENT);
 
             assert_eq!(calls.load(Ordering::Relaxed), 1);
+            thread_local! {
+                static REPORTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+            }
+            let on_exit = InputHookExit(Some(|| {
+                REPORTS.with_borrow_mut(|reports| reports.push("stopped".into()));
+            }));
+            finish_input_callback(on_exit, RuntimeDiagnostics {
+                error: |key, message| {
+                    REPORTS.with_borrow_mut(|reports| reports.push(format!("{key} {message}")));
+                },
+                ..RuntimeDiagnostics::SILENT
+            });
+            assert_eq!(REPORTS.with(std::cell::RefCell::take), [
+                "stopped",
+                "activity.input_hook.subscriber_panicked Input hook callback panicked. The hook was stopped."
+            ]);
             // SAFETY: The output is writable and a null window selects this thread's queue.
             let quit = unsafe {
                 PeekMessageW(

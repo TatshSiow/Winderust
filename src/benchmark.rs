@@ -8,15 +8,16 @@ use crate::{
     application::{
         adaptive_presets::{apply_built_in_adaptive_engine_preset, BuiltInAdaptiveEnginePreset},
         adaptive_processor_power_presets::BuiltInPreset,
+        interrupt_timing::export_report,
         settings::RuntimeSettingsSnapshot,
     },
     backend::{crash_recovery, interrupt_timing::InterruptTimingCapture, privilege},
     config::{AdaptiveEngineExclusionRule, PowerSourceProfile, Settings},
     control::power_plan::PowerPlanOwner,
-    metric_values::interrupt_timing::{CaptureUpdate, InterruptTimingError, InterruptTimingReport},
-    power,
+    metric_values::interrupt_timing::CaptureUpdate,
+    power, report_suspension_cleanup_error, report_unobserved_capture,
     runtime::{
-        automation::{RuntimeHandle, RuntimeStartup, RuntimeStatusSnapshot},
+        automation::{RuntimeHandle, RuntimeStatusSnapshot},
         pressure_trace::PressureTrace,
     },
     win_util::NamedMutexGuard,
@@ -197,14 +198,7 @@ fn write(path: &Path, name: &str, content: &str) -> Result<(), String> {
     fs::rename(temporary, path.join(name)).map_err(|e| e.to_string())
 }
 
-type ExportReport = fn(&Path, &InterruptTimingReport) -> Result<(), String>;
-
-pub(crate) fn run_if_requested(
-    report_active_plan_read_error: fn(&str),
-    report_suspension_cleanup_error: crate::control::suspension::CleanupReporter,
-    report_unobserved_capture: fn(&InterruptTimingError),
-    export_report: ExportReport,
-) -> bool {
+pub(super) fn run_if_requested() -> bool {
     if cpu_limiter::run_if_requested(report_suspension_cleanup_error) {
         return true;
     }
@@ -226,14 +220,7 @@ pub(crate) fn run_if_requested(
             if export_only {
                 export_settings(path, case).map(|_| ())
             } else {
-                run(
-                    path,
-                    case,
-                    report_active_plan_read_error,
-                    report_suspension_cleanup_error,
-                    report_unobserved_capture,
-                    export_report,
-                )
+                run(path, case)
             }
         });
     let text = match result {
@@ -270,11 +257,10 @@ fn runtime_ready(settings: &Settings, status: &RuntimeStatusSnapshot) -> bool {
     power_ready && process_ready
 }
 
-pub(crate) fn finish_interrupt_capture(
+fn finish_interrupt_capture(
     report_path: &Path,
     capture: Option<InterruptTimingCapture>,
     report_requested: bool,
-    export_report: ExportReport,
 ) -> Result<(), String> {
     if let Some(capture) = capture {
         let report = capture
@@ -290,14 +276,7 @@ pub(crate) fn finish_interrupt_capture(
     Ok(())
 }
 
-fn run(
-    path: &Path,
-    case: &str,
-    report_active_plan_read_error: fn(&str),
-    report_suspension_cleanup_error: crate::control::suspension::CleanupReporter,
-    report_unobserved_capture: fn(&InterruptTimingError),
-    export_report: ExportReport,
-) -> Result<(), String> {
+fn run(path: &Path, case: &str) -> Result<(), String> {
     if !path.is_dir() {
         return Err("Benchmark directory does not exist".to_owned());
     }
@@ -335,15 +314,11 @@ fn run(
     if let Some(error) = crash_recovery::startup_error() {
         return Err(error);
     }
-    let runtime = RuntimeHandle::start(RuntimeStartup {
-        report_active_plan_read_error,
-        report_suspension_cleanup_error,
-        settings: &RuntimeSettingsSnapshot {
-            runtime_revision: Default::default(),
-            persisted_revision: Default::default(),
-            value: Arc::clone(&settings),
-        },
-    });
+    let runtime = RuntimeHandle::start(crate::runtime_startup(&RuntimeSettingsSnapshot {
+        runtime_revision: Default::default(),
+        persisted_revision: Default::default(),
+        value: Arc::clone(&settings),
+    }));
     let capture_request = path.join("capture-interrupt-timing");
     let capture_report = path.join("interrupt-timing.json");
     let mut capture: Option<InterruptTimingCapture> = None;
@@ -419,8 +394,7 @@ fn run(
     let shutdown = runtime.shutdown();
     let report_requested =
         result.is_ok() && (capture.is_some() || !capture_started && capture_request.is_file());
-    let capture_status =
-        finish_interrupt_capture(&capture_report, capture, report_requested, export_report);
+    let capture_status = finish_interrupt_capture(&capture_report, capture, report_requested);
     let recovered = recovery.finish();
     let restored = power::powercfg::active_plan().and_then(|plan| {
         if plan.guid.eq_ignore_ascii_case(&original) {

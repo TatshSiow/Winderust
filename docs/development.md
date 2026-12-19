@@ -388,6 +388,38 @@ Eliminated = 3,072 minus remaining. Cleanup percentage = eliminated × 100 / 3,0
 Use that fixed denominator even as CI tightens the retirement limit. Keep timing,
 resource costs and outstanding behavioral checks separate from this percentage.
 
+### Migration checkpoints
+
+Zero M6 findings clears the dependency inventory. Before and after the M8
+[Interrupt Timing](runtime-cpu.md#interrupt-timing) handoff, verify elevated cleanup
+on disposable Windows fixtures. Cancel a live capture, force helper timeout, exit
+during capture and restart with a pending lease. Confirm child exit and match both
+session name and logger GUID before stopping a session. Leave mismatches untouched.
+Fail a cleanup retry and check the visible error, retained lease and prior report.
+Block a second capture until the single owner completes cleanup. Simulated capture
+tests and the journal subprocess suite cannot certify this native sequence.
+
+For M7, check worker admission, pass ordering, event loss, cancellation, retirement
+and shutdown faults separately from the inventory. A replacement waits for confirmed
+completion. Keep pass inputs borrowed and retry state outside the pass.
+
+The M8 starting inventory has 504 findings. The counts group callers once, including
+tests. Track the 168 Desktop-to-Runtime calls across these slices without counting
+them again. Verify the graph after each slice.
+
+| Review scope | Desktop | Application | Host | Boundary to prove |
+| --- | ---: | ---: | ---: | --- |
+| Process List | 70 | 1 | 0 | Pass typed values to the bilingual view and return typed requests. Recheck identity and authorization at confirmation. Repeat the [compiler probes](physical-architecture.md) and hidden-column tests. |
+| Workspace and tray | 111 | 32 | 0 | Move status and shutdown behind narrow queries and commands. Preserve Dashboard parking, lifecycle, native window handling, Action Log identity, deduplication and explicit export. |
+| Privileged controls | 11 | 34 | 0 | Separate Interrupt Timing, priority separation and at-launch commands. Keep registry access, capture leases and live checks with their owners. |
+| Power pages and editors | 79 | 44 | 0 | Supply plan values through Application. Separate persistent tuning from temporary ownership, restoration and managed plans. |
+| Watchdog, CPU, selectors and settings | 97 | 18 | 0 | Retire direct policy and reader calls. Use typed rejection reasons before translation and a shared test storage fixture without production bypasses. |
+| Host composition and smoke fixtures | 0 | 0 | 7 | Remove two policy re-exports. Return five test-only native references to fixture owners. Replay startup mode order, recovery and packaging checks. |
+
+Retire all nine prohibited directions and the Application, Desktop and Host cycles.
+Recheck worker, resource and recovery ownership. Keep [performance certification](performance.md)
+separate from dependency retirement.
+
 ## Architecture checks
 
 Run `.\scripts\check_architecture_ownership.ps1` from the repository root with full Git history.

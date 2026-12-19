@@ -25,9 +25,10 @@ fn child_controls_do_not_trigger_process_discovery() {
         )
     };
     let (events, received) = mpsc::channel();
-    EVENT_CALLBACK.with_borrow_mut(|slot| {
-        *slot = Some(Arc::new(move |event| events.send(event).unwrap()));
-    });
+    set_event_callback(
+        Arc::new(move |event| events.send(event).unwrap()),
+        RuntimeDiagnostics::SILENT,
+    );
     for hwnd in [parent, child] {
         win_event_proc(null_mut(), EVENT_OBJECT_CREATE, hwnd, OBJID_WINDOW, 0, 0, 0);
     }
@@ -48,9 +49,10 @@ fn child_controls_do_not_trigger_process_discovery() {
 #[test]
 fn optional_session_retry_invalidates_observations_once_then_waits_indefinitely() {
     let (events, received) = mpsc::channel();
-    EVENT_CALLBACK.with_borrow_mut(|slot| {
-        *slot = Some(Arc::new(move |event| events.send(event).unwrap()));
-    });
+    set_event_callback(
+        Arc::new(move |event| events.send(event).unwrap()),
+        RuntimeDiagnostics::SILENT,
+    );
     let mut registered = false;
     let mut waits = Vec::new();
     let mut attempts = 0;
@@ -165,11 +167,10 @@ fn watcher_exit_marks_stopped_before_notifying_once_on_return_or_unwind() {
 fn power_setting_and_suspend_resume_messages_remain_distinct() {
     let events = Arc::new(std::sync::Mutex::new(Vec::new()));
     let received = Arc::clone(&events);
-    EVENT_CALLBACK.with(|slot| {
-        *slot.borrow_mut() = Some(Arc::new(move |event| {
-            received.lock().unwrap().push(event);
-        }));
-    });
+    set_event_callback(
+        Arc::new(move |event| received.lock().unwrap().push(event)),
+        RuntimeDiagnostics::SILENT,
+    );
     for broadcast in [
         PBT_POWERSETTINGCHANGE,
         PBT_APMSUSPEND,
@@ -209,11 +210,10 @@ fn power_setting_and_suspend_resume_messages_remain_distinct() {
 fn appearance_messages_refresh_the_shared_theme() {
     let events = Arc::new(std::sync::Mutex::new(Vec::new()));
     let received = Arc::clone(&events);
-    EVENT_CALLBACK.with(|slot| {
-        *slot.borrow_mut() = Some(Arc::new(move |event| {
-            received.lock().unwrap().push(event);
-        }));
-    });
+    set_event_callback(
+        Arc::new(move |event| received.lock().unwrap().push(event)),
+        RuntimeDiagnostics::SILENT,
+    );
     for message in [
         WM_SETTINGCHANGE,
         WM_SYSCOLORCHANGE,
@@ -343,13 +343,14 @@ fn optional_session_attaches_to_the_existing_native_window_after_startup() {
     let window = create_event_window().unwrap();
     let mode = WindowsEventWatcherMode::SuspendResumeWithOptionalSession;
     let (events, received) = mpsc::channel();
-    EVENT_CALLBACK.with_borrow_mut(|slot| {
-        *slot = Some(Arc::new(move |event| {
+    set_event_callback(
+        Arc::new(move |event| {
             if mode.accepts(event) {
                 events.send(event).unwrap();
             }
-        }));
-    });
+        }),
+        RuntimeDiagnostics::SILENT,
+    );
     // SAFETY: Request closure of only the fixture window before its delayed registration.
     unsafe { SendMessageW(window, WM_CLOSE, 0, 0) };
     // SAFETY: This simulated suspend carries no pointers and targets only the fixture window.
@@ -441,6 +442,7 @@ fn native_watcher_events(mode: WindowsEventWatcherMode) -> Vec<WindowsAutomation
         mode,
         Arc::new(move |event| events.send(event).unwrap()),
         Arc::new(|| {}),
+        RuntimeDiagnostics::SILENT,
     )
     .unwrap();
     let thread = watcher.thread.as_ref().unwrap();
@@ -482,23 +484,33 @@ fn callback_panic_retires_the_subscriber_and_exits_the_native_message_loop() {
     let worker = thread::spawn(move || {
         let delivered = Arc::new(AtomicUsize::new(0));
         let received = Arc::clone(&delivered);
-        EVENT_CALLBACK.with_borrow_mut(|slot| {
-            *slot = Some(Arc::new(move |_| {
+        let window = create_event_window().unwrap();
+        thread_local! {
+            static REPORTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+        set_event_callback(
+            Arc::new(move |_| {
                 received.fetch_add(1, Ordering::Relaxed);
                 panic!("simulated Windows event callback failure");
-            }));
-        });
-        let window = create_event_window().unwrap();
+            }),
+            RuntimeDiagnostics {
+                error: |key, message| {
+                    REPORTS.with_borrow_mut(|reports| reports.push(format!("{key} {message}")));
+                },
+                ..RuntimeDiagnostics::SILENT
+            },
+        );
         // SAFETY: Invoke the procedure on its own window and thread. This handler does not
         // read WM_SETTINGCHANGE parameters, and no system-wide message is sent.
         let handled = unsafe { event_window_proc(window, WM_SETTINGCHANGE, 0, 0) };
         assert_eq!(handled, 0);
         let result = worker_loop.run();
         let retired = EVENT_CALLBACK.with_borrow(Option::is_none);
+        let reports = REPORTS.with(RefCell::take);
         // SAFETY: The fixture owns this live window on the current thread.
         unsafe { DestroyWindow(window) };
         sender
-            .send((result, retired, delivered.load(Ordering::Relaxed)))
+            .send((result, retired, delivered.load(Ordering::Relaxed), reports))
             .unwrap();
     });
     let completion = completed.recv_timeout(Duration::from_secs(5));
@@ -506,7 +518,11 @@ fn callback_panic_retires_the_subscriber_and_exits_the_native_message_loop() {
         message_loop.request_stop().unwrap();
     }
     worker.join().unwrap();
-    let (result, retired, delivered) = completion.unwrap();
+    let (result, retired, delivered, reports) = completion.unwrap();
+    assert_eq!(
+        reports,
+        ["windows.watcher.subscriber_panicked Windows event callback panicked while handling ClockChanged. Stopping the watcher."]
+    );
     result.unwrap();
     assert!(retired);
     assert_eq!(delivered, 1, "WM_SETTINGCHANGE dispatches two events");

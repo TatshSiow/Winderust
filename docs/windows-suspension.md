@@ -41,7 +41,7 @@ multi-object wait. `src/control/suspension.rs` owns exact-process Job Object acq
 and App Suspension owner phases into one effective frozen state. Recovery stays armed across limiter duty cycles
 and is forgotten only after the last owner releases the job.
 
-The opt-in mechanism comparison in `src/runtime/benchmark/cpu_limiter.rs` uses these production controllers and the CPU allocation coordinator on disposable child processes. It reads process CPU time through the existing [`GetProcessTimes`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes) adapter, brackets counter reads with a monotonic clock, and verifies exact baseline affinity/CPU Sets restoration before each child exits. It adds no native mutation adapter or automatic CPU Limiter policy.
+The opt-in mechanism comparison in `src/benchmark/cpu_limiter.rs` uses these production controllers and the CPU allocation coordinator on disposable child processes. It reads process CPU time through the existing [`GetProcessTimes`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes) adapter, brackets counter reads with a monotonic clock, and verifies exact baseline affinity/CPU Sets restoration before each child exits. It adds no native mutation adapter or automatic CPU Limiter policy.
 
 `src/platform/windows/runtime_benchmark.rs`, gated by `runtime-benchmark`, adds
 read-only accounting diagnostics. It borrows the worker's retained compute-thread

@@ -83,6 +83,8 @@ fn readback(members: &[Member], assigned: bool, originals: &BTreeMap<u32, (usize
 
 fn shared(settings: &Arc<Settings>) -> Arc<SharedAutomationState> {
     Arc::new(SharedAutomationState {
+        diagnostics: crate::runtime::RuntimeDiagnostics::SILENT,
+        notify: TrayDelivery::DETACHED.notify,
         report_active_plan_read_error: |_| {},
         report_suspension_cleanup_error: |_, _| {},
         state: Mutex::new(AutomationWorkerState {
@@ -254,6 +256,7 @@ fn native_producer_replans_complete_cohorts_and_restores_on_disable() {
         crate::backend::windows_events::WindowsEventWatcherMode::Full,
         Arc::new(move |event| notify_windows_event(&events, event)),
         Arc::new(move || set_windows_event_watcher_active(&stopped, false)),
+        shared.diagnostics,
     )
     .unwrap();
     lock_unpoisoned(&shared.state).windows_event_watcher_active = watcher.is_running();

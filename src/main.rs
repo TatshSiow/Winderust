@@ -8,6 +8,8 @@ mod action_log;
 mod activity;
 mod application;
 mod backend;
+#[cfg(feature = "runtime-benchmark")]
+mod benchmark;
 mod bottleneck_classifier;
 mod config;
 mod control;
@@ -35,6 +37,28 @@ use backend::{
 use features::cpu_control::{adaptive_engine_process, cpu_allocation};
 
 rust_i18n::i18n!("locales", fallback = "en");
+
+fn runtime_startup(
+    settings: &application::settings::RuntimeSettingsSnapshot,
+) -> runtime::automation::RuntimeStartup<'_> {
+    runtime::automation::RuntimeStartup {
+        settings,
+        report_active_plan_read_error,
+        report_suspension_cleanup_error,
+        diagnostics: runtime::RuntimeDiagnostics {
+            error: |name, text| backend::diagnostics::error(name, text),
+            native_error: backend::diagnostics::native_error,
+        },
+        tray: runtime::automation::TrayDelivery {
+            is_hidden: tray::is_hidden_to_tray,
+            watch: tray::watch_visibility,
+            notify: |title, body, critical| {
+                tray::show_notification(title, body, critical)
+                    .map_err(tray::NotificationError::localized)
+            },
+        },
+    }
+}
 
 fn report_recovery(event: crash_recovery::RecoveryDiagnostic<'_>) {
     use crash_recovery::RecoveryDiagnostic::*;
@@ -105,12 +129,7 @@ fn main() {
         return;
     }
     #[cfg(feature = "runtime-benchmark")]
-    if runtime::benchmark::run_if_requested(
-        report_active_plan_read_error,
-        report_suspension_cleanup_error,
-        report_unobserved_capture,
-        application::interrupt_timing::export_report,
-    ) {
+    if benchmark::run_if_requested() {
         return;
     }
     if std::env::args_os().any(|argument| argument == "--cpui-preview") {
@@ -217,13 +236,9 @@ fn main() {
     }
     startup_warnings.extend(crash_recovery::startup_error());
     let runtime_settings = settings.runtime_settings_snapshot();
-    let runtime = std::sync::Arc::new(runtime::automation::RuntimeHandle::start(
-        runtime::automation::RuntimeStartup {
-            settings: &runtime_settings,
-            report_active_plan_read_error,
-            report_suspension_cleanup_error,
-        },
-    ));
+    let runtime = std::sync::Arc::new(runtime::automation::RuntimeHandle::start(runtime_startup(
+        &runtime_settings,
+    )));
 
     let workspace_error = ui::run_workspace(
         settings,
@@ -360,9 +375,7 @@ fn acquire_single_instance(wait_ms: u32) -> std::io::Result<Option<win_util::Nam
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(feature = "runtime-benchmark")]
-    mod benchmark_interrupt;
+    mod automation_order;
 
     #[test]
     fn translations_support_language_switching_and_interpolation() {
@@ -549,7 +562,11 @@ mod tests {
             "fn main()",
             "struct SingleInstanceRestoreEvent",
             &[
+                "interrupt_timing::run_worker_if_requested",
+                "recovery_smoke_driver::run_if_requested",
                 "run_watchdog_if_requested",
+                "benchmark::run_if_requested",
+                "--cpui-preview",
                 "elevated_relaunch_requested",
                 "acquire_single_instance",
                 "is_running_as_admin",

@@ -95,7 +95,6 @@ use crate::{
         scheduler::{RefreshDomain, RefreshSchedule, RefreshScheduler, SchedulerEvent},
     },
     self_power::SelfPowerRetryWatcher,
-    tray::{self, TrayVisibilityWatcher},
     windows_events::{WindowsAutomationEvent, WindowsEventWatcher, WindowsEventWatcherMode},
 };
 
@@ -194,7 +193,39 @@ const SCHEDULE_RULE_MAX_SLEEP: Duration = Duration::from_secs(60);
 const AUTO_EXCLUSION_PATCH_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 const PROCESS_CONTROL_COMMAND_QUEUE_CAPACITY: usize = 32;
 
+type Notify = fn(&str, &str, bool) -> Result<(), String>;
+type VisibilityCallback = Arc<dyn Fn(bool) + Send + Sync>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct TrayDelivery {
+    pub(crate) notify: Notify,
+    pub(crate) is_hidden: fn() -> bool,
+    pub(crate) watch: fn(&VisibilityCallback) -> fn(&VisibilityCallback),
+}
+
+struct VisibilitySubscription {
+    callback: VisibilityCallback,
+    unregister: fn(&VisibilityCallback),
+}
+
+impl Drop for VisibilitySubscription {
+    fn drop(&mut self) {
+        (self.unregister)(&self.callback);
+    }
+}
+
+#[cfg(test)]
+impl TrayDelivery {
+    const DETACHED: Self = Self {
+        notify: |_, _, _| Err("No notification sink in this test".into()),
+        is_hidden: || false,
+        watch: |_| |_| {},
+    };
+}
+
 pub(crate) struct RuntimeStartup<'a> {
+    pub(crate) diagnostics: crate::runtime::RuntimeDiagnostics,
+    pub(crate) tray: TrayDelivery,
     pub(crate) settings: &'a RuntimeSettingsSnapshot,
     pub(crate) report_active_plan_read_error: fn(&str),
     pub(crate) report_suspension_cleanup_error: crate::control::suspension::CleanupReporter,
@@ -205,6 +236,8 @@ impl<'a> From<&'a RuntimeSettingsSnapshot> for RuntimeStartup<'a> {
     fn from(settings: &'a RuntimeSettingsSnapshot) -> Self {
         Self {
             settings,
+            tray: TrayDelivery::DETACHED,
+            diagnostics: crate::runtime::RuntimeDiagnostics::SILENT,
             report_active_plan_read_error: |_| {},
             report_suspension_cleanup_error: |_, _| {},
         }
@@ -219,7 +252,8 @@ pub struct RuntimeHandle {
     event_watcher: Mutex<Option<WindowsEventWatcher>>,
     input_hook: Mutex<Option<InputHook>>,
     self_power: Mutex<Option<SelfPowerRetryWatcher>>,
-    tray_visibility_watcher: Mutex<Option<TrayVisibilityWatcher>>,
+    tray_visibility_watcher: Mutex<Option<VisibilitySubscription>>,
+    is_hidden: fn() -> bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -494,6 +528,8 @@ pub struct RuntimeStatusSnapshot {
 }
 
 struct SharedAutomationState {
+    diagnostics: crate::runtime::RuntimeDiagnostics,
+    notify: Notify,
     report_active_plan_read_error: fn(&str),
     report_suspension_cleanup_error: crate::control::suspension::CleanupReporter,
     state: Mutex<AutomationWorkerState>,
@@ -539,7 +575,7 @@ impl SharedAutomationState {
         bump_status_generation(self, state);
         self.state.clear_poison();
         self.changed.notify_all();
-        crate::backend::diagnostics::error("runtime.automation.state_failed", ERROR);
+        (self.diagnostics.error)("runtime.automation.state_failed", format_args!("{ERROR}"));
     }
 }
 
@@ -711,11 +747,15 @@ impl AutomationWakeEvents {
 impl RuntimeHandle {
     pub(crate) fn start<'a>(startup: impl Into<RuntimeStartup<'a>>) -> Self {
         let RuntimeStartup {
+            tray,
+            diagnostics,
             settings,
             report_active_plan_read_error,
             report_suspension_cleanup_error,
         } = startup.into();
         let shared = Arc::new(SharedAutomationState {
+            diagnostics,
+            notify: tray.notify,
             report_active_plan_read_error,
             report_suspension_cleanup_error,
             state: Mutex::new(AutomationWorkerState {
@@ -762,7 +802,7 @@ impl RuntimeHandle {
             }),
         ) {
             Ok(watcher) => {
-                watcher.request().set_hidden_mode(tray::is_hidden_to_tray());
+                watcher.request().set_hidden_mode((tray.is_hidden)());
                 Some(watcher)
             }
             Err(error) => {
@@ -772,12 +812,16 @@ impl RuntimeHandle {
         };
         let visibility_self_power = self_power.as_ref().map(SelfPowerRetryWatcher::request);
         let visibility_shared = Arc::clone(&shared);
-        let tray_visibility_watcher = TrayVisibilityWatcher::start(Arc::new(move |hidden| {
+        let callback: VisibilityCallback = Arc::new(move |hidden| {
             notify_tray_visibility_changed(&visibility_shared);
             if let Some(self_power) = &visibility_self_power {
                 self_power.set_hidden_mode(hidden);
             }
-        }));
+        });
+        let tray_visibility_watcher = VisibilitySubscription {
+            unregister: (tray.watch)(&callback),
+            callback,
+        };
         let automation = Self {
             shared,
             lifecycle: Mutex::new(()),
@@ -787,6 +831,7 @@ impl RuntimeHandle {
             input_hook: Mutex::new(None),
             self_power: Mutex::new(self_power),
             tray_visibility_watcher: Mutex::new(Some(tray_visibility_watcher)),
+            is_hidden: tray.is_hidden,
         };
         automation.sync_windows_event_watcher(settings);
         automation.sync_input_hook(settings);
@@ -1298,6 +1343,7 @@ impl RuntimeHandle {
         &self,
         command: Option<ProcessControlCommand>,
     ) -> Result<(), RuntimeCommandError> {
+        let is_hidden = self.is_hidden;
         self.sync_worker_with_spawn(command, |shared| {
             thread::Builder::new()
                 .name("winderust-automation".into())
@@ -1305,7 +1351,7 @@ impl RuntimeHandle {
                     run_background_automation(
                         shared,
                         power_source::is_plugged_in,
-                        tray::is_hidden_to_tray,
+                        is_hidden,
                         RuntimeCore::run_bottleneck_classifier_update,
                     )
                 })
@@ -1432,6 +1478,7 @@ impl RuntimeHandle {
                 mode,
                 Arc::new(move |event| notify_windows_event(&shared, event)),
                 Arc::new(move || notify_windows_event_watcher_lost(&stopped_shared, mode)),
+                self.shared.diagnostics,
             ) {
                 Ok(started) => *watcher = Some(started),
                 Err(error) => {
@@ -1495,6 +1542,7 @@ impl RuntimeHandle {
             config,
             Box::new(move |events| notify_input_event(&shared, &event_source, events)),
             move || input_hook_stopped(&stopped_shared, &stopped_source),
+            self.shared.diagnostics,
         ) {
             Ok(installed) => {
                 *input_hook = Some(installed);
@@ -1527,7 +1575,7 @@ fn report_self_power_result(
     let mut previous = lock_unpoisoned(previous_error);
     if error != *previous {
         if let Some(error) = &error {
-            crate::backend::diagnostics::error("runtime.event_source.failed", error);
+            (shared.diagnostics.error)("runtime.event_source.failed", format_args!("{error}"));
         }
     }
     let mut state = shared.lock_state();
@@ -2118,6 +2166,7 @@ fn run_background_automation(
                 &mut runner.action_log,
             );
             runner.keep_running.notify_retry_exhaustion(
+                shared.notify,
                 |rule| {
                     let state = shared.lock_state();
                     keep_running_notification_is_current(&state, rule, windows_event_watcher_active)
@@ -2342,7 +2391,10 @@ fn run_background_automation(
             drop(runner);
             if let Err(error) = &shutdown_result {
                 shared.stop_after_state_failure(&mut shared.lock_state());
-                crate::backend::diagnostics::error("runtime.automation.cleanup_failed", error);
+                (shared.diagnostics.error)(
+                    "runtime.automation.cleanup_failed",
+                    format_args!("{error}"),
+                );
             }
             if commit_worker_exit(&shared, change_generation) {
                 return shutdown_result;
@@ -2509,6 +2561,7 @@ fn ensure_temporary_sleep_watcher(
                 }
             }),
             Arc::new(move || notify_temporary_sleep_watcher(&stopped, false)),
+            shared.diagnostics,
         );
         match started {
             Ok(started) => *watcher = Some(started),
@@ -2709,6 +2762,8 @@ mod keep_running_intake_tests {
 
     fn shared(settings: &Settings) -> SharedAutomationState {
         SharedAutomationState {
+            diagnostics: crate::runtime::RuntimeDiagnostics::SILENT,
+            notify: TrayDelivery::DETACHED.notify,
             report_active_plan_read_error: |_| {},
             report_suspension_cleanup_error: |_, _| {},
             state: Mutex::new(AutomationWorkerState {
