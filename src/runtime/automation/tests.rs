@@ -3660,6 +3660,82 @@ fn stop_tree_intent_and_failed_preflight_do_not_prove_running_app_loss() {
     );
 }
 
+#[cfg(not(miri))]
+fn shutdown_with_temporary_watcher(
+    watcher: WindowsEventWatcher,
+    panic_owner: bool,
+) -> Result<(), String> {
+    let mut settings = Settings::default();
+    settings.general.theme_mode = AppThemeMode::Dark;
+    settings.general.accent.source = AccentColorSource::Custom;
+    let runtime = RuntimeHandle::start(&runtime_settings(settings));
+    assert!(lock_unpoisoned(&runtime.thread).is_none());
+    let shared = Arc::clone(&runtime.shared);
+    *lock_unpoisoned(&runtime.thread) = Some(thread::spawn(move || {
+        let _guard = AutomationWorkerExitGuard { shared: &shared };
+        let mut runner = RuntimeCore::for_worker(&shared)?;
+        runner.temporary_sleep_watcher = Some(watcher);
+        drop(
+            shared
+                .changed
+                .wait_while(shared.lock_state(), |state| !state.stop_requested)
+                .unwrap(),
+        );
+        if panic_owner {
+            panic!("simulated automation owner panic");
+        }
+        runner.shutdown()
+    }));
+
+    let result = runtime.shutdown();
+    assert_eq!(runtime.shutdown(), result);
+    result
+}
+
+#[cfg(not(miri))]
+#[test]
+fn temporary_sleep_watcher_shutdown_reports_an_unconfirmed_join() {
+    let (resume, blocked) = sync_channel(1);
+    let (finished, done) = sync_channel(1);
+    let watcher = WindowsEventWatcher::for_shutdown_test(move || {
+        blocked.recv_timeout(Duration::from_secs(10)).unwrap();
+        finished.send(()).unwrap();
+    });
+    let result = shutdown_with_temporary_watcher(watcher, false);
+    resume.send(()).unwrap();
+    done.recv_timeout(Duration::from_secs(5)).unwrap();
+    let error = result.unwrap_err();
+    assert!(error.contains("Temporary sleep watcher shutdown failed"));
+    assert!(error.contains("still stopping"));
+}
+
+#[cfg(not(miri))]
+#[test]
+fn temporary_sleep_watcher_shutdown_reports_a_thread_panic() {
+    let watcher = WindowsEventWatcher::for_shutdown_test(|| panic!("watcher cleanup failed"));
+    let error = shutdown_with_temporary_watcher(watcher, false).unwrap_err();
+    assert!(error.contains("Temporary sleep watcher shutdown failed"));
+    assert!(error.contains("thread panicked"));
+}
+
+#[cfg(not(miri))]
+#[test]
+fn temporary_sleep_watcher_shutdown_joins_on_normal_exit_and_owner_unwind() {
+    for panic_owner in [false, true] {
+        let (finished, done) = sync_channel(1);
+        let watcher = WindowsEventWatcher::for_shutdown_test(move || finished.send(()).unwrap());
+        let result = shutdown_with_temporary_watcher(watcher, panic_owner);
+        assert_eq!(done.try_recv(), Ok(()));
+        if panic_owner {
+            assert!(result
+                .unwrap_err()
+                .contains("simulated automation owner panic"));
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
 #[test]
 fn shutdown_retains_terminal_worker_results() {
     for failure in [false, true] {

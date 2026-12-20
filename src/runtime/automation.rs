@@ -1644,7 +1644,6 @@ fn run_background_automation(
     let mut running_app_refresh = RunningAppRefresh::default();
     let mut priority_visibility = None;
     let mut fast_tuning_discovery = false;
-    let mut temporary_sleep_watcher: Option<WindowsEventWatcher> = None;
     let mut cpu_allocation_reconciliation_retry_interval =
         CPU_ALLOCATION_RECONCILIATION_RETRY_INITIAL;
 
@@ -1717,7 +1716,8 @@ fn run_background_automation(
             wake_events
                 .temporary_sleep_prevention_interrupted_at
                 .is_none()
-                && temporary_sleep_watcher
+                && runner
+                    .temporary_sleep_watcher
                     .as_ref()
                     .is_some_and(WindowsEventWatcher::is_running),
         );
@@ -2220,7 +2220,7 @@ fn run_background_automation(
                 &mut runner.sleep_prevention_manager,
                 &command,
                 wake_events.temporary_sleep_prevention_interrupted_at,
-                || ensure_temporary_sleep_watcher(&mut temporary_sleep_watcher, &shared),
+                || ensure_temporary_sleep_watcher(&mut runner.temporary_sleep_watcher, &shared),
             ) {
                 Ok(commit) => commit,
                 Err(error) => {
@@ -2264,12 +2264,13 @@ fn run_background_automation(
             .temporary_wait(now)
             .is_none()
         {
-            if let Some(retiring) = temporary_sleep_watcher
+            if let Some(retiring) = runner
+                .temporary_sleep_watcher
                 .as_mut()
                 .filter(|watcher| watcher.is_running() || watcher.has_finished())
             {
                 match retiring.stop() {
-                    Ok(()) => temporary_sleep_watcher = None,
+                    Ok(()) => runner.temporary_sleep_watcher = None,
                     Err(error) => update_worker_error(
                         &shared,
                         Some(format!(
@@ -2377,7 +2378,7 @@ fn run_background_automation(
             wait_now,
             power_plan_wait,
             cpu_allocation_reconciliation_retry_interval,
-            temporary_sleep_watcher.is_some(),
+            runner.temporary_sleep_watcher.is_some(),
         );
         if automation_worker_can_exit(
             wait_for,

@@ -1,6 +1,29 @@
 use super::*;
 
 #[cfg(not(miri))]
+impl WindowsEventWatcher {
+    // Exercise the real stop event and bounded join without registering native sources.
+    pub(crate) fn for_shutdown_test(on_stop: impl FnOnce() + Send + 'static) -> Self {
+        let message_loop = Arc::new(MessageLoop::new().unwrap());
+        let worker_loop = Arc::clone(&message_loop);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let worker_stopped = Arc::clone(&stopped);
+        let thread = thread::spawn(move || {
+            worker_loop.run().unwrap();
+            worker_stopped.store(true, Ordering::Release);
+            on_stop();
+        });
+        Self {
+            mode: WindowsEventWatcherMode::SuspendResumeAndSession,
+            message_loop,
+            thread: Some(thread),
+            diagnostics: RuntimeDiagnostics::SILENT,
+            stopped,
+        }
+    }
+}
+
+#[cfg(not(miri))]
 #[test]
 fn child_controls_do_not_trigger_process_discovery() {
     use windows_sys::Win32::UI::WindowsAndMessaging::WS_CHILD;
