@@ -276,8 +276,8 @@ static VISIBILITY_CALLBACK: Mutex<Option<VisibilityCallback>> = Mutex::new(None)
 type VisibilityCallback = Arc<dyn Fn(bool) + Send + Sync>;
 
 #[cfg(test)]
-pub(crate) fn has_visibility_listener() -> bool {
-    VISIBILITY_CALLBACK.lock().unwrap().is_some()
+pub(crate) fn visibility_listener() -> Option<VisibilityCallback> {
+    VISIBILITY_CALLBACK.lock().unwrap().clone()
 }
 
 pub(crate) fn watch_visibility(callback: &VisibilityCallback) -> fn(&VisibilityCallback) {
