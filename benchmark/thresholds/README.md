@@ -72,7 +72,7 @@ all four workloads. The original cached-only export remains the default.
 $revisions = [ordered]@{
     ref102 = 'ea7db910b3ec7608980f4e8bf4670efddebc5c50'
     fix104 = 'bdcf33c10569b97179764d726b755c44c6ac6710'
-    opt    = '<optimization SHA>'
+      opt    = '6b544b4698bc7853ca56b24d54499355d31e4788'
 }
 foreach ($key in $revisions.Keys) {
     py -3 -B $script build $key $revisions[$key] --timing --workloads
@@ -100,9 +100,10 @@ allocations, including retained fixture state in the peak.
 foreach ($ref in 'ref102', 'fix104') {
     foreach ($case in 'cached', 'fallback', 'mixed', 'unavailable') {
         $name = "$ref$case"
-        py -3 -B $script run "${name}A" $ref opt --workload $case --pairs 8 --warm 8 --passes 160
+        $warm, $passes = if ($case -eq 'cached') { 40, 1000 } else { 12, 200 }
+        py -3 -B $script run "${name}A" $ref opt --workload $case --pairs 8 --warm $warm --passes $passes
         if ($LASTEXITCODE) { throw "First series failed for $name" }
-        py -3 -B $script run "${name}B" opt $ref --workload $case --pairs 8 --warm 8 --passes 160
+        py -3 -B $script run "${name}B" opt $ref --workload $case --pairs 8 --warm $warm --passes $passes
         if ($LASTEXITCODE) { throw "Reverse series failed for $name" }
         py -3 -B $script run "${name}Heap" "${ref}Heap" optHeap --workload $case --pairs 6 --warm 4 --passes 20
         if ($LASTEXITCODE) { throw "Heap series failed for $name" }
@@ -112,9 +113,31 @@ foreach ($ref in 'ref102', 'fix104') {
 }
 ~~~
 
-Keep each report within one workload. At 160 passes, the second slowest
-sample determines P99. Increase repetitions and pass counts for noisy tails
-or coarse process CPU increments. The 5% CPU and P95 threshold still applies.
+These are the counts used in [#106](https://github.com/TatshSiow/Winderust/pull/106).
+Each size has 16 paired launches per reference across the two timing series.
+Allocation measurements use six separate pairs with four warmups and 20 passes.
+
+### Longer unavailable-identity comparison
+
+Reuse the verified timing binaries for the 500-row follow-up. Keep 100 and
+1,000 rows as controls. Each series alternates launch order and reverses the
+size order every two pairs. Run the second series with the binaries swapped.
+
+~~~powershell
+foreach ($ref in 'ref102', 'fix104') {
+    py -3 -B $script run "${ref}LongA" $ref opt --workload unavailable --pairs 12 --warm 40 --passes 1200
+    if ($LASTEXITCODE) { throw "First series failed for $ref" }
+}
+foreach ($ref in 'fix104', 'ref102') {
+    py -3 -B $script run "${ref}LongB" opt $ref --workload unavailable --pairs 12 --warm 40 --passes 1200
+    if ($LASTEXITCODE) { throw "Reverse series failed for $ref" }
+    py -3 -B "$dir/report_timing.py" "${ref}LongA" "${ref}LongB" "${ref}unavailableHeap"
+    if ($LASTEXITCODE) { throw "Comparison failed for $ref" }
+}
+~~~
+
+Keep each report within one workload. Check both launch orders for noisy tails
+or coarse CPU increments. The 5% CPU and P95 investigation threshold still applies.
 
 ## Interpretation
 
