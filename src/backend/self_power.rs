@@ -174,7 +174,13 @@ impl SelfPowerRetryWatcher {
             while !thread.is_finished() && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(1));
             }
-            if thread.is_finished() && thread.join().is_err() {
+            if !thread.is_finished() {
+                let timeout = "Winderust self-power thread exit timed out and remains unconfirmed.";
+                result = Err(match result {
+                    Ok(()) => timeout.to_owned(),
+                    Err(error) => format!("{error} {timeout}"),
+                });
+            } else if thread.join().is_err() {
                 result = Err(
                     "Winderust self-power retry worker panicked; restoration is unconfirmed."
                         .to_owned(),

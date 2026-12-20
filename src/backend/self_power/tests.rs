@@ -4,6 +4,24 @@ use crate::platform::windows::priority_efficiency::{
 };
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 
+impl SelfPowerRequest {
+    pub(crate) fn without_worker() -> Self {
+        Self {
+            mailbox: Arc::new(SelfPowerMailbox {
+                wake: Mutex::new(SelfPowerWakeState {
+                    policy: SelfPowerPolicy::default(),
+                    stopped: false,
+                }),
+                changed: Condvar::new(),
+            }),
+        }
+    }
+
+    pub(crate) fn hidden_for_test(&self) -> bool {
+        lock_unpoisoned(&self.mailbox.wake).policy.hidden
+    }
+}
+
 struct StalledQuery {
     entered: Sender<()>,
     release: Receiver<()>,
@@ -400,6 +418,44 @@ fn retry_shutdown_reports_restore_failure_and_compensates() {
         .unwrap_err()
         .contains("injected priority failure"));
     assert_eq!(lock_unpoisoned(&platform.platform).snapshot, hidden);
+}
+
+#[test]
+fn retry_shutdown_requires_thread_exit_after_restoration_result() {
+    for failed in [false, true] {
+        let (completed, completion) = channel();
+        let (release, blocked) = channel();
+        let (finished, done) = channel();
+        let (sent, ready) = channel();
+        let worker = thread::spawn(move || {
+            let restoration = if failed {
+                Err("fixture restoration failed".to_owned())
+            } else {
+                Ok(())
+            };
+            completed.send(restoration).unwrap();
+            sent.send(()).unwrap();
+            blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+            finished.send(()).unwrap();
+        });
+        let mut watcher = SelfPowerRetryWatcher {
+            request: SelfPowerRequest::without_worker(),
+            thread: Some(worker),
+            completion,
+            shutdown_timeout: Duration::ZERO,
+            shutdown_result: None,
+        };
+
+        // Completion is queued, but the worker has not returned before the join deadline.
+        ready.recv_timeout(Duration::from_secs(1)).unwrap();
+        let result = watcher.shutdown();
+        release.send(()).unwrap();
+        done.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(watcher.shutdown(), result);
+        let error = result.unwrap_err();
+        assert!(error.contains("timed out") && error.contains("thread"));
+        assert_eq!(error.contains("fixture restoration failed"), failed);
+    }
 }
 
 #[test]

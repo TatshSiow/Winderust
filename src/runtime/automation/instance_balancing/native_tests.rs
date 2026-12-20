@@ -108,6 +108,7 @@ fn shared(settings: &Arc<Settings>) -> Arc<SharedAutomationState> {
             input_activity: InputActivityTracker::default(),
             input_hook_source: None,
             windows_event_watcher_active: false,
+            tray_power: None,
             worker_accepting_work: false,
             stop_requested: false,
         }),

@@ -94,7 +94,7 @@ use crate::{
         },
         scheduler::{RefreshDomain, RefreshSchedule, RefreshScheduler, SchedulerEvent},
     },
-    self_power::SelfPowerRetryWatcher,
+    self_power::{SelfPowerRequest, SelfPowerRetryWatcher},
     windows_events::{WindowsAutomationEvent, WindowsEventWatcher, WindowsEventWatcherMode},
 };
 
@@ -551,6 +551,8 @@ impl SharedAutomationState {
 
     fn close_intake(&self) {
         let mut state = self.lock_state();
+        // A callback already copied by the tray can outlive its registration.
+        state.tray_power = None;
         if !state.stop_requested {
             state.stop_requested = true;
             for command in state.process_control_commands.drain(..) {
@@ -607,6 +609,7 @@ struct AutomationWorkerState {
     input_activity: InputActivityTracker,
     input_hook_source: Option<Arc<AtomicBool>>,
     windows_event_watcher_active: bool,
+    tray_power: Option<SelfPowerRequest>,
     worker_accepting_work: bool,
     stop_requested: bool,
 }
@@ -784,6 +787,7 @@ impl RuntimeHandle {
                 input_activity: InputActivityTracker::default(),
                 input_hook_source: None,
                 windows_event_watcher_active: false,
+                tray_power: None,
                 worker_accepting_work: false,
                 stop_requested: false,
             }),
@@ -802,7 +806,9 @@ impl RuntimeHandle {
             }),
         ) {
             Ok(watcher) => {
-                watcher.request().set_hidden_mode((tray.is_hidden)());
+                let request = watcher.request();
+                request.set_hidden_mode((tray.is_hidden)());
+                shared.lock_state().tray_power = Some(request);
                 Some(watcher)
             }
             Err(error) => {
@@ -810,13 +816,9 @@ impl RuntimeHandle {
                 None
             }
         };
-        let visibility_self_power = self_power.as_ref().map(SelfPowerRetryWatcher::request);
         let visibility_shared = Arc::clone(&shared);
         let callback: VisibilityCallback = Arc::new(move |hidden| {
-            notify_tray_visibility_changed(&visibility_shared);
-            if let Some(self_power) = &visibility_self_power {
-                self_power.set_hidden_mode(hidden);
-            }
+            notify_tray_visibility_changed(&visibility_shared, hidden);
         });
         let tray_visibility_watcher = VisibilitySubscription {
             unregister: (tray.watch)(&callback),
@@ -2790,6 +2792,7 @@ mod keep_running_intake_tests {
                 input_activity: InputActivityTracker::default(),
                 input_hook_source: None,
                 windows_event_watcher_active: true,
+                tray_power: None,
                 worker_accepting_work: true,
                 stop_requested: false,
             }),
