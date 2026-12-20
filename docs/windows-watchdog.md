@@ -86,6 +86,13 @@ and reserved Winderust name first. Each remaining exact path needs a fresh self 
 in the current path and failed ordinal comparisons stop validation. Instance Balancing shares the fallible
 ordinal comparison for duplicates and requires no self lookup.
 
+For name rules, [`instance_limits_paths`](../src/platform/windows/executable_identity.rs) compares observed
+installations and prior incident paths. Identical spellings after slash normalization need no file access.
+Case variants require both `std::fs::canonicalize` calls to succeed. Compare the resolved spellings exactly.
+A failed lookup leaves the comparison unresolved, including two failures on ASCII variants.
+This rule applies only to observed installation paths. Exact selectors retain their ordinal comparison and
+final-path checks.
+
 `src/platform/windows/instance_limits.rs` owns the read-only catalog, path, token
 and liveness queries. `src/control/instance_limits.rs` applies shared protected-process checks on the same retained
 handle. The native result retains exact PID, creation time, observed image path and observation handle after a

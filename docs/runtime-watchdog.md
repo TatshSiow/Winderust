@@ -70,8 +70,8 @@
   ambiguous trailing dots/spaces, invalid characters and duplicate rules are rejected. For an exact path rule, each
   pass verifies the selected file's final path spelling. Missing, inaccessible or differently resolved
   short/reparse aliases produce Unknown. The collector compares case variants as ordinal equivalents.
-  For name rules, grouping and incident continuity use the shared executable comparison. Only a confirmed
-  match joins observed paths, including case variants that require alias resolution. If a comparison fails,
+  Name rules use the [installation path reader](windows-watchdog.md#instance-limits) for grouping and
+  incident continuity. Join case variants only after a confirmed match. If either or both lookups fail,
   keep the spellings separate. Their individual lower bounds can prove excess but cannot prove recovery.
   An unresolved spelling change preserves an active incident and its notification attempt until the paths
   can be distinguished again. A confirmed match carries the original attempt forward once. Confirmed

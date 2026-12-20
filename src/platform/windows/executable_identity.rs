@@ -60,7 +60,17 @@ fn compare_paths(
     left: &Path,
     right: &Path,
     ordinal: impl FnOnce(&str, &str) -> Option<bool>,
+    resolve: impl FnMut(&Path) -> std::io::Result<PathBuf>,
+) -> (Option<bool>, bool) {
+    compare_paths_with_ascii_fallback(left, right, ordinal, resolve, true)
+}
+
+fn compare_paths_with_ascii_fallback(
+    left: &Path,
+    right: &Path,
+    ordinal: impl FnOnce(&str, &str) -> Option<bool>,
     mut resolve: impl FnMut(&Path) -> std::io::Result<PathBuf>,
+    allow_ascii_fallback: bool,
 ) -> (Option<bool>, bool) {
     if left.as_os_str() == right.as_os_str() {
         return (Some(true), true);
@@ -95,7 +105,7 @@ fn compare_paths(
                     }),
         ),
         // Preserve the existing ASCII case fallback when neither spelling resolves.
-        (Err(_), Err(_)) if ascii_case_match => Some(true),
+        (Err(_), Err(_)) if allow_ascii_fallback && ascii_case_match => Some(true),
         _ => None,
     };
     (same, false)
@@ -124,6 +134,23 @@ fn utf16_for_ordinal<'a>(text: &str, buffer: &'a mut [u16]) -> Cow<'a, [u16]> {
         len += 1;
     }
     Cow::Borrowed(&buffer[..len])
+}
+
+/// Name-based Instance Limits rules count only verified installations.
+pub(crate) struct InstanceLimitsPaths<F>(pub(crate) F);
+
+pub(crate) fn instance_limits_paths() -> impl ExecutableIdentity {
+    InstanceLimitsPaths(|path: &Path| std::fs::canonicalize(path))
+}
+
+impl<F: Fn(&Path) -> std::io::Result<PathBuf>> ExecutableIdentity for InstanceLimitsPaths<F> {
+    fn try_same_name(&self, left: &str, right: &str) -> Option<bool> {
+        WindowsIdentity.try_same_name(left, right)
+    }
+
+    fn try_same_path(&self, left: &Path, right: &Path) -> Option<bool> {
+        compare_paths_with_ascii_fallback(left, right, try_unicode_case_match, &self.0, false).0
+    }
 }
 
 #[cfg(test)]
