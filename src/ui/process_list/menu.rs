@@ -87,6 +87,7 @@ pub(super) struct Menu {
     branch: Option<Submenu>,
     focus: Option<(usize, usize)>,
     focus_backdrop: bool,
+    focused_choice: Option<(Submenu, usize, cpui::Id)>,
 }
 
 impl Menu {
@@ -97,6 +98,7 @@ impl Menu {
             branch: None,
             focus: keyboard.then_some((0, 0)),
             focus_backdrop: !keyboard,
+            focused_choice: None,
         }
     }
 
@@ -179,12 +181,17 @@ impl Menu {
         let panels: [&[MenuItem]; 3] = [root, &middle, &values];
         let width = panel_widths(ui, root, expose_all_priority_values);
         let geometry = Geometry::new(ui, self.anchor, panels, self.branch, width);
+        let priority_kind = match self.branch {
+            Some(Submenu::Values(kind)) => Some(kind),
+            _ => None,
+        };
         let responses: Vec<_> = panels
             .iter()
             .enumerate()
             .take_while(|(_, items)| !items.is_empty())
-            .map(|(level, items)| panel(ui, level, items, &geometry, opacity))
+            .map(|(level, items)| panel(ui, level, items, &geometry, opacity, priority_kind))
             .collect();
+        self.retain_choice_focus(ui, &responses, enabled);
         if let Some((level, index)) = self.focus.take() {
             if let Some(response) = responses.get(level).and_then(|responses| {
                 responses
@@ -260,6 +267,35 @@ impl Menu {
             }
         }
         Outcome::Open
+    }
+
+    // Readback can replace the focused Apply row with Restore or vice versa.
+    // Keep the keyboard on the same option without replaying its old activation.
+    fn retain_choice_focus(&mut self, ui: &mut Ui<'_>, panels: &[Vec<Response>], enabled: bool) {
+        let previous = self.focused_choice.take();
+        let Some(branch) = self.branch.filter(|_| enabled) else {
+            return;
+        };
+        let level = match branch {
+            Submenu::Priority => return,
+            Submenu::Efficiency => 1,
+            Submenu::Values(_) => 2,
+        };
+        let Some(rows) = panels.get(level) else {
+            return;
+        };
+        if let Some(index) = rows.iter().position(Response::focused) {
+            self.focused_choice = Some((branch, index, rows[index].id()));
+        } else if let Some((old_branch, index, old_id)) = previous {
+            if old_branch == branch
+                && self.focus.is_none()
+                && !ui.input().pressed
+                && rows.get(index).is_some_and(|row| row.id() != old_id)
+                && !panels.iter().flatten().any(Response::focused)
+            {
+                ui.focus(&rows[index]);
+            }
+        }
     }
 
     // CPUI gives menu items arrow navigation. Tab needs to stay in the active menu too.
@@ -411,6 +447,7 @@ fn panel(
     items: &[MenuItem],
     geometry: &Geometry,
     opacity: f32,
+    priority_kind: Option<Kind>,
 ) -> Vec<Response> {
     let theme = ui.theme();
     let row_style = Style::item(&theme, 0.0);
@@ -468,20 +505,30 @@ fn panel(
                                             )
                                             .response()
                                     };
-                                    let response =
-                                        if item.command == Command::Action(Action::Suspend(true)) {
-                                            ui.with_theme(
-                                                cpui::Theme {
-                                                    foreground: theme
-                                                        .warning
-                                                        .mix(theme.foreground, 0.35),
-                                                    ..theme
-                                                },
-                                                menu_row,
-                                            )
-                                        } else {
-                                            menu_row(ui)
-                                        };
+                                    // CPUI queues activations by widget ID. A position can
+                                    // offer a different operation by the time input arrives.
+                                    let response = if choice {
+                                        let key = (
+                                            priority_kind.map(|kind| kind as u8),
+                                            &item.label,
+                                            item.current == Some(true),
+                                            item.enabled,
+                                        );
+                                        ui.key(key, menu_row)
+                                    } else if item.command == Command::Action(Action::Suspend(true))
+                                    {
+                                        ui.with_theme(
+                                            cpui::Theme {
+                                                foreground: theme
+                                                    .warning
+                                                    .mix(theme.foreground, 0.35),
+                                                ..theme
+                                            },
+                                            menu_row,
+                                        )
+                                    } else {
+                                        menu_row(ui)
+                                    };
                                     if choice {
                                         ui.row()
                                             .w_fill()
@@ -681,17 +728,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn checked_options_request_restore_and_other_options_request_apply() {
-        use crate::{application::priority_control::Value, config::ProcessPrioritySetting};
-
+    fn choice_menu(current: CurrentControls) -> (Context, Offscreen, Fixture) {
         let mut theme = Theme::dark();
         theme.motion = 0.0;
         let mut context = Context::new(theme);
-        let mut surface = Offscreen::new(840.0, 470.0, 1.0).expect("process menu surface");
-        let normal = Value::Process(ProcessPrioritySetting::Normal);
-        let below_normal = Value::Process(ProcessPrioritySetting::BelowNormal);
-        let mut app = Fixture {
+        context.set_window_focused(true);
+        let surface = Offscreen::new(840.0, 470.0, 1.0).expect("process menu surface");
+        let app = Fixture {
             menu: Menu::new((24.0, 36.0), None, true),
             root: [
                 MenuItem::branch(
@@ -701,14 +744,42 @@ mod tests {
                 ),
                 MenuItem::branch(t!("nav.priority_control"), Submenu::Priority, true),
             ],
-            current: CurrentControls {
-                priorities: vec![normal],
-                efficiency_mode: Some(true),
-                ..Default::default()
-            },
+            current,
             suspend_width: 0.0,
             action: None,
         };
+        (context, surface, app)
+    }
+
+    fn choice_node(context: &Context, label: &str) -> (accesskit::NodeId, accesskit::Node) {
+        context
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.role() == Role::MenuItem && node.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing menu item {label}"))
+    }
+
+    fn queue(context: &mut Context, target: accesskit::NodeId, action: accesskit::Action) {
+        assert!(context.accessibility_action(accesskit::ActionRequest {
+            action,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: target,
+            data: None,
+        }));
+    }
+
+    #[test]
+    fn checked_options_request_restore_and_other_options_request_apply() {
+        use crate::{application::priority_control::Value, config::ProcessPrioritySetting};
+
+        let normal = Value::Process(ProcessPrioritySetting::Normal);
+        let below_normal = Value::Process(ProcessPrioritySetting::BelowNormal);
+        let (mut context, mut surface, mut app) = choice_menu(CurrentControls {
+            priorities: vec![normal],
+            efficiency_mode: Some(true),
+            ..Default::default()
+        });
         for (branch, label, expected) in [
             (
                 Submenu::Values(Kind::Process),
@@ -734,23 +805,127 @@ mod tests {
             app.menu.branch = Some(branch);
             surface.invalidate();
             context.frame(&mut surface, &mut app);
-            let target = context
-                .accessibility()
-                .nodes
-                .into_iter()
-                .find_map(|(id, node)| {
-                    (node.role() == Role::MenuItem && node.label() == Some(label.as_str()))
-                        .then_some(id)
-                })
-                .unwrap_or_else(|| panic!("missing menu item {label}"));
-            assert!(context.accessibility_action(accesskit::ActionRequest {
-                action: accesskit::Action::Click,
-                target_tree: accesskit::TreeId::ROOT,
-                target_node: target,
-                data: None,
-            }));
+            let (target, _) = choice_node(&context, &label);
+            queue(&mut context, target, accesskit::Action::Click);
             context.frame(&mut surface, &mut app);
             assert_eq!(app.action.take(), Some(expected));
         }
+    }
+
+    #[test]
+    fn queued_setting_clicks_require_the_same_intent_and_permission() {
+        use crate::{application::priority_control::Value, config::ProcessPrioritySetting};
+
+        crate::ui::test_both_languages(|_| {
+            let normal = Value::Process(ProcessPrioritySetting::Normal);
+            let observed = |checked| CurrentControls {
+                priorities: (checked == Some(true))
+                    .then_some(normal)
+                    .into_iter()
+                    .collect(),
+                efficiency_mode: checked,
+                ..Default::default()
+            };
+            for (branch, label, apply, restore) in [
+                (
+                    Submenu::Efficiency,
+                    t!("common.enabled").into_owned(),
+                    Action::Efficiency(true),
+                    Action::RestoreEfficiency(true),
+                ),
+                (
+                    Submenu::Values(Kind::Process),
+                    normal.to_string(),
+                    Action::Priority(normal),
+                    Action::RestorePriority(normal),
+                ),
+            ] {
+                let (mut context, mut surface, mut app) = choice_menu(observed(None));
+                app.menu.branch = Some(branch);
+                for (shown, delivered, enabled, expected) in [
+                    (None, None, true, Some(apply)),
+                    (None, Some(false), true, Some(apply)),
+                    (Some(true), Some(true), true, Some(restore)),
+                    (None, Some(true), true, None),
+                    (Some(true), Some(false), true, None),
+                    (None, None, false, None),
+                    (Some(true), Some(true), false, None),
+                ] {
+                    app.current = observed(shown);
+                    for item in &mut app.root {
+                        item.enabled = true;
+                    }
+                    context.frame(&mut surface, &mut app);
+                    let (target, row) = choice_node(&context, &label);
+                    queue(&mut context, target, accesskit::Action::Focus);
+                    context.frame(&mut surface, &mut app);
+                    assert_eq!(context.accessibility().focus, target);
+                    queue(&mut context, target, accesskit::Action::Click);
+                    app.current = observed(delivered);
+                    for item in &mut app.root {
+                        item.enabled = enabled;
+                    }
+                    context.frame(&mut surface, &mut app);
+                    assert_eq!(
+                        app.action.take(),
+                        expected,
+                        "{label}: {shown:?} to {delivered:?}"
+                    );
+                    let (next, updated) = choice_node(&context, &label);
+                    assert_eq!(updated.bounds(), row.bounds());
+                    assert_eq!(updated.is_disabled(), !enabled);
+                    if enabled {
+                        assert_eq!(context.accessibility().focus, next);
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn changed_setting_drops_a_held_press_but_keeps_keyboard_navigation() {
+        crate::ui::test_both_languages(|_| {
+            let (mut context, mut surface, mut app) = choice_menu(CurrentControls::default());
+            app.menu.branch = Some(Submenu::Efficiency);
+            app.menu.focus = Some((1, 0));
+            context.frame(&mut surface, &mut app);
+            let enabled = t!("common.enabled");
+            let (target, row) = choice_node(&context, &enabled);
+            assert_eq!(context.accessibility().focus, target);
+            let bounds = row.bounds().unwrap();
+            context.input.pointer = Some((
+                ((bounds.x0 + bounds.x1) * 0.5) as f32,
+                ((bounds.y0 + bounds.y1) * 0.5) as f32,
+            ));
+            context.frame(&mut surface, &mut app);
+            (context.input.pressed, context.input.down) = (true, true);
+            context.frame(&mut surface, &mut app);
+            app.current.efficiency_mode = Some(true);
+            context.frame(&mut surface, &mut app);
+            (context.input.released, context.input.down) = (true, false);
+            context.frame(&mut surface, &mut app);
+            assert_eq!(app.action.take(), None);
+
+            context.input.pointer = None;
+            app.menu.focus = Some((1, 0));
+            context.frame(&mut surface, &mut app);
+            app.current.efficiency_mode = Some(false);
+            context.input.keys.push(Key::Enter);
+            context.frame(&mut surface, &mut app);
+            assert_eq!(app.action.take(), None);
+            assert_eq!(
+                context.accessibility().focus,
+                choice_node(&context, &enabled).0
+            );
+            context.input.keys.push(Key::Down);
+            context.frame(&mut surface, &mut app);
+            assert_eq!(
+                context.accessibility().focus,
+                choice_node(&context, &t!("common.disabled")).0
+            );
+            context.input.keys.push(Key::Enter);
+            context.frame(&mut surface, &mut app);
+            assert_eq!(app.action.take(), Some(Action::RestoreEfficiency(false)));
+        });
     }
 }
