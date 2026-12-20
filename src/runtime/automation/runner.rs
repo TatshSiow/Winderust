@@ -191,6 +191,7 @@ pub(super) struct RuntimeCore {
     timer_resolution_manager: TimerResolutionManager,
     timer_resolution_controller: TimerResolutionController,
     pub(super) sleep_prevention_manager: SleepPreventionManager,
+    pub(super) temporary_sleep_watcher: Option<WindowsEventWatcher>,
     sleep_prevention_controller: SleepPreventionController,
     pub(super) keep_running: keep_running::KeepRunningCoordinator,
     pub(super) instance_limits: InstanceLimitsPolicy,
@@ -270,6 +271,7 @@ impl RuntimeCore {
             timer_resolution_manager: Default::default(),
             timer_resolution_controller: Default::default(),
             sleep_prevention_manager: Default::default(),
+            temporary_sleep_watcher: None,
             sleep_prevention_controller: Default::default(),
             keep_running: Default::default(),
             instance_limits: Default::default(),
@@ -390,6 +392,12 @@ impl RuntimeCore {
         }
         if let Err(error) = self.power_plan_controller.shutdown(Instant::now()) {
             errors.push(error);
+        }
+        // Shutdown can bypass the normal retirement pass while a timer is active.
+        if let Some(mut watcher) = self.temporary_sleep_watcher.take() {
+            if let Err(error) = watcher.stop() {
+                errors.push(format!("Temporary sleep watcher shutdown failed: {error}"));
+            }
         }
 
         if errors.is_empty() {
