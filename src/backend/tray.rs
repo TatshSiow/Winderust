@@ -1,5 +1,4 @@
 use std::{
-    cell::OnceCell,
     io,
     os::windows::io::AsRawHandle,
     panic::{catch_unwind, AssertUnwindSafe},
@@ -39,11 +38,13 @@ use windows_sys::Win32::{
     },
 };
 
-use super::power_source;
+use crate::application::feature_status::power_plan::PowerProfileStatus;
 use crate::{
-    application::diagnostics,
+    application::{
+        diagnostics,
+        tray_messages::{self, is_stopping as tray_is_stopping, TrayOwner, TrayStop},
+    },
     config::{PowerSourceProfile, ShortcutAction},
-    platform::windows::message_loop::MessageLoop,
     win_util::wide_null,
 };
 
@@ -117,10 +118,6 @@ pub struct MenuState {
 
 static UI_WAKE: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
 static SESSION_END: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
-
-thread_local! {
-    static TRAY_MESSAGE_LOOP: OnceCell<Arc<MessageLoop>> = const { OnceCell::new() };
-}
 
 pub(crate) fn set_ui_wake(wake: Option<Arc<dyn Fn() + Send + Sync>>) {
     *UI_WAKE
@@ -535,7 +532,7 @@ struct TrayWindow {
     hwnd: HWND,
     worker: Option<JoinHandle<()>>,
     shortcut_requests: mpsc::SyncSender<system_wide_shortcuts::Prepare>,
-    message_loop: Arc<MessageLoop>,
+    stop_signal: TrayStop,
 }
 
 impl TrayWindow {
@@ -546,12 +543,7 @@ impl TrayWindow {
         let cancel_error = if worker.is_finished() {
             None
         } else {
-            if let Err(error) = self.message_loop.request_stop() {
-                diagnostics::error(
-                    "tray.stop.signal_failed",
-                    format_args!("Could not signal the tray window stop event: {error}"),
-                );
-            }
+            self.stop_signal.request();
             // SAFETY: the HWND identifies the worker's own hidden window and the message carries
             // no pointers. Calls to the separate owner thread return without waiting for dispatch.
             (unsafe { SendNotifyMessageW(self.hwnd, WM_STOP_TRAY, 0, 0) } == 0)
@@ -597,16 +589,12 @@ impl Drop for TrayWindow {
 }
 
 fn start_tray_window() -> Result<TrayWindow, String> {
-    let message_loop = Arc::new(
-        MessageLoop::new()
-            .map_err(|error| format!("Failed to create the tray window stop event: {error}"))?,
-    );
-    let worker_loop = Arc::clone(&message_loop);
+    let (stop_signal, owner) = tray_messages::new()?;
     let (sender, receiver) = mpsc::sync_channel(1);
     let (requests, inbox) = mpsc::sync_channel(1);
     let worker = thread::Builder::new()
         .name("tray-window".into())
-        .spawn(move || tray_window_thread(sender, inbox, worker_loop))
+        .spawn(move || tray_window_thread(sender, inbox, owner))
         .map_err(|error| format!("Failed to start the tray window thread: {error}"))?;
     match receiver
         .recv()
@@ -617,7 +605,7 @@ fn start_tray_window() -> Result<TrayWindow, String> {
             hwnd: hwnd as HWND,
             worker: Some(worker),
             shortcut_requests: requests,
-            message_loop,
+            stop_signal,
         }),
         Err(error) => {
             if worker.join().is_err() {
@@ -634,12 +622,9 @@ fn start_tray_window() -> Result<TrayWindow, String> {
 fn tray_window_thread(
     sender: mpsc::SyncSender<Result<usize, String>>,
     shortcut_requests: mpsc::Receiver<system_wide_shortcuts::Prepare>,
-    message_loop: Arc<MessageLoop>,
+    owner: TrayOwner,
 ) {
-    TRAY_MESSAGE_LOOP.with(|slot| {
-        slot.get_or_init(|| Arc::clone(&message_loop));
-    });
-    let hwnd = match create_tray_window() {
+    let hwnd = match owner.bind().and_then(|()| create_tray_window()) {
         Ok(hwnd) => hwnd,
         Err(error) => {
             if sender.send(Err(error)).is_err() {
@@ -653,7 +638,7 @@ fn tray_window_thread(
     };
     system_wide_shortcuts::start(shortcut_requests);
     if sender.send(Ok(hwnd as usize)).is_ok() {
-        if let Err(error) = message_loop.run() {
+        if let Err(error) = tray_messages::run() {
             diagnostics::error(
                 "tray.owner.loop_failed",
                 format_args!("Tray window message loop failed: {error}"),
@@ -724,14 +709,7 @@ unsafe extern "system" fn tray_wnd_proc(
     }
     if message == WM_CLOSE || (message == WM_STOP_TRAY && tray_is_stopping()) {
         if message == WM_CLOSE {
-            let stop = TRAY_MESSAGE_LOOP
-                .try_with(|slot| slot.get().map(|message_loop| message_loop.request_stop()));
-            if let Ok(Some(Err(error))) = stop {
-                diagnostics::error(
-                    "tray.stop.signal_failed",
-                    format_args!("Could not signal the tray window stop event: {error}"),
-                );
-            }
+            tray_messages::request_close();
         }
         // The message loop releases shortcuts before destroying the native window.
         // SAFETY: this callback runs on the tray owner thread; both calls retain no pointers.
@@ -790,15 +768,6 @@ unsafe extern "system" fn tray_wnd_proc(
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
-fn tray_is_stopping() -> bool {
-    TRAY_MESSAGE_LOOP
-        .try_with(|slot| {
-            slot.get()
-                .is_some_and(|message_loop| message_loop.is_stopping())
-        })
-        .unwrap_or(true)
-}
-
 #[derive(Debug, PartialEq, Eq)]
 enum TrayCallback {
     Restore,
@@ -851,13 +820,7 @@ fn show_tray_menu(hwnd: HWND) {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
         .unwrap_or_default();
-    let profile = power_source::is_plugged_in().map(|plugged_in| {
-        if plugged_in {
-            PowerSourceProfile::PluggedIn
-        } else {
-            PowerSourceProfile::OnBattery
-        }
-    });
+    let profile = PowerProfileStatus::current_source();
     let command = track_tray_menu(hwnd, &state, profile);
     if tray_is_stopping() {
         return;

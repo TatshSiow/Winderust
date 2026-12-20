@@ -22,6 +22,7 @@ pub mod settings;
 pub(crate) mod shutdown;
 pub(crate) mod sleep_prevention;
 pub(crate) mod timer_resolution_values;
+pub(crate) mod tray_messages;
 pub(crate) mod watchdog;
 pub(crate) mod win32_priority_separation;
 pub(crate) mod workspace;

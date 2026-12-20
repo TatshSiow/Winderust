@@ -979,12 +979,8 @@ impl Workspace {
                                     &self.status.power,
                                 )
                             {
-                                let source = if PowerProfileStatus::current_source() == Some(false)
-                                {
-                                    PowerSourceProfile::OnBattery
-                                } else {
-                                    PowerSourceProfile::PluggedIn
-                                };
+                                let source = PowerProfileStatus::current_source()
+                                    .unwrap_or(PowerSourceProfile::PluggedIn);
                                 self.settings.select_power_source(source);
                                 self.navigate(Page::AdaptiveProcessorPower);
                             }
@@ -1226,10 +1222,12 @@ impl Workspace {
         let (command, enabled) = if let Some(page) = action.page() {
             let (scope, config) = if page.supports_power_source_profiles() {
                 match PowerProfileStatus::current_source() {
-                    Some(true) => (FeatureScope::Profile(PowerSourceProfile::PluggedIn), saved),
-                    Some(false) => (
-                        FeatureScope::Profile(PowerSourceProfile::OnBattery),
-                        saved.battery_profile(),
+                    Some(profile) => (
+                        FeatureScope::Profile(profile),
+                        match profile {
+                            PowerSourceProfile::PluggedIn => saved,
+                            PowerSourceProfile::OnBattery => saved.battery_profile(),
+                        },
                     ),
                     None => {
                         self.shortcut_toast = Some((

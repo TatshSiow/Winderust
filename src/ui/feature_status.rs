@@ -1,10 +1,11 @@
 use super::widgets::{settings_card, settings_section};
 use crate::{
-    application::workspace::WorkspaceStatus,
     application::{
         feature_status::{self, StatusRow},
+        workspace::WorkspaceStatus,
         SettingsEditor,
     },
+    config::PowerSourceProfile,
 };
 use cpui::{Tone, Ui};
 use rust_i18n::t;
@@ -13,9 +14,9 @@ pub(super) fn view(
     ui: &mut Ui<'_>,
     editor: &SettingsEditor,
     runtime: &WorkspaceStatus,
-    plugged_in: Option<bool>,
+    source: Option<PowerSourceProfile>,
 ) -> bool {
-    let status = feature_status::adaptive_engine_status(editor, runtime, plugged_in);
+    let status = feature_status::adaptive_engine_status(editor, runtime, source);
     let view_log = settings_card(ui).w_fill().gap(6).children(|ui| {
         let view_log = ui.row().w_fill().gap(8).items_center().children(|ui| {
             ui.flow().w_fill().gap(8).items_center().children(|ui| {

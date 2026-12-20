@@ -99,16 +99,9 @@ impl FeatureRunState {
 pub(crate) fn adaptive_engine_status(
     editor: &SettingsEditor,
     runtime: &WorkspaceStatus,
-    plugged_in: Option<bool>,
+    current_source: Option<PowerSourceProfile>,
 ) -> FeatureStatus {
     let snapshot = &runtime.feature_status.adaptive_engine_process;
-    let current_source = plugged_in.map(|plugged_in| {
-        if plugged_in {
-            PowerSourceProfile::PluggedIn
-        } else {
-            PowerSourceProfile::OnBattery
-        }
-    });
     let saved = editor.persisted();
     let settings = if current_source.or(snapshot.source) == Some(PowerSourceProfile::OnBattery) {
         saved.battery_profile()

@@ -1,6 +1,7 @@
 use crate::{
     application::diagnostics,
     backend::power_source,
+    config::PowerSourceProfile,
     platform::windows::power_plan_catalog,
     power::{
         decision::{
@@ -99,8 +100,14 @@ pub(crate) struct PowerProfileStatus {
 
 impl PowerProfileStatus {
     /// Control decisions use the raw AC evidence, even on a battery-less host.
-    pub(crate) fn current_source() -> Option<bool> {
-        power_source::is_plugged_in()
+    pub(crate) fn current_source() -> Option<PowerSourceProfile> {
+        power_source::is_plugged_in().map(|on_ac| {
+            if on_ac {
+                PowerSourceProfile::PluggedIn
+            } else {
+                PowerSourceProfile::OnBattery
+            }
+        })
     }
 
     pub(crate) fn read() -> Self {
