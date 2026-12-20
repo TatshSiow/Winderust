@@ -234,7 +234,7 @@ impl RuntimeCore {
                 )
                 .is_some()
             {
-                let result = tray::show_notification(
+                let result = (shared.notify)(
                     &format!("Winderust {} · {level}", t!("nav.resource_thresholds")),
                     &t!(
                         "resource_thresholds.notification_body",
@@ -249,7 +249,6 @@ impl RuntimeCore {
                         format!("{detail}. {}", t!("resource_thresholds.notification_sent")),
                     ),
                     Err(error) => {
-                        let error = error.localized();
                         notification_error = Some(error.clone());
                         (ActionLogResult::Failed, format!("{detail}. {error}"))
                     }

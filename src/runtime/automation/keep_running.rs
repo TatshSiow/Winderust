@@ -10,7 +10,6 @@ use std::{
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    backend::tray,
     config::{KeepRunningRule, KeepRunningSettings, ProcessGuardSettings},
     control::process::ProcessTargetKey,
     features::watchdog::keep_running::{
@@ -693,6 +692,7 @@ impl<P: Platform> Coordinator<P> {
 
     pub(super) fn notify_retry_exhaustion(
         &mut self,
+        notify: super::Notify,
         mut reserve: impl FnMut(&KeepRunningRule) -> bool,
         log: &mut ActionLog,
     ) {
@@ -710,7 +710,7 @@ impl<P: Platform> Coordinator<P> {
                 .file_name()
                 .and_then(std::ffi::OsStr::to_str)
                 .unwrap_or(path);
-            let (result, reason) = match tray::show_notification(
+            let (result, reason) = match notify(
                 &t!("keep_running.notification_title"),
                 &t!("keep_running.notification_body", app = app),
                 false,
@@ -721,11 +721,7 @@ impl<P: Platform> Coordinator<P> {
                 ),
                 Err(error) => (
                     ActionLogResult::Failed,
-                    t!(
-                        "keep_running.notification_failed",
-                        error = error.localized()
-                    )
-                    .to_string(),
+                    t!("keep_running.notification_failed", error = error).to_string(),
                 ),
             };
             log.record(ActionLogFeature::KeepRunning, None, path, result, reason);

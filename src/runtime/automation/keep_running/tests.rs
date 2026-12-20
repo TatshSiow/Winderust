@@ -762,6 +762,46 @@ fn path_resets_preserve_the_other_rules_pending_retry() {
 
 #[test]
 fn notify_only_edit_preserves_retry_and_reserves_exhaustion_once() {
+    fn check_payload(title: &str, body: &str, critical: bool) {
+        assert_eq!(title, t!("keep_running.notification_title").as_ref());
+        assert_eq!(
+            body,
+            t!("keep_running.notification_body", app = "app.exe").as_ref()
+        );
+        assert!(!critical);
+    }
+
+    check_retry_notification(|_, _, _| panic!("notification was not authorized"), None);
+    check_retry_notification(
+        |title, body, critical| {
+            check_payload(title, body, critical);
+            Ok(())
+        },
+        Some((
+            ActionLogResult::Applied,
+            t!("keep_running.notification_accepted").into_owned(),
+        )),
+    );
+    check_retry_notification(
+        |title, body, critical| {
+            check_payload(title, body, critical);
+            Err("fixture rejection".into())
+        },
+        Some((
+            ActionLogResult::Failed,
+            t!(
+                "keep_running.notification_failed",
+                error = "fixture rejection"
+            )
+            .into_owned(),
+        )),
+    );
+}
+
+fn check_retry_notification(
+    notify: super::super::Notify,
+    expected: Option<(ActionLogResult, String)>,
+) {
     let path = r"C:\Apps\app.exe";
     let mut settings = KeepRunningSettings {
         enabled: true,
@@ -812,6 +852,7 @@ fn notify_only_edit_preserves_retry_and_reserves_exhaustion_once() {
         }
         if seconds < 36 {
             coordinator.notify_retry_exhaustion(
+                |_, _, _| panic!("ordinary retries cannot send notifications"),
                 |_| panic!("ordinary retries cannot request notifications"),
                 &mut log,
             );
@@ -820,16 +861,26 @@ fn notify_only_edit_preserves_retry_and_reserves_exhaustion_once() {
     let mut reservations = 0;
     for _ in 0..2 {
         coordinator.notify_retry_exhaustion(
+            notify,
             |rule| {
                 assert_eq!(rule, &settings.rules[0]);
                 reservations += 1;
-                false
+                expected.is_some()
             },
             &mut log,
         );
     }
     assert_eq!(reservations, 1);
-    assert!(log.entries().is_empty());
+    let entries = log.entries();
+    if let Some((result, reason)) = expected {
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].feature, ActionLogFeature::KeepRunning);
+        assert_eq!(entries[0].process_name, path);
+        assert_eq!(entries[0].result, result);
+        assert_eq!(entries[0].reason, reason);
+    } else {
+        assert!(entries.is_empty());
+    }
 }
 
 #[test]

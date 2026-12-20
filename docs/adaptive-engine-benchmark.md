@@ -130,7 +130,7 @@ change preset defaults.
 
 ## Benchmark command
 
-The headless host lives in `src/runtime/benchmark.rs` and runs independently of the UI. Build it before running the
+The headless host lives in `src/benchmark.rs` and runs independently of the UI. Build it before running the
 real-runtime matrix, including when using
 `-SettingsOnly`.
 

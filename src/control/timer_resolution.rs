@@ -1,7 +1,11 @@
+#[cfg(test)]
+use crate::platform::windows::timer_resolution::SimulatedTimerCalls;
 pub(crate) use crate::platform::windows::timer_resolution::TimerResolutionInfo;
 use crate::platform::windows::timer_resolution::{
     TimerResolutionPlatform, WindowsTimerResolutionPlatform,
 };
+#[cfg(test)]
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TimerResolutionTransition {
@@ -46,7 +50,18 @@ impl TimerResolutionController {
                 minimum_100ns: 10_000,
                 maximum_100ns: 160_000,
             }),
+            simulated_calls: None,
         })
+    }
+
+    pub(crate) fn simulated_with_failed_release() -> (Self, Arc<Mutex<SimulatedTimerCalls>>) {
+        let mut controller = Self::simulated();
+        let calls = Arc::new(Mutex::new(SimulatedTimerCalls {
+            fail_next_release: true,
+            ..Default::default()
+        }));
+        controller.platform.simulated_calls = Some(Arc::clone(&calls));
+        (controller, calls)
     }
 }
 
