@@ -7,6 +7,7 @@ use crate::{
     features::watchdog::instance_limits::{
         enabled_selectors, ordered_counts, project_counts, PathEvent,
     },
+    platform::windows::executable_identity::instance_limits_paths,
     process_values::instance_limits::PathCounts,
     runtime::observations::ExecutableObservations,
 };
@@ -27,7 +28,7 @@ fn collect_selectors(
     collect_counts(selectors, guard)
         .zip(selectors)
         .map(|((total, paths), selector)| {
-            project_counts(selector, total, paths, &ExecutableObservations)
+            project_counts(selector, total, paths, &instance_limits_paths())
         })
         .collect()
 }
@@ -79,7 +80,7 @@ impl RuntimeCore {
             settings,
             watcher_active,
             &counts,
-            &ExecutableObservations,
+            &instance_limits_paths(),
         );
         for entry in events {
             let index = match &entry.event {
@@ -172,6 +173,139 @@ mod tests {
             runtime_revision: SettingsRevision::initial(),
             persisted_revision: SettingsRevision::initial(),
         })
+    }
+
+    fn alias_tick(
+        policy: &mut InstanceLimitsPolicy,
+        now: Instant,
+        paths: &[&str],
+        identity: &impl ExecutableIdentity,
+    ) -> Vec<PathEvent> {
+        let rule = crate::config::InstanceLimitsRule::with_selector(
+            ExecutableSelector::from_name("app.exe").unwrap(),
+        );
+        let count = project_counts(
+            &rule.selector,
+            CountObservation::Complete(paths.len() as u32),
+            paths.iter().map(|path| (*path).to_owned()),
+            identity,
+        );
+        policy.sync(
+            &crate::config::InstanceLimitsSettings {
+                enabled: true,
+                notify: true,
+                rules: vec![rule],
+            },
+            true,
+        );
+        policy.observe_groups(&[count], now, true, identity)
+    }
+
+    #[test]
+    fn two_failed_ascii_resolutions_cannot_create_an_excess_incident() {
+        use crate::platform::windows::executable_identity::InstanceLimitsPaths;
+        use std::{cell::Cell, path::Path};
+        let calls = Cell::new(0);
+        let identity = InstanceLimitsPaths(|_: &Path| {
+            calls.set(calls.get() + 1);
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        });
+        let mut policy = InstanceLimitsPolicy::default();
+        let start = Instant::now();
+        let paths = [r"C:\Apps\app.exe", r"C:\APPS\app.exe"];
+        for second in 0..=1 {
+            let events = alias_tick(
+                &mut policy,
+                start + Duration::from_secs(second),
+                &paths,
+                &identity,
+            );
+            assert!(
+                events.is_empty(),
+                "unexpected incident at {second}: {:?}",
+                events
+                    .iter()
+                    .map(|event| (&event.path, event.count, &event.event))
+                    .collect::<Vec<_>>()
+            );
+        }
+        assert!(calls.get() >= 4);
+    }
+
+    #[test]
+    fn two_failed_ascii_resolutions_preserve_independent_attempts() {
+        use crate::platform::windows::executable_identity::InstanceLimitsPaths;
+        use std::path::Path;
+        let distinct = InstanceLimitsPaths(|path: &Path| Ok(path.to_owned()));
+        let missing = InstanceLimitsPaths(|_: &Path| Err(std::io::ErrorKind::NotFound.into()));
+        let mut policy = InstanceLimitsPolicy::default();
+        let start = Instant::now();
+        let a = r"C:\Apps\app.exe";
+        let b = r"C:\APPS\app.exe";
+        assert!(alias_tick(&mut policy, start, &[a, a, b, b], &distinct).is_empty());
+        let initial = alias_tick(
+            &mut policy,
+            start + Duration::from_secs(1),
+            &[a, a, b, b],
+            &distinct,
+        );
+        let notified: Vec<_> = initial
+            .iter()
+            .filter(|e| matches!(e.event, InstanceLimitsEvent::Notify(0)))
+            .map(|e| e.path.as_str())
+            .collect();
+        assert_eq!(notified, [a, b]);
+        for second in 2..=3 {
+            assert!(alias_tick(
+                &mut policy,
+                start + Duration::from_secs(second),
+                &[a, b],
+                &missing
+            )
+            .is_empty());
+        }
+        for second in 4..=5 {
+            let events = alias_tick(
+                &mut policy,
+                start + Duration::from_secs(second),
+                &[b, b, a, a],
+                &distinct,
+            );
+            assert!(
+                events.is_empty(),
+                "rearmed at {second}: {:?}",
+                events
+                    .iter()
+                    .map(|event| (&event.path, event.count, &event.event))
+                    .collect::<Vec<_>>()
+            );
+        }
+        assert!(alias_tick(
+            &mut policy,
+            start + Duration::from_secs(6),
+            &[a, b, b],
+            &distinct
+        )
+        .is_empty());
+        let recovery = alias_tick(
+            &mut policy,
+            start + Duration::from_secs(7),
+            &[a, b, b],
+            &distinct,
+        );
+        assert_eq!(recovery.len(), 1);
+        assert_eq!(recovery[0].event, InstanceLimitsEvent::Recovered(0));
+        assert_eq!(recovery[0].path, a);
+    }
+
+    #[test]
+    fn native_instance_limits_identity_requires_evidence_for_ascii_aliases() {
+        // An executable file cannot be a parent directory, so neither spelling resolves.
+        let file = std::env::current_exe().unwrap();
+        let a = file.join(r"Apps\app.exe");
+        let b = file.join(r"APPS\app.exe");
+        assert_eq!(instance_limits_paths().try_same_path(&a, &b), None);
+        assert_eq!(ExecutableObservations.try_same_path(&a, &b), Some(true));
     }
 
     #[test]

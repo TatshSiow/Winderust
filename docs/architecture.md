@@ -126,7 +126,8 @@ The [Windows reader](../src/platform/windows/executable_identity.rs) supplies or
 evidence and the current executable. Only request evidence after the corresponding rule's preconditions pass.
 
 - Policy requests name and path comparisons through [ExecutableObservations](../src/runtime/observations.rs).
-  The Windows reader implements this contract in the current product crate. It retains no path result across calls.
+  The Windows reader implements this contract. [Instance Limits](windows-watchdog.md#instance-limits)
+  uses its stricter installation path comparison. Neither retains path results across calls.
 - The [editor](../src/application/settings.rs) and [storage](../src/config/storage.rs) supply the full verifier
   to `Settings::validate`. Desktop rule editors obtain it through [application rules](../src/application/process_rules.rs).
 - Preserve the separate [At launch](windows-priority.md#priority-control) and
