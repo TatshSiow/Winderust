@@ -81,8 +81,13 @@ pub(super) fn notify_windows_event_watcher_lost(
     shared.changed.notify_one();
 }
 
-pub(super) fn notify_tray_visibility_changed(shared: &SharedAutomationState) {
+pub(super) fn notify_tray_visibility_changed(shared: &SharedAutomationState, hidden: bool) {
     let mut state = shared.lock_state();
+    // Serialize publication with close_intake even when automation is idle or failed.
+    // Only update the mailbox here. The self-power owner performs the native work.
+    if let Some(request) = &state.tray_power {
+        request.set_hidden_mode(hidden);
+    }
     if state.stop_requested || !state.worker_accepting_work {
         return;
     }

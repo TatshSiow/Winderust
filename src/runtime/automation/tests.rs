@@ -3661,15 +3661,161 @@ fn stop_tree_intent_and_failed_preflight_do_not_prove_running_app_loss() {
 }
 
 #[cfg(not(miri))]
-fn shutdown_with_temporary_watcher(
-    watcher: WindowsEventWatcher,
-    panic_owner: bool,
-) -> Result<(), String> {
+fn idle_runtime() -> RuntimeHandle {
     let mut settings = Settings::default();
     settings.general.theme_mode = AppThemeMode::Dark;
     settings.general.accent.source = AccentColorSource::Custom;
     let runtime = RuntimeHandle::start(&runtime_settings(settings));
     assert!(lock_unpoisoned(&runtime.thread).is_none());
+    assert!(lock_unpoisoned(&runtime.event_watcher).is_none());
+    runtime
+}
+
+#[cfg(not(miri))]
+#[test]
+fn stalled_windows_watcher_must_exit_before_replacement() {
+    let runtime = idle_runtime();
+    let (release, blocked) = sync_channel(1);
+    let (exited, done) = sync_channel(1);
+    let retiring = WindowsEventWatcher::for_shutdown_test(move || {
+        blocked.recv_timeout(Duration::from_secs(10)).unwrap();
+        exited.send(()).unwrap();
+    });
+    *lock_unpoisoned(&runtime.event_watcher) = Some(retiring);
+    let mut settings = Settings::default();
+    settings.general.theme_mode = AppThemeMode::System;
+    let next = runtime_settings(settings);
+    assert_eq!(
+        windows_event_watcher_mode(&next.value),
+        Some(WindowsEventWatcherMode::AppearanceOnly)
+    );
+
+    runtime.sync_windows_event_watcher(&next);
+    {
+        let slot = lock_unpoisoned(&runtime.event_watcher);
+        let retained = slot
+            .as_ref()
+            .expect("watcher kept for the next reconciliation");
+        assert_eq!(
+            retained.mode(),
+            WindowsEventWatcherMode::SuspendResumeAndSession
+        );
+        assert!(!retained.is_running() && !retained.has_finished());
+    }
+    assert!(runtime
+        .status_snapshot_since(0)
+        .unwrap()
+        .worker_error
+        .unwrap()
+        .contains("still stopping"));
+    release.send(()).unwrap();
+    runtime.sync_windows_event_watcher(&next);
+    assert_eq!(done.try_recv(), Ok(()));
+    {
+        let slot = lock_unpoisoned(&runtime.event_watcher);
+        let replacement = slot.as_ref().unwrap();
+        assert_eq!(replacement.mode(), WindowsEventWatcherMode::AppearanceOnly);
+        assert!(replacement.is_running());
+    }
+    runtime.shutdown().unwrap();
+    assert!(lock_unpoisoned(&runtime.event_watcher).is_none());
+}
+
+#[cfg(not(miri))]
+#[test]
+fn shutdown_during_sampling_rejects_late_callbacks_and_taken_command() {
+    let runtime = idle_runtime();
+    // Exercise the real callback with a mailbox that cannot change native state.
+    let power = SelfPowerRequest::without_worker();
+    runtime.shared.lock_state().tray_power = Some(power.clone());
+    let visibility = Arc::clone(
+        &lock_unpoisoned(&runtime.tray_visibility_watcher)
+            .as_ref()
+            .unwrap()
+            .callback,
+    );
+    visibility(true);
+    assert!(power.hidden_for_test());
+    visibility(false);
+    assert!(!power.hidden_for_test());
+    {
+        let mut state = runtime.shared.lock_state();
+        let settings = Arc::make_mut(&mut state.settings);
+        settings.general.enabled = true;
+        settings.adaptive_engine.enabled = true;
+        settings.adaptive_engine.adaptive_processor_power_enabled = false;
+        assert!(!process_appearance_scan_required(settings));
+        assert!(!power_plan_checks_required(settings));
+        assert!(windows_event_wake_required(
+            settings,
+            WindowsAutomationEvent::SuspendResume
+        ));
+    }
+    let (result, reply) = sync_channel(1);
+    let command = ProcessControlCommand::DynamicPriorityBoost {
+        targets: Vec::new(),
+        state: DynamicPriorityBoostState::Enabled,
+        result,
+    };
+    let (sampled, ready) = sync_channel(1);
+    let timeout = Duration::from_secs(5);
+    runtime
+        .sync_worker_with_spawn(Some(command), |shared| {
+            thread::Builder::new().spawn(move || {
+                run_background_automation(
+                    Arc::clone(&shared),
+                    || Some(true),
+                    || false,
+                    |_| {
+                        // The worker has taken the command but has not reached dispatch.
+                        let state = shared.lock_state();
+                        assert!(state.process_control_commands.is_empty());
+                        assert!(state.worker_accepting_work);
+                        let before = (state.change_generation, state.pending_events);
+                        sampled.send(()).unwrap();
+                        let (state, _) = shared
+                            .changed
+                            .wait_timeout_while(state, timeout, |state| !state.stop_requested)
+                            .unwrap();
+                        assert!(state.stop_requested);
+                        drop(state);
+
+                        visibility(true);
+                        assert!(!power.hidden_for_test());
+                        notify_windows_event(&shared, WindowsAutomationEvent::SuspendResume);
+                        notify_temporary_sleep_watcher(&shared, true);
+                        let state = shared.lock_state();
+                        assert_eq!((state.change_generation, state.pending_events), before);
+                        BottleneckSnapshot {
+                            enabled: true,
+                            ..Default::default()
+                        }
+                    },
+                )
+            })
+        })
+        .unwrap();
+    ready.recv_timeout(timeout).unwrap();
+    assert!(matches!(
+        reply.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    ));
+    runtime.shutdown().unwrap();
+    assert!(matches!(
+        reply.try_recv(),
+        Ok(Err(RuntimeCommandError::RuntimeStopped))
+    ));
+    let state = runtime.shared.lock_state();
+    assert!(state.status.feature_status.bottleneck_classifier.enabled);
+    assert!(!state.worker_accepting_work);
+}
+
+#[cfg(not(miri))]
+fn shutdown_with_temporary_watcher(
+    watcher: WindowsEventWatcher,
+    panic_owner: bool,
+) -> Result<(), String> {
+    let runtime = idle_runtime();
     let shared = Arc::clone(&runtime.shared);
     *lock_unpoisoned(&runtime.thread) = Some(thread::spawn(move || {
         let _guard = AutomationWorkerExitGuard { shared: &shared };
@@ -3827,6 +3973,7 @@ pub(super) fn shared_automation_state(settings: Settings) -> SharedAutomationSta
             input_activity: InputActivityTracker::default(),
             input_hook_source: None,
             windows_event_watcher_active: true,
+            tray_power: None,
             worker_accepting_work: false,
             stop_requested: false,
         }),
@@ -3947,13 +4094,31 @@ fn instance_balancing_status_rejects_samples_from_superseded_intake() {
 }
 
 #[test]
+fn self_power_survives_automation_failure_until_session_end() {
+    let shared = shared_automation_state(Settings::default());
+    let power = SelfPowerRequest::without_worker();
+    {
+        let mut state = shared.lock_state();
+        state.tray_power = Some(power.clone());
+        shared.stop_after_state_failure(&mut state);
+    }
+    notify_tray_visibility_changed(&shared, true);
+    assert!(power.hidden_for_test());
+    notify_tray_visibility_changed(&shared, false);
+    assert!(!power.hidden_for_test());
+    shared.request_session_end();
+    notify_tray_visibility_changed(&shared, true);
+    assert!(!power.hidden_for_test());
+}
+
+#[test]
 fn tray_visibility_edges_remain_pending_before_the_worker_waits() {
     let shared = shared_automation_state(Settings::default());
     lock_unpoisoned(&shared.state).worker_accepting_work = true;
     let before = automation_snapshot(&shared).unwrap().change_generation;
 
-    notify_tray_visibility_changed(&shared);
-    notify_tray_visibility_changed(&shared);
+    notify_tray_visibility_changed(&shared, true);
+    notify_tray_visibility_changed(&shared, false);
 
     assert_eq!(lock_unpoisoned(&shared.state).change_generation, before + 2);
     assert!(!wait_for_wake(&shared, None, before));
@@ -4012,7 +4177,7 @@ fn system_bottleneck_sampling_restarts_after_a_tray_restore() {
         for (hidden, sample_count) in [(true, 0), (false, 1), (true, 0), (false, 1)] {
             // Queue the next visibility edge before the current pass waits. The next pass
             // must observe that edge and can only begin after this one has published.
-            notify_tray_visibility_changed(&shared);
+            notify_tray_visibility_changed(&shared, hidden);
             advance.send(hidden).unwrap();
             passes
                 .recv_timeout(timeout)
