@@ -27,7 +27,7 @@ use super::super::{
     },
     widgets::{
         rule_editor_body_height, rule_editor_buttons, rule_editor_tabs, setting_row, settings_card,
-        settings_section, stateful_dialog, toggle, with_switch_theme,
+        settings_section, stateful_dialog, suspension_clicked, toggle, with_switch_theme,
     },
 };
 
@@ -155,7 +155,13 @@ impl Editor {
                 });
             }
         } else {
-            self.rules(ui, settings, commands, status);
+            self.rules(
+                ui,
+                settings,
+                commands
+                    .map(|commands| move |path: &str, freeze| commands.set_suspended(path, freeze)),
+                status,
+            );
         }
     }
 
@@ -247,7 +253,13 @@ impl Editor {
         &mut self,
         ui: &mut Ui<'_>,
         settings: &mut SettingsEditor,
-        commands: Option<&WatchdogCommands<'_>>,
+        mut submit: Option<
+            impl FnMut(
+                &str,
+                bool,
+            )
+                -> Result<crate::application::CommandReply<AppSuspensionSnapshot>, String>,
+        >,
         status: &AppSuspensionSnapshot,
     ) {
         self.path.candidates_for = RuleCandidates::AppSuspension;
@@ -388,26 +400,28 @@ impl Editor {
                 };
                 let label = t!(label);
                 ui.row().gap(4).items_center().children(|ui| {
-                    if ui
-                        .button("")
-                        .icon(icon)
-                        .icon_only()
-                        .ghost()
-                        .small()
-                        .aria_label(&label)
-                        .tooltip(&label)
-                        .disabled(
-                            commands.is_none()
-                                || self.action.pending()
-                                || exact_path.is_none()
-                                || !(frozen || can_suspend),
-                        )
-                        .clicked()
-                    {
-                        if let (Some(commands), Some(path)) = (commands, exact_path) {
-                            if let Err(error) = commands
-                                .set_suspended(path, !frozen)
-                                .and_then(|reply| self.action.wait(ui, reply))
+                    let allowed = submit.is_some()
+                        && !self.action.pending()
+                        && exact_path.is_some()
+                        && (frozen || can_suspend);
+                    let clicked = ui.key(selector, |ui| {
+                        let button = ui.key((frozen, allowed), |ui| {
+                            ui.button("")
+                                .icon(icon)
+                                .icon_only()
+                                .ghost()
+                                .small()
+                                .aria_label(&label)
+                                .tooltip(&label)
+                                .disabled(!allowed)
+                                .response()
+                        });
+                        suspension_clicked(ui, &button, allowed)
+                    });
+                    if clicked {
+                        if let (Some(submit), Some(path)) = (submit.as_mut(), exact_path) {
+                            if let Err(error) =
+                                submit(path, !frozen).and_then(|reply| self.action.wait(ui, reply))
                             {
                                 notifications::error(ui, error);
                             } else {
@@ -1160,5 +1174,260 @@ mod tests {
             rule_state(&status, &path.into(), true, false, false, true),
             "app_suspension.indicator.not_running"
         );
+    }
+
+    mod action_input {
+        use super::*;
+        use cpui::{Key, Shortcut};
+        use cpui_test::{Element, Harness, Setup};
+
+        const A: &str = r"C:\Alpha\worker.exe";
+        const B: &str = r"C:\Beta\worker.exe";
+
+        struct Page {
+            editor: Editor,
+            settings: SettingsEditor,
+            status: AppSuspensionSnapshot,
+            connected: bool,
+            requests: Vec<(String, bool)>,
+        }
+
+        impl App for Page {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                let capture = |path: &str, freeze| {
+                    self.requests.push((path.to_owned(), freeze));
+                    // Stop at the application boundary. Never start a native job.
+                    Err("Captured test command".into())
+                };
+                self.editor.rules(
+                    ui,
+                    &mut self.settings,
+                    self.connected.then_some(capture),
+                    &self.status,
+                );
+            }
+        }
+
+        fn page(frozen: bool, paths: &[&str]) -> Harness<Page> {
+            let mut settings = Settings::default();
+            settings.general.enabled = true;
+            settings.app_suspension.enabled = true;
+            settings.app_suspension.suspendable_apps = paths
+                .iter()
+                .map(|&path| process_rules::new_app_suspension_rule(path.into()))
+                .collect();
+            let mut test = Harness::with(
+                Setup::new()
+                    .size(1280, 510)
+                    .theme(Theme::dark())
+                    .fonts(cpui::FontSet::default()),
+                Page {
+                    editor: Editor::default(),
+                    settings: SettingsEditor::with_settings(settings),
+                    status: AppSuspensionSnapshot {
+                        enabled: true,
+                        running_apps: vec![A.into()],
+                        suspended_apps: if frozen { vec![A.into()] } else { vec![] },
+                        ..Default::default()
+                    },
+                    connected: true,
+                    requests: Vec::new(),
+                },
+            );
+            test.ctx.set_window_focused(true);
+            test.frame();
+            assert!(!button(&test, frozen).node.is_disabled());
+            test
+        }
+
+        fn button(test: &Harness<Page>, frozen: bool) -> Element {
+            let label = t!(if frozen {
+                "app_suspension.resume_temporarily"
+            } else {
+                "app_suspension.suspend"
+            });
+            test.all(Role::Button)
+                .into_iter()
+                .find(|el| el.name() == Some(label.as_ref()))
+                .unwrap()
+        }
+
+        fn queue(test: &mut Harness<Page>, button: &Element, action: Action) {
+            assert!(test.ctx.accessibility_action(ActionRequest {
+                action,
+                target_tree: TreeId::ROOT,
+                target_node: button.id,
+                data: None
+            }));
+        }
+
+        fn verify(test: &mut Harness<Page>, expected: Option<(&str, bool)>) {
+            let expected: Vec<_> = expected
+                .into_iter()
+                .map(|(path, suspend)| (path.to_owned(), suspend))
+                .collect();
+            assert_eq!(std::mem::take(&mut test.app.requests), expected);
+        }
+
+        fn flip(test: &mut Harness<Page>) {
+            let paths = &mut test.app.status.suspended_apps;
+            if paths.is_empty() {
+                paths.push(A.into());
+            } else {
+                paths.clear();
+            }
+        }
+
+        #[test]
+        fn queued_activation_requires_the_same_operation() {
+            crate::ui::test_both_languages(|_| {
+                for frozen in [false, true] {
+                    let mut test = page(frozen, &[A]);
+                    let before = button(&test, frozen);
+                    queue(&mut test, &before, Action::Click);
+                    test.frame();
+                    verify(&mut test, Some((A, !frozen)));
+                    queue(&mut test, &before, Action::Click);
+                    flip(&mut test);
+                    test.frame();
+                    verify(&mut test, None);
+                    let after = button(&test, !frozen);
+                    queue(&mut test, &after, Action::Click);
+                    test.frame();
+                    verify(&mut test, Some((A, frozen)));
+                }
+            });
+        }
+
+        #[test]
+        fn held_input_cannot_reverse_an_operation() {
+            crate::ui::test_both_languages(|_| {
+                for frozen in [false, true] {
+                    let mut test = page(frozen, &[A]);
+                    let at = button(&test, frozen).center();
+                    test.press_at(at);
+                    flip(&mut test);
+                    test.frame();
+                    test.release();
+                    verify(&mut test, None);
+                    test.click_at(at);
+                    verify(&mut test, Some((A, frozen)));
+                }
+            });
+        }
+
+        #[test]
+        fn a_transient_loss_of_permission_expires_the_press() {
+            crate::ui::test_both_languages(|_| {
+                for frozen in [false, true] {
+                    for repress in [false, true] {
+                        let mut test = page(frozen, &[A]);
+                        let at = button(&test, frozen).center();
+                        test.press_at(at);
+                        if frozen {
+                            test.app.connected = false;
+                        } else {
+                            test.app.status.auto_excluded_processes.push(A.into());
+                        }
+                        test.frame();
+                        assert!(button(&test, frozen).node.is_disabled());
+                        test.app.connected = true;
+                        test.app.status.auto_excluded_processes.clear();
+                        test.frame();
+                        assert!(!button(&test, frozen).node.is_disabled());
+                        if repress {
+                            // CPUI delivers the old release before the new press in this frame.
+                            let input = &mut test.ctx.input;
+                            (input.pressed, input.released, input.down) = (true, true, true);
+                            test.frame();
+                        } else {
+                            test.release();
+                        }
+                        verify(&mut test, None);
+                        if repress {
+                            test.release();
+                        } else {
+                            test.click_at(at);
+                        }
+                        verify(&mut test, Some((A, !frozen)));
+                    }
+                }
+            });
+        }
+
+        #[test]
+        fn keyboard_activation_requires_fresh_input_after_a_flip() {
+            crate::ui::test_both_languages(|_| {
+                for frozen in [false, true] {
+                    let mut test = page(frozen, &[A]);
+                    let before = button(&test, frozen);
+                    queue(&mut test, &before, Action::Focus);
+                    test.frame();
+                    assert_eq!(test.ctx.accessibility().focus, before.id);
+                    flip(&mut test);
+                    test.key(Key::Enter);
+                    verify(&mut test, None);
+                    let next = button(&test, !frozen).id;
+                    assert_eq!(test.ctx.accessibility().focus, next);
+                    test.shortcut(Shortcut::new(Key::Tab).shift());
+                    assert_ne!(test.ctx.accessibility().focus, next);
+                    test.key(Key::Tab);
+                    assert_eq!(test.ctx.accessibility().focus, next);
+                    test.key(Key::Enter);
+                    verify(&mut test, Some((A, frozen)));
+                }
+            });
+        }
+
+        fn first_path(test: &Harness<Page>) -> &'static str {
+            let top = button(test, false).center().1;
+            [A, B]
+                .into_iter()
+                .find(|path| {
+                    test.all(Role::Button).into_iter().any(|el| {
+                        el.name().is_some_and(|label| label.contains(*path))
+                            && (el.center().1 - top).abs() < 2.
+                    })
+                })
+                .expect("top row's labeled threshold control")
+        }
+
+        #[test]
+        fn resorting_by_status_does_not_retarget_input() {
+            crate::ui::test_both_languages(|_| {
+                for held in [false, true] {
+                    let mut test = page(false, &[A, B]);
+                    let header = test.get(Role::ColumnHeader, &t!("common.status")).center();
+                    test.click_at(header);
+                    test.frame();
+                    let before = first_path(&test);
+                    let original = button(&test, false);
+                    if held {
+                        test.press_at(original.center());
+                    } else {
+                        queue(&mut test, &original, Action::Click);
+                    }
+                    // Status alone keeps editing positions stable. A membership change
+                    // invalidates the cached sort order while both original rules remain.
+                    test.app.status.running_apps = vec![B.into()];
+                    test.app.settings.edit_global(|settings| {
+                        settings.app_suspension.suspendable_apps.push(
+                            process_rules::new_app_suspension_rule(r"C:\Gamma\worker.exe".into()),
+                        )
+                    });
+                    test.frame();
+                    let after = first_path(&test);
+                    assert_ne!(before, after);
+                    if held {
+                        test.release();
+                    }
+                    verify(&mut test, None);
+                    let current = button(&test, false);
+                    queue(&mut test, &current, Action::Click);
+                    test.frame();
+                    verify(&mut test, Some((after, true)));
+                }
+            });
+        }
     }
 }
