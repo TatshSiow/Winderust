@@ -3673,6 +3673,82 @@ fn idle_runtime() -> RuntimeHandle {
 
 #[cfg(not(miri))]
 #[test]
+fn settings_admitted_before_session_end_cannot_publish_tray_power_after_close() {
+    for close_first in [false, true] {
+        let runtime = idle_runtime();
+        let (watcher, probe) = SelfPowerRetryWatcher::for_settings_test();
+        runtime.shared.lock_state().tray_power = Some(watcher.request());
+        let mut original = lock_unpoisoned(&runtime.self_power)
+            .replace(watcher)
+            .unwrap();
+        original.shutdown().unwrap();
+        notify_tray_visibility_changed(&runtime.shared, true);
+        assert!(probe.wait_for_update());
+        assert_eq!(probe.policy_and_writes(), (false, 1, 1));
+
+        let mut settings = Settings::default();
+        settings.general.enabled = true;
+        settings.adaptive_engine.enabled = true;
+        settings
+            .adaptive_engine_process
+            .cpu_pressure_restraint_enabled = true;
+        assert!(preserve_self_priority_in_tray(&settings));
+        let revision = SettingsRevision::initial().next();
+        let saved =
+            runtime_settings_with_runtime_and_persisted_revisions(settings, revision, revision);
+        thread::scope(|scope| {
+            // Pause watcher and worker startup in both orders. The owner slot gates
+            // only the gap between accepting the revision and publishing tray power.
+            let lifecycle = lock_unpoisoned(&runtime.lifecycle);
+            let owner = lock_unpoisoned(&runtime.self_power);
+            let save = scope.spawn(|| runtime.replace_settings(&saved));
+            let (state, _) = runtime
+                .shared
+                .changed
+                .wait_timeout_while(
+                    runtime.shared.lock_state(),
+                    Duration::from_secs(5),
+                    |state| state.runtime_revision != revision,
+                )
+                .unwrap();
+            let admitted = state.runtime_revision == revision && !state.stop_requested;
+            drop(state);
+            if close_first {
+                runtime.request_session_end();
+            }
+            drop(owner);
+            let updated = !close_first && probe.wait_for_update();
+            if !close_first {
+                runtime.request_session_end();
+            }
+            drop(lifecycle);
+            save.join().unwrap();
+            assert!(admitted);
+            assert_eq!(updated, !close_first);
+        });
+
+        // If a late request escaped, collect its verified writes before comparing.
+        if close_first && probe.policy_and_writes().0 {
+            assert!(probe.wait_for_update());
+        }
+        let during_drain = probe.policy_and_writes();
+        runtime.shutdown().unwrap();
+        assert_eq!(
+            during_drain,
+            if close_first {
+                (false, 1, 1)
+            } else {
+                (true, 1, 2)
+            }
+        );
+        // Restoration is still owed when the saved policy could not be published.
+        let (_, power, priority) = probe.policy_and_writes();
+        assert_eq!((power, priority), (2, 2));
+    }
+}
+
+#[cfg(not(miri))]
+#[test]
 fn stalled_windows_watcher_must_exit_before_replacement() {
     let runtime = idle_runtime();
     let (release, blocked) = sync_channel(1);

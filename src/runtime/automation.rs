@@ -901,9 +901,13 @@ impl RuntimeHandle {
 
         if settings_changed {
             if let Some(watcher) = lock_unpoisoned(&self.self_power).as_ref() {
-                // Hold the owner slot while reading and publishing the latest saved policy.
-                let preserve = preserve_self_priority_in_tray(&self.shared.lock_state().settings);
-                watcher.request().set_preserve_priority_in_tray(preserve);
+                // Session end can close intake while a save waits for the owner slot.
+                // Serialize the latest policy's mailbox update with close_intake.
+                let state = self.shared.lock_state();
+                if state.tray_power.is_some() {
+                    let preserve = preserve_self_priority_in_tray(&state.settings);
+                    watcher.request().set_preserve_priority_in_tray(preserve);
+                }
             }
             self.sync_windows_event_watcher(settings);
             self.sync_input_hook(settings);
