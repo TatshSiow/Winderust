@@ -4,7 +4,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     ffi::{OsStr, OsString},
     fmt::Write,
-    sync::Arc,
 };
 
 use cpui::{
@@ -16,6 +15,7 @@ use rust_i18n::t;
 use crate::{
     application::{
         process_list_values::{
+            commands::{suspended, Commands},
             compare_process_names, format_cpu_time, format_mebibytes, format_memory_usage,
             live_action_available, percentage_sort_key, protected, LiveSnapshot, PriorityState,
             Snapshot,
@@ -26,10 +26,8 @@ use crate::{
         ProcessGuardSettings, ProcessListColumn as Column, ProcessListSettings,
         ProcessListStatus as Status,
     },
-    foreground::{executable_grouping_key, ProcessInfo},
     memory_units::MEBIBYTE,
-    platform::windows::gpu_memory::GpuMemorySample,
-    runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
+    process_values::{executable_grouping_key, GpuMemorySample, ProcessInfo},
     ui::{
         notifications::{self, Observed},
         table::{table_empty_state, table_fill_width, ExecutableIcons},
@@ -44,7 +42,12 @@ use crate::{
 use super::{actions, menu, search_placeholder};
 
 #[cfg(test)]
-use crate::{application::process_list_values::Population, foreground::ProcessResourceSample};
+use crate::{
+    application::process_list_values::{commands::TestSession, Population},
+    process_values::ProcessResourceSample,
+};
+#[cfg(test)]
+use std::sync::Arc;
 #[cfg(test)]
 use std::{
     collections::HashMap,
@@ -297,8 +300,8 @@ impl List {
     pub(in crate::ui) fn view(
         &mut self,
         ui: &mut Ui<'_>,
-        runtime: &Arc<RuntimeHandle>,
-        status: &RuntimeFeatureStatus,
+        commands: Commands<'_>,
+        status: &[(u32, u64)],
         settings: &mut SettingsEditor,
     ) -> Option<String> {
         let context_requested = std::mem::take(&mut self.context_requested);
@@ -307,9 +310,7 @@ impl List {
         if &self.preferences != saved {
             self.preferences.clone_from(saved);
         }
-        if self.tools(ui, settings) {
-            runtime.replace_settings(&settings.runtime_settings_snapshot());
-        }
+        self.tools(ui, settings, commands);
         let guard = &settings.persisted().advanced.process_guard;
         if &self.guard != guard {
             self.guard.clone_from(guard);
@@ -556,7 +557,7 @@ impl List {
                                         };
                                         self.actions.apply(
                                             ui,
-                                            runtime,
+                                            commands,
                                             selection,
                                             action,
                                             &self.guard,
@@ -581,7 +582,7 @@ impl List {
                         } else if let Some(selection) = selection(index) {
                             self.actions.apply(
                                 ui,
-                                runtime,
+                                commands,
                                 selection,
                                 actions::Action::Details,
                                 &self.guard,
@@ -610,7 +611,7 @@ impl List {
                     menu::Outcome::Run(action) => {
                         ui.focus(&table);
                         self.actions
-                            .apply(ui, runtime, context.selection, action, &self.guard);
+                            .apply(ui, commands, context.selection, action, &self.guard);
                     }
                 }
                 if self.context.is_none() {
@@ -636,12 +637,12 @@ impl List {
         }
         let launch_path =
             self.actions
-                .view(ui, runtime, status, settings, processes, &mut self.icons);
+                .view(ui, commands, status, settings, processes, &mut self.icons);
         self.icons.start_queued(ui);
         launch_path
     }
 
-    fn tools(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) -> bool {
+    fn tools(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor, commands: Commands<'_>) {
         let count = match &self.snapshot {
             Some(Ok(snapshot)) => Some(snapshot.population.processes.len()),
             _ => None,
@@ -659,15 +660,10 @@ impl List {
             }
         });
         self.settings_dialog(ui, &label);
-        if self.preferences == settings.global().process_list {
-            return false;
-        }
-        match settings.set_process_list_settings(self.preferences.clone()) {
-            Ok(changed) => changed,
-            Err(error) => {
+        if self.preferences != settings.global().process_list {
+            if let Err(error) = commands.set_preferences(settings, self.preferences.clone()) {
                 notifications::error(ui, error);
                 self.preferences.clone_from(&settings.global().process_list);
-                false
             }
         }
     }
@@ -781,13 +777,13 @@ impl List {
         })
     }
 
-    fn refresh_rows(&mut self, status: &RuntimeFeatureStatus) {
+    fn refresh_rows(&mut self, status: &[(u32, u64)]) {
         let Some(Ok(snapshot)) = &self.snapshot else {
             return;
         };
         let sort = self.effective_sort();
         let suspended = if sort.0 == Column::Status || self.filter_activity() {
-            status.app_suspension.suspended_process_instances.as_slice()
+            status
         } else {
             &[]
         };
@@ -813,7 +809,7 @@ impl List {
         };
     }
 
-    fn rows(&self, snapshot: &Snapshot, status: &RuntimeFeatureStatus) -> Vec<Row> {
+    fn rows(&self, snapshot: &Snapshot, status: &[(u32, u64)]) -> Vec<Row> {
         let processes = &snapshot.population.processes;
         let query = self.search.trim().to_lowercase();
         let hidden = &self.preferences.hidden_statuses;
@@ -920,7 +916,7 @@ impl List {
         rows: &mut [Row],
         column: Column,
         snapshot: &Snapshot,
-        status: &RuntimeFeatureStatus,
+        status: &[(u32, u64)],
         descending: bool,
     ) {
         let first = |row: &Row| &snapshot.population.processes[row.members()[0]];
@@ -1046,7 +1042,7 @@ impl Row {
     fn status(
         &self,
         snapshot: &Snapshot,
-        status: &RuntimeFeatureStatus,
+        status: &[(u32, u64)],
         guard: &ProcessGuardSettings,
     ) -> Status {
         self.access_status(snapshot, guard)
@@ -1068,11 +1064,8 @@ impl Row {
         }
     }
 
-    fn activity_status(&self, snapshot: &Snapshot, status: &RuntimeFeatureStatus) -> Status {
-        if self
-            .processes(snapshot)
-            .any(|p| actions::suspended(p, status))
-        {
+    fn activity_status(&self, snapshot: &Snapshot, status: &[(u32, u64)]) -> Status {
+        if self.processes(snapshot).any(|p| suspended(p, status)) {
             Status::Suspended
         } else if self.processes(snapshot).any(|p| {
             snapshot
@@ -1391,7 +1384,7 @@ mod interaction_tests {
         let processes = &mut snapshot.population.processes;
         processes[0].user_name = Some("Élodie".into());
         processes[1].user_name = Some("ACCOUNT".into());
-        let status = RuntimeFeatureStatus::default();
+        let status = [];
         let mut list = List::default();
         list.record(Ok(snapshot));
         for (query, expected) in [("GROUPED.EXE ÉLODIE", 0), ("GROUPED.EXE account", 1)] {
@@ -1446,7 +1439,7 @@ mod interaction_tests {
                 },
             );
         }
-        let status = RuntimeFeatureStatus::default();
+        let status = [];
         for column in [
             Column::Cpu,
             Column::WorkingSet,
@@ -1506,7 +1499,7 @@ mod interaction_tests {
             (Column::SharedGpuMemory, SortDirection::Descending),
         ] {
             list.sort = Some((column, direction));
-            let rows = list.rows(&snapshot, &RuntimeFeatureStatus::default());
+            let rows = list.rows(&snapshot, &[]);
             assert_eq!(rows[0].members(), [0, 1]);
             assert_eq!(rows[1].members(), [1]);
             assert_eq!(rows[2].members(), [0]);
@@ -1541,7 +1534,7 @@ mod interaction_tests {
         let mut list = List::default();
         list.preferences.priority_columns.push(column);
         list.expanded.insert(key);
-        let status = RuntimeFeatureStatus::default();
+        let status = [];
         let rows = list.rows(&snapshot, &status);
         let group = &rows[0];
         let state = |level| PriorityState::Value(Value::Process(level));
@@ -1639,7 +1632,7 @@ mod interaction_tests {
             Row::process(1, second).user(&snapshot),
             format!("{unavailable} / S?")
         );
-        let group = &List::default().rows(&snapshot, &RuntimeFeatureStatus::default())[0];
+        let group = &List::default().rows(&snapshot, &[])[0];
         assert_eq!(
             group.user(&snapshot),
             t!("process_list.mixed_accounts_or_sessions")
@@ -1659,7 +1652,7 @@ mod interaction_tests {
             user_name: Some("bob".into()),
             ..processes[0].clone()
         });
-        let status = RuntimeFeatureStatus::default();
+        let status = [];
         for (direction, expected) in [
             (SortDirection::Ascending, [10, 20, 30]),
             (SortDirection::Descending, [30, 10, 20]),
@@ -1697,8 +1690,8 @@ mod interaction_tests {
             process.id,
             process.creation_time.expect("fixture creation time"),
         );
-        let mut status = RuntimeFeatureStatus::default();
-        let order = |list: &mut List, status: &RuntimeFeatureStatus| {
+        let mut status = Vec::new();
+        let order = |list: &mut List, status: &[(u32, u64)]| {
             list.refresh_rows(status);
             list.projection
                 .rows
@@ -1712,10 +1705,7 @@ mod interaction_tests {
         let cached = list.projection.rows.as_ptr();
         assert_eq!(order(&mut list, &status), [1, 0]);
         assert_eq!(list.projection.rows.as_ptr(), cached);
-        status
-            .app_suspension
-            .suspended_process_instances
-            .push(suspended);
+        status.push(suspended);
         assert_eq!(order(&mut list, &status), [0, 1]);
 
         list.sort = Some((Column::Status, SortDirection::Descending));
@@ -1736,8 +1726,8 @@ mod interaction_tests {
         list.preferences.hidden_statuses.push(Status::Suspended);
         let snapshot = grouped_fixture().expect("process fixture");
         let process = &snapshot.population.processes[0];
-        let mut status = RuntimeFeatureStatus::default();
-        status.app_suspension.suspended_process_instances.push((
+        let mut status = Vec::new();
+        status.push((
             process.id,
             process.creation_time.expect("fixture creation time"),
         ));
@@ -1746,7 +1736,7 @@ mod interaction_tests {
         assert_eq!(list.projection.rows.len(), 1);
         assert_eq!(list.projection.rows[0].members(), [1]);
 
-        status.app_suspension.suspended_process_instances.clear();
+        status.clear();
         list.refresh_rows(&status);
         assert_eq!(list.projection.rows.len(), 1);
         assert_eq!(list.projection.rows[0].members(), [0, 1]);
@@ -1768,7 +1758,7 @@ mod interaction_tests {
         let selected = RowKey::Process(pid, first.creation_time);
         list.selected = Some(selected.clone());
         list.record(Ok(snapshot));
-        let status = RuntimeFeatureStatus::default();
+        let status = [];
         list.refresh_rows(&status);
         assert_eq!(list.projection.rows[0].members(), [1]);
         list.record_initial_gpu_memory(BTreeMap::from([(
@@ -1785,7 +1775,7 @@ mod interaction_tests {
 
     struct Fixture {
         list: List,
-        runtime: Arc<RuntimeHandle>,
+        runtime: TestSession,
         settings: SettingsEditor,
         launch_path: Option<String>,
     }
@@ -1793,12 +1783,10 @@ mod interaction_tests {
     impl App for Fixture {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             ui.column().w_fill().h_fill().children(|ui| {
-                if let Some(path) = self.list.view(
-                    ui,
-                    &self.runtime,
-                    &RuntimeFeatureStatus::default(),
-                    &mut self.settings,
-                ) {
+                if let Some(path) =
+                    self.list
+                        .view(ui, self.runtime.commands(), &[], &mut self.settings)
+                {
                     self.launch_path = Some(path);
                 }
             });
@@ -1821,7 +1809,7 @@ mod interaction_tests {
         let mut settings = crate::config::Settings::default();
         settings.general.enabled = false;
         let mut settings = SettingsEditor::with_memory_storage(settings);
-        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let runtime = TestSession::new(&mut settings);
         let mut list = List::default();
         list.record(grouped_fixture());
         let mut test = Harness::with(

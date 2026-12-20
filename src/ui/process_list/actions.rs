@@ -1,4 +1,7 @@
-use std::{path::Path, sync::Arc};
+pub(super) use crate::application::process_list_values::commands::Selection;
+#[cfg(test)]
+use crate::application::process_list_values::commands::TestSession;
+use std::path::Path;
 
 use cpui::{IconName, Sizing, Tone, Ui};
 use rust_i18n::t;
@@ -7,15 +10,14 @@ use crate::{
     application::{
         priority_control::{Kind, Value},
         process_list_values::{
-            live_action_available,
+            commands::{suspend_options, Command, Commands},
             menu::{priority_choices, SettingAction},
-            read_current, snapshot_target, value_kind, CurrentControls,
+            read_current, value_kind, CurrentControls,
         },
         SettingsEditor,
     },
     config::ProcessGuardSettings,
-    foreground::{self, ProcessInfo},
-    runtime::automation::{ProcessControlActionReceiver, RuntimeFeatureStatus, RuntimeHandle},
+    process_values::ProcessInfo,
 };
 
 use super::{
@@ -47,71 +49,6 @@ pub(super) const PRIORITY_KINDS: [Kind; 6] = [
     Kind::Memory,
     Kind::DynamicBoost,
 ];
-
-pub(super) struct Selection {
-    name: String,
-    processes: Vec<ProcessInfo>,
-    nested: bool,
-}
-
-impl Selection {
-    pub(super) fn new(processes: Vec<ProcessInfo>, nested: bool) -> Option<Self> {
-        Some(Self {
-            name: processes.first()?.name.clone(),
-            processes,
-            nested,
-        })
-    }
-
-    fn path(&self) -> Option<&Path> {
-        self.processes
-            .first()?
-            .image_path
-            .as_deref()
-            .filter(|path| !path.as_os_str().is_empty())
-    }
-
-    fn refresh(&mut self, population: &[ProcessInfo]) -> bool {
-        self.processes.iter_mut().all(|selected| {
-            let Some(current) = population.iter().find(|current| {
-                current.id == selected.id && current.creation_time == selected.creation_time
-            }) else {
-                return false;
-            };
-            selected.clone_from(current);
-            true
-        })
-    }
-
-    fn can_act(&self, guard: &ProcessGuardSettings) -> bool {
-        self.processes
-            .iter()
-            .any(|p| live_action_available(p, guard))
-    }
-
-    fn can_stop(&self, guard: &ProcessGuardSettings) -> bool {
-        self.can_act(guard)
-            && self
-                .processes
-                .iter()
-                .all(|process| snapshot_target(process, guard).is_ok())
-    }
-
-    fn has_tree(&self, population: &[ProcessInfo]) -> bool {
-        self.nested
-            || self.processes.len() > 1
-            || self.processes.iter().any(|parent| {
-                population.iter().any(|child| {
-                    child.id != parent.id
-                        && child.parent_id == Some(parent.id)
-                        && parent
-                            .creation_time
-                            .zip(child.creation_time)
-                            .is_none_or(|(p, c)| c >= p)
-                })
-            })
-    }
-}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Tab {
@@ -195,7 +132,7 @@ impl Panel {
     pub(super) fn apply(
         &mut self,
         ui: &mut Ui<'_>,
-        runtime: &Arc<RuntimeHandle>,
+        commands: Commands<'_>,
         selection: Selection,
         action: Action,
         guard: &ProcessGuardSettings,
@@ -210,7 +147,8 @@ impl Panel {
             }
             Action::Stop(tree) => self.confirm_stop(ui, selection, tree, guard),
             action if !self.job.pending() => {
-                if let Err(error) = Self::act(&mut self.job, ui, runtime, &selection, action, guard)
+                if let Err(error) =
+                    Self::act(&mut self.job, ui, commands, &selection, action, guard)
                 {
                     notifications::error(ui, error);
                 }
@@ -237,7 +175,7 @@ impl Panel {
     pub(super) fn menu_items(
         &self,
         selection: &mut Selection,
-        status: &RuntimeFeatureStatus,
+        status: &[(u32, u64)],
         processes: &[ProcessInfo],
         guard: &ProcessGuardSettings,
     ) -> Vec<MenuItem<'static>> {
@@ -332,8 +270,8 @@ impl Panel {
     pub(super) fn view(
         &mut self,
         ui: &mut Ui<'_>,
-        runtime: &Arc<RuntimeHandle>,
-        status: &RuntimeFeatureStatus,
+        commands: Commands<'_>,
+        status: &[(u32, u64)],
         settings: &mut SettingsEditor,
         processes: &[ProcessInfo],
         icons: &mut ExecutableIcons,
@@ -466,7 +404,7 @@ impl Panel {
                         if let Err(error) = Self::act(
                             &mut self.job,
                             ui,
-                            runtime,
+                            commands,
                             selection,
                             action,
                             &settings.persisted().advanced.process_guard,
@@ -505,7 +443,7 @@ impl Panel {
                 if let Some((selection, tree)) = self.stopping.take() {
                     self.stop(
                         ui,
-                        runtime,
+                        commands,
                         selection,
                         tree,
                         &settings.persisted().advanced.process_guard,
@@ -522,34 +460,23 @@ impl Panel {
     fn act(
         job: &mut Job<String>,
         ui: &mut Ui<'_>,
-        runtime: &Arc<RuntimeHandle>,
+        commands: Commands<'_>,
         selection: &Selection,
         action: Action,
         guard: &ProcessGuardSettings,
     ) -> Result<(), String> {
-        let processes = selection.processes.clone();
+        let command = match action {
+            Action::Setting(setting) => Command::Setting(setting),
+            Action::Suspend(suspend) => Command::Suspend(suspend),
+            Action::Trim => Command::Trim,
+            Action::Location => Command::Location,
+            Action::Properties => Command::Properties,
+            _ => return Err(t!("process_list.no_action_targets").into_owned()),
+        };
         let name = selection.name.clone();
-        let runtime = Arc::clone(runtime);
-        let guard = guard.clone();
+        let work = commands.prepare(command, selection.processes.clone(), guard);
         job.start(ui, move || {
-            match action {
-                Action::Location | Action::Properties => {
-                    let path = processes
-                        .first()
-                        .and_then(|p| p.image_path.as_deref())
-                        .ok_or_else(|| t!("process_list.no_action_targets").to_string())?;
-                    if matches!(action, Action::Location) {
-                        foreground::open_process_location(path)?;
-                    } else {
-                        foreground::open_process_properties(path)?;
-                    }
-                }
-                action => request(&runtime, action, &processes, &guard)?
-                    .recv()
-                    .map_err(|error| error.to_string())?
-                    .map_err(|error| error.to_string())?
-                    .into_process_list_result()?,
-            }
+            work()?;
             completion_message(action, &name)
         })
     }
@@ -557,51 +484,19 @@ impl Panel {
     fn stop(
         &mut self,
         ui: &mut Ui<'_>,
-        runtime: &Arc<RuntimeHandle>,
+        commands: Commands<'_>,
         selection: Selection,
         tree: bool,
         guard: &ProcessGuardSettings,
     ) {
-        let runtime = Arc::clone(runtime);
-        let guard = guard.clone();
+        let work = commands.prepare(Command::Stop { tree }, selection.processes, guard);
         if let Err(error) = self.job.start(ui, move || {
-            let mut targets = selection
-                .processes
-                .iter()
-                .map(|p| snapshot_target(p, &guard))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| error.to_string())?;
-            if tree {
-                runtime
-                    .request_stop_tree_intent(&targets)
-                    .map_err(|error| error.to_string())?;
-                targets = foreground::process_tree_action_targets(
-                    &targets,
-                    &foreground::list_processes_with_paths()?,
-                )?;
-            }
-            runtime
-                .request_process_termination(targets)
-                .map_err(|error| error.to_string())?
-                .recv()
-                .map_err(|error| error.to_string())?
-                .map_err(|error| error.to_string())?
-                .into_termination_result()?;
+            work()?;
             completion_message(Action::Stop(tree), &selection.name)
         }) {
             notifications::error(ui, error);
         }
     }
-}
-
-pub(super) fn suspended(process: &ProcessInfo, status: &RuntimeFeatureStatus) -> bool {
-    process.creation_time.is_some_and(|creation| {
-        status
-            .app_suspension
-            .suspended_process_instances
-            .binary_search(&(process.id, creation))
-            .is_ok()
-    })
 }
 
 fn details_target(ui: &mut Ui<'_>, selection: &Selection, icons: &mut ExecutableIcons, open: bool) {
@@ -638,7 +533,7 @@ fn details_target(ui: &mut Ui<'_>, selection: &Selection, icons: &mut Executable
 fn immediate(
     ui: &mut Ui<'_>,
     selection: &Selection,
-    status: &RuntimeFeatureStatus,
+    status: &[(u32, u64)],
     settings: &SettingsEditor,
     population: &[ProcessInfo],
     eligible: bool,
@@ -774,23 +669,6 @@ fn immediate(
     action
 }
 
-fn suspend_options(
-    selection: &Selection,
-    status: &RuntimeFeatureStatus,
-    eligible: bool,
-    guard: &ProcessGuardSettings,
-) -> (bool, bool) {
-    let resume = selection.processes.iter().any(|p| suspended(p, status));
-    let allowed = eligible
-        && (resume
-            || selection.processes.iter().any(|p| {
-                live_action_available(p, guard)
-                    && p.session_id.is_some_and(|session| session != 0)
-                    && p.is_service_account == Some(false)
-            }));
-    (resume, allowed)
-}
-
 fn suspend_label(resume: bool) -> std::borrow::Cow<'static, str> {
     t!(if resume {
         "process_list.resume_process"
@@ -851,33 +729,6 @@ fn completion_message(action: Action, name: &str) -> Result<String, String> {
     Ok(t!(key, name = name).into_owned())
 }
 
-fn request(
-    runtime: &RuntimeHandle,
-    action: Action,
-    processes: &[ProcessInfo],
-    guard: &ProcessGuardSettings,
-) -> Result<ProcessControlActionReceiver, String> {
-    match action {
-        Action::Setting(setting) => setting.submit(runtime, processes, guard),
-        Action::Suspend(value) => runtime.request_app_suspension_process_action(
-            processes
-                .iter()
-                .map(|p| snapshot_target(p, guard))
-                .collect(),
-            value,
-        ),
-        Action::Trim => runtime.request_process_memory_trim(
-            processes
-                .iter()
-                .filter(|p| live_action_available(p, guard))
-                .map(|p| snapshot_target(p, guard))
-                .collect(),
-        ),
-        _ => return Err(t!("process_list.no_action_targets").into_owned()),
-    }
-    .map_err(|error| error.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -926,7 +777,7 @@ mod tests {
 
         struct Fixture {
             panel: Panel,
-            runtime: Arc<RuntimeHandle>,
+            runtime: TestSession,
             settings: SettingsEditor,
             fail_action: bool,
         }
@@ -943,8 +794,8 @@ mod tests {
                 ui.open_dialog(DETAILS);
                 self.panel.view(
                     ui,
-                    &self.runtime,
-                    &RuntimeFeatureStatus::default(),
+                    self.runtime.commands(),
+                    &[],
                     &mut self.settings,
                     &[],
                     &mut ExecutableIcons::default(),
@@ -955,7 +806,7 @@ mod tests {
         let mut settings = crate::config::Settings::default();
         settings.general.enabled = false;
         let mut settings = SettingsEditor::with_settings(settings);
-        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let runtime = TestSession::new(&mut settings);
         let process = worker();
         let mut fixture = Fixture {
             panel: Panel {
@@ -1059,6 +910,33 @@ mod tests {
             name: "worker.exe".into(),
             image_path: Some(r"C:\Apps\worker.exe".into()),
         }
+    }
+
+    #[test]
+    fn suspension_tracks_the_selected_generation_and_eligibility() {
+        let guard = ProcessGuardSettings::default();
+        let mut current = worker();
+        let mut selection = Selection::new(vec![current.clone()], false).unwrap();
+        for (instances, eligible, expected) in [
+            (&[][..], true, (false, true)),
+            (&[(42, 99)][..], true, (false, true)),
+            (&[(42, 100)][..], true, (true, true)),
+            (&[(42, 100)][..], false, (true, false)),
+            (&[][..], true, (false, true)),
+        ] {
+            assert_eq!(
+                suspend_options(&selection, instances, eligible, &guard),
+                expected
+            );
+        }
+        current.is_service_account = None;
+        assert!(selection.refresh(std::slice::from_ref(&current)));
+        assert_eq!(
+            suspend_options(&selection, &[], true, &guard),
+            (false, false)
+        );
+        current.creation_time = None;
+        assert!(!selection.refresh(&[current]));
     }
 
     #[test]

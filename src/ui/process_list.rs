@@ -9,7 +9,11 @@ use std::borrow::Cow;
 use cpui::{Align, TableColumn, Tone, Ui};
 use rust_i18n::t;
 
-use crate::foreground::process_list::list_process_entries;
+#[cfg(test)]
+use crate::application::process_list_values::PreviewRow as Process;
+pub(super) use crate::application::process_list_values::{
+    sample_preview as sample, Preview as Snapshot,
+};
 
 use super::{
     notifications::Observed,
@@ -26,40 +30,6 @@ fn search_placeholder(count: Option<usize>) -> Cow<'static, str> {
         Some(count) => t!("process_list.search_count_placeholder", count = count),
         None => t!("process_list.search_placeholder"),
     }
-}
-
-pub(super) struct Snapshot(Result<Vec<Process>, String>);
-
-struct Process {
-    name: String,
-    search_name: String,
-    pid: u32,
-}
-
-impl Process {
-    fn new(name: String, pid: u32) -> Self {
-        let search_name = name.to_lowercase();
-        Self {
-            name,
-            search_name,
-            pid,
-        }
-    }
-}
-
-pub(super) fn sample() -> Snapshot {
-    Snapshot(list_process_entries().map(|processes| {
-        let mut rows: Vec<_> = processes
-            .into_iter()
-            .map(|process| Process::new(process.name, process.id))
-            .collect();
-        rows.sort_unstable_by(|left, right| {
-            left.search_name
-                .cmp(&right.search_name)
-                .then_with(|| left.pid.cmp(&right.pid))
-        });
-        rows
-    }))
 }
 
 #[derive(Default)]

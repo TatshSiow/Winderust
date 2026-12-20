@@ -5,6 +5,7 @@ use rust_i18n::t;
 
 use crate::{
     application::{
+        feature_status::power_plan::PlanQuery,
         power_plan_tuning_editor::{
             self as tuning, fields, preset_label, scheduling_fields, show_setting_readback,
             tuning_plans, valid_name, ApplyOrigin, BoostChoice, Field, InvalidPercentages,
@@ -278,7 +279,7 @@ impl Editor {
             .can_refresh_values()
             .then(|| self.model.plan_reader());
         if let Err(error) = self.pending_refresh.start(ui, move || {
-            let plans = power::powercfg::list_plans()?;
+            let plans = PlanQuery::All.read()?;
             let values = read.map(|read| read(&plans));
             Ok((plans, values))
         }) {

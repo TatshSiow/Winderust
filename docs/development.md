@@ -421,11 +421,14 @@ them again. Verify the graph after each slice.
 | Watchdog, CPU, selectors and settings | 97 | 18 | 0 | Retire direct policy and reader calls. Use typed rejection reasons before translation and a shared test storage fixture without production bypasses. |
 | Host composition and smoke fixtures | 0 | 0 | 7 | Remove two policy re-exports. Return five test-only native references to fixture owners. Replay startup mode order, recovery and packaging checks. |
 
-The first M8 slice retires 39 Host references across these scopes and four
-Desktop-to-Runtime uses in Process List. The remaining 461 findings belong to Desktop
-(326), Application (128) and Host (7). Retire the seven remaining forbidden directions
-while keeping every configuration acyclic. Five Host native references count as findings
-outside the component graph.
+The first M8 slice retired 39 Host references and four Process List calls into Runtime.
+Each of the eight configurations reached zero mutually reachable component pairs. Treat
+any returning pair as a regression against the verified integration baseline.
+
+The next slice retired the other 66 Process List findings and 24 related uses of shared
+values and power queries. The 371 remaining findings belong to Desktop (240),
+Application (124) and Host (7). Seven forbidden directions remain. Five Host native
+references count as findings outside the component graph.
 Recheck worker, resource and recovery ownership. Keep [performance certification](performance.md)
 separate from dependency retirement.
 

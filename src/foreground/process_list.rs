@@ -5,7 +5,7 @@ pub use crate::process_values::{
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     process::Command,
@@ -20,14 +20,14 @@ use crate::platform::windows::executable_identity::WindowsIdentity;
 use crate::{
     config::{
         executable_identity, is_builtin_process_excluded, is_process_guard_override_path,
-        normalize_path_slashes, BUILT_IN_PROCESS_EXCLUSIONS,
+        BUILT_IN_PROCESS_EXCLUSIONS,
     },
     platform::windows::{
         basic_snapshot,
         process::{image_path, ProcessImagePathError},
         token_user_sid, TokenUserStorage,
     },
-    process_values::ProcessCpuSample,
+    process_values::{executable_grouping_key, ProcessCpuSample},
     win_util::WinHandle,
 };
 
@@ -908,13 +908,6 @@ pub fn process_session_id(process_id: u32) -> Option<u32> {
 #[cfg(test)]
 pub(crate) use crate::runtime::observations::is_foreground_process;
 pub(crate) use crate::runtime::observations::ProtectedProcesses;
-
-pub(crate) fn executable_grouping_key(path: &Path) -> Cow<'_, OsStr> {
-    match path.to_str().map(normalize_path_slashes) {
-        Some(Cow::Owned(path)) => Cow::Owned(path.into()),
-        _ => Cow::Borrowed(path.as_os_str()),
-    }
-}
 
 // Native executable paths preserve literal filename whitespace.
 pub fn same_executable_path(left: &Path, right: &Path) -> bool {

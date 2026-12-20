@@ -122,7 +122,7 @@ fn run(
         );
     }
     let original_plan = power::powercfg::active_plan()?.guid;
-    if power::powercfg::list_plans()?
+    if crate::platform::windows::power_plan_catalog::list_plans()?
         .iter()
         .any(|plan| plan.name == "Winderust Adaptive")
     {

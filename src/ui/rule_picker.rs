@@ -17,9 +17,10 @@ use crate::{
         builtin_process_name, normalize_path_slashes, ExecutableSelector, ProcessGuardSettings,
     },
     foreground::{
-        executable_grouping_key, list_process_candidates,
-        process_list::verified_process_executable_path, same_executable_path, ProcessCandidateInfo,
+        list_process_candidates, process_list::verified_process_executable_path,
+        same_executable_path, ProcessCandidateInfo,
     },
+    process_values::executable_grouping_key,
     runtime::observations::CycleObservations,
     ui::{
         icons::executable_icon,

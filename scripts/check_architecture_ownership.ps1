@@ -799,7 +799,7 @@ Assert-SourceMatchCount `
 Assert-SourceMatchCount `
     -Boundary 'Confirmed tree refresh retains its own Toolhelp enumeration' `
     -Pattern 'list_processes_with_paths\(\)' `
-    -Paths @('src/ui/process_list/actions.rs') `
+    -Paths @('src/application/process_list_values/commands.rs') `
     -ExpectedCount 1
 
 Assert-SourceMatchCount `

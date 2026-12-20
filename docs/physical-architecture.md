@@ -126,9 +126,12 @@ library rejected imports of Host, Control, Runtime, Windows readers, Application
 plus references to OpenProcess and SetPriorityClass. Require the expected unresolved
 name at the injection site. No native operation runs in these probes.
 
-The trial isolates choice presentation only. The surrounding CPUI menu, live row selection
-and privileged command path still share a package. Preserve the package checks and repeat
-the keyboard, pointer, accessibility, layout and cost comparisons as this boundary grows.
+The trial isolates choice presentation only. Also inject a direct import of the
+[command interface](../src/application/process_list_values/commands.rs) in both layouts.
+The surrounding CPUI menu and the Application selection and submission code still
+share a package. Extracting choices alone would leave those callers in the executable.
+Keep the package checks and repeat keyboard, pointer, accessibility, layout and cost
+comparisons as the boundary grows.
 Keep provider construction explicit and review trait ownership before moving Observe.
 
 ## Placement and enforcement

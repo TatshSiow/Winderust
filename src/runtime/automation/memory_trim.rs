@@ -19,11 +19,11 @@ use crate::{
         eligible_executable, eligible_generation, retain_failure_history, unmet_load_threshold,
         Attempt, IdleQualification, MemoryTrimMode, SampleDecision, TrimPass, WindowExclusions,
     },
-    foreground::{executable_grouping_key, process_executable_path, same_executable_path},
+    foreground::{process_executable_path, same_executable_path},
     memory_trim_values::{MemoryTrimReadback, MemoryTrimSnapshot, MemoryTrimStatus},
     memory_units::capacity_label,
     platform::windows::system_memory::system_memory_load_percent,
-    process_values::ProcessCpuSample,
+    process_values::{executable_grouping_key, ProcessCpuSample},
     rules::{execution_failure_suppression_threshold, ExecutionFailureTracker},
     runtime::observations::{CycleObservations, ExecutableObservations},
 };

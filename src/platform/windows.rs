@@ -114,6 +114,7 @@ pub(crate) mod message_loop;
 mod observation_sources;
 mod pdh_counter_array;
 pub(crate) mod power_plan;
+pub(crate) mod power_plan_catalog;
 pub(crate) mod priority_efficiency;
 pub(crate) mod process;
 pub(crate) mod process_command;

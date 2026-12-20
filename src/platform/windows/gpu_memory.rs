@@ -13,11 +13,7 @@ use windows_sys::{
 
 use super::pdh_counter_array::FormattedCounterArray;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct GpuMemorySample {
-    pub(crate) dedicated_bytes: Option<u64>,
-    pub(crate) shared_bytes: Option<u64>,
-}
+use crate::process_values::GpuMemorySample;
 
 #[derive(Default)]
 pub(crate) struct GpuMemorySampler {

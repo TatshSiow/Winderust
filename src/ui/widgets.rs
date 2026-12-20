@@ -3,7 +3,9 @@ use std::fmt::Display;
 use cpui::{accesskit::Role, Color, Container, CursorIcon, Motion, Response, Sizing, Theme, Ui};
 use rust_i18n::t;
 
-use crate::{backend::power_source::PowerSourceStatus, config::PowerSourceProfile};
+use crate::{
+    application::feature_status::power_plan::PowerProfileStatus, config::PowerSourceProfile,
+};
 
 pub(super) fn reveal_progress(ui: &mut Ui<'_>, key: &'static str, visible: bool) -> f32 {
     reveal_progress_with_exit(ui, key, visible, Motion::new(0.0))
@@ -615,14 +617,12 @@ pub(super) fn power_profile_control(
     profile: &mut PowerSourceProfile,
     compact: bool,
     invalid: [bool; 2],
-    status: PowerSourceStatus,
+    status: PowerProfileStatus,
 ) {
     if status.no_system_battery {
         *profile = PowerSourceProfile::PluggedIn;
     }
-    let plugged_in = status
-        .plugged_in
-        .filter(|&on_ac| on_ac || !status.no_system_battery);
+    let plugged_in = status.plugged_in;
     if compact {
         let profiles = power_profile_options(plugged_in, invalid);
         let width = (144.0 * ui.theme().text_scale).min(ui.window_size().0 * 0.35);
@@ -725,7 +725,7 @@ mod tests {
         struct Profiles {
             selected: PowerSourceProfile,
             compact: bool,
-            status: PowerSourceStatus,
+            status: PowerProfileStatus,
         }
 
         impl cpui::App for Profiles {
@@ -750,7 +750,7 @@ mod tests {
                 Profiles {
                     selected: PluggedIn,
                     compact,
-                    status: PowerSourceStatus::default(),
+                    status: PowerProfileStatus::default(),
                 },
             );
             let role = if compact {
@@ -759,12 +759,11 @@ mod tests {
                 Role::RadioButton
             };
             for (status, expected) in [
-                (PowerSourceStatus::default(), OnBattery),
+                (PowerProfileStatus::default(), OnBattery),
                 (
-                    PowerSourceStatus {
+                    PowerProfileStatus {
                         plugged_in: Some(true),
                         no_system_battery: true,
-                        ..PowerSourceStatus::default()
                     },
                     PluggedIn,
                 ),
@@ -825,9 +824,9 @@ mod tests {
                     &mut self.selected,
                     false,
                     [false; 2],
-                    PowerSourceStatus {
+                    PowerProfileStatus {
                         plugged_in: self.source,
-                        ..PowerSourceStatus::default()
+                        ..PowerProfileStatus::default()
                     },
                 );
             }

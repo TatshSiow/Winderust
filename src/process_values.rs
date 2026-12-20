@@ -1,7 +1,9 @@
 //! Shared process values and typed errors. A row alone never authorizes a process operation.
-use crate::config::{executable_path_key, ProcessPrioritySetting};
+use crate::config::{executable_path_key, normalize_path_slashes, ProcessPrioritySetting};
 use std::{
+    borrow::Cow,
     collections::BTreeSet,
+    ffi::OsStr,
     path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
@@ -11,6 +13,20 @@ pub(crate) mod app_suspension;
 pub(crate) mod cpu_limiter;
 pub(crate) mod instance_limits;
 pub(crate) mod sleep_prevention;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct GpuMemorySample {
+    pub(crate) dedicated_bytes: Option<u64>,
+    pub(crate) shared_bytes: Option<u64>,
+}
+
+/// Group displayed paths without canonicalizing them or asserting executable identity.
+pub(crate) fn executable_grouping_key(path: &Path) -> Cow<'_, OsStr> {
+    match path.to_str().map(normalize_path_slashes) {
+        Some(Cow::Owned(path)) => Cow::Owned(path.into()),
+        _ => Cow::Borrowed(path.as_os_str()),
+    }
+}
 
 /// Identity evidence for a requested action. Control revalidates it before mutation.
 #[derive(Debug, Clone, PartialEq, Eq)]
