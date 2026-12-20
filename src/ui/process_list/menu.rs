@@ -78,6 +78,16 @@ impl<'frame> MenuItem<'frame> {
         }
     }
 
+    fn row<'ui>(&self, ui: &mut Ui<'ui>, draw: impl FnOnce(&mut Ui<'ui>) -> Response) -> Response {
+        let stack = |ui: &mut Ui<'ui>| ui.stack().w_fill().children(draw);
+        let Command::Action(action) = self.command else {
+            return stack(ui);
+        };
+        // Stop Tree can disappear and Suspend may become Resume between frames.
+        let flag = matches!(action, Action::Suspend(true) | Action::Stop(true));
+        ui.key((std::mem::discriminant(&action), flag, self.enabled), stack)
+    }
+
     pub(super) fn separated(mut self) -> Self {
         self.separator = true;
         self
@@ -101,7 +111,8 @@ pub(super) struct Menu {
     branch: Option<Submenu>,
     focus: Option<(usize, usize)>,
     focus_backdrop: bool,
-    focused_choice: Option<(Submenu, usize, cpui::Id)>,
+    cancelled_press: bool,
+    focused_choice: Option<(Option<Submenu>, usize, cpui::Id)>,
 }
 
 impl Menu {
@@ -112,6 +123,7 @@ impl Menu {
             branch: None,
             focus: keyboard.then_some((0, 0)),
             focus_backdrop: !keyboard,
+            cancelled_press: false,
             focused_choice: None,
         }
     }
@@ -191,7 +203,15 @@ impl Menu {
             .take_while(|(_, items)| !items.is_empty())
             .map(|(level, items)| panel(ui, level, items, &geometry, opacity, priority_kind))
             .collect();
-        self.retain_choice_focus(ui, &responses, enabled);
+        // CPUI can retain pointer capture even if the pressed row disappears
+        // for a frame. Restoring the same offer must not revive that press.
+        if ui.input().pressed {
+            self.cancelled_press = false;
+        }
+        if ui.input().down && !responses.iter().flatten().any(Response::pressed) {
+            self.cancelled_press = true;
+        }
+        self.retain_choice_focus(ui, &responses, root, enabled);
         if let Some((level, index)) = self.focus.take() {
             if let Some(response) = responses.get(level).and_then(|responses| {
                 responses
@@ -233,6 +253,9 @@ impl Menu {
 
         for (level, entries) in responses.iter().enumerate() {
             for (response, item) in entries.iter().zip(panels[level]) {
+                if self.cancelled_press && response.released() {
+                    continue;
+                }
                 let expand = ui.key_pressed_on(response, Key::Right);
                 if item.enabled && (response.clicked() || expand) {
                     match item.command {
@@ -278,27 +301,40 @@ impl Menu {
         Outcome::Open
     }
 
-    // Readback can replace the focused Apply row with Restore or vice versa.
-    // Keep the keyboard on the same option without replaying its old activation.
-    fn retain_choice_focus(&mut self, ui: &mut Ui<'_>, panels: &[Vec<Response>], enabled: bool) {
+    // A live readback can flip Apply/Restore or Suspend/Resume. Re-focus only
+    // after drawing, so the new operation never consumes the old activation.
+    fn retain_choice_focus(
+        &mut self,
+        ui: &mut Ui<'_>,
+        panels: &[Vec<Response>],
+        root: &[MenuItem<'_>],
+        enabled: bool,
+    ) {
         let previous = self.focused_choice.take();
-        let Some(branch) = self.branch.filter(|_| enabled) else {
-            return;
-        };
-        let level = match branch {
-            Submenu::Priority => return,
-            Submenu::Efficiency => 1,
-            Submenu::Values(_) => 2,
+        let level = match self.branch {
+            None => 0,
+            Some(Submenu::Efficiency) if enabled => 1,
+            Some(Submenu::Values(_)) if enabled => 2,
+            _ => return,
         };
         let Some(rows) = panels.get(level) else {
             return;
         };
+        let replaceable = |index: usize| {
+            level != 0
+                || root.get(index).is_some_and(|item| {
+                    item.enabled && matches!(item.command, Command::Action(Action::Suspend(_)))
+                })
+        };
         if let Some(index) = rows.iter().position(Response::focused) {
-            self.focused_choice = Some((branch, index, rows[index].id()));
+            if replaceable(index) {
+                self.focused_choice = Some((self.branch, index, rows[index].id()));
+            }
         } else if let Some((old_branch, index, old_id)) = previous {
-            if old_branch == branch
+            if old_branch == self.branch
                 && self.focus.is_none()
                 && !ui.input().pressed
+                && replaceable(index)
                 && rows.get(index).is_some_and(|row| row.id() != old_id)
                 && !panels.iter().flatten().any(Response::focused)
             {
@@ -485,7 +521,7 @@ fn panel(
                                 if item.separator {
                                     ui.menu_separator();
                                 }
-                                ui.stack().w_fill().children(|ui| {
+                                item.row(ui, |ui| {
                                     let choice = matches!(item.command, Command::Choice(_));
                                     let menu_row = |ui: &mut Ui<'_>| {
                                         ui.menu_item(if choice { "" } else { &item.label })
@@ -1027,6 +1063,170 @@ mod tests {
                 app.action.take(),
                 Some(Action::Setting(SettingAction::RestoreEfficiency(false)))
             );
+        });
+    }
+
+    fn offer_suspend(suspend: bool, enabled: bool) -> MenuItem<'static> {
+        let label = t!(if suspend {
+            "process_list.suspend_process"
+        } else {
+            "process_list.resume_process"
+        });
+        MenuItem::action(label, Action::Suspend(suspend), enabled)
+            .icon(if suspend {
+                IconName::Pause
+            } else {
+                IconName::Play
+            })
+            .separated()
+    }
+
+    #[test]
+    fn queued_root_click_requires_the_same_action_and_permission() {
+        crate::ui::test_both_languages(|_| {
+            // The selection stays open. Only the live action for that generation changes.
+            for suspend in [true, false] {
+                for (next, enabled, expected) in [
+                    (suspend, true, Some(Action::Suspend(suspend))),
+                    (!suspend, true, None),
+                    (suspend, false, None),
+                ] {
+                    let (mut context, mut surface, mut app) =
+                        choice_menu(CurrentControls::default());
+                    app.root[1] = offer_suspend(suspend, true);
+                    context.frame(&mut surface, &mut app);
+                    let (target, _) = choice_node(&context, &app.root[1].label);
+                    queue(&mut context, target, accesskit::Action::Click);
+                    app.root[1] = offer_suspend(next, enabled);
+                    context.frame(&mut surface, &mut app);
+                    assert_eq!(
+                        app.action.take(),
+                        expected,
+                        "{suspend} to {next}, enabled={enabled}"
+                    );
+                }
+            }
+            // A child may exit while the menu is open, moving another command up a row.
+            let (mut context, mut surface, mut app) = choice_menu(CurrentControls::default());
+            app.root[1] = MenuItem::action(
+                t!("process_list.stop_process_tree"),
+                Action::Stop(true),
+                true,
+            );
+            context.frame(&mut surface, &mut app);
+            let (target, _) = choice_node(&context, &app.root[1].label);
+            queue(&mut context, target, accesskit::Action::Click);
+            app.root[1] = MenuItem::action(
+                t!("process_list.open_rule_details"),
+                Action::RuleDetails,
+                true,
+            );
+            context.frame(&mut surface, &mut app);
+            assert_eq!(app.action.take(), None);
+        });
+    }
+
+    fn hold_suspend(suspend: bool) -> (Context, Offscreen, Fixture) {
+        let (mut context, mut surface, mut app) = choice_menu(CurrentControls::default());
+        app.root[1] = offer_suspend(suspend, true);
+        context.frame(&mut surface, &mut app);
+        let (_, row) = choice_node(&context, &app.root[1].label);
+        let bounds = row.bounds().unwrap();
+        context.input.pointer = Some((
+            (bounds.x0 + 12.) as f32,
+            ((bounds.y0 + bounds.y1) * 0.5) as f32,
+        ));
+        context.frame(&mut surface, &mut app);
+        (context.input.pressed, context.input.down) = (true, true);
+        context.frame(&mut surface, &mut app);
+        (context, surface, app)
+    }
+
+    #[test]
+    fn held_root_press_requires_the_same_action_and_permission() {
+        crate::ui::test_both_languages(|_| {
+            for suspend in [true, false] {
+                for (next, enabled, expected) in [
+                    (suspend, true, Some(Action::Suspend(suspend))),
+                    (!suspend, true, None),
+                    (suspend, false, None),
+                ] {
+                    let (mut context, mut surface, mut app) = hold_suspend(suspend);
+                    app.root[1] = offer_suspend(next, enabled);
+                    context.frame(&mut surface, &mut app);
+                    (context.input.released, context.input.down) = (true, false);
+                    context.frame(&mut surface, &mut app);
+                    assert_eq!(
+                        app.action.take(),
+                        expected,
+                        "{suspend} to {next}, enabled={enabled}"
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn changed_root_action_keeps_keyboard_navigation_without_replaying_enter() {
+        crate::ui::test_both_languages(|_| {
+            let (mut context, mut surface, mut app) = choice_menu(CurrentControls::default());
+            app.root[1] = offer_suspend(true, true);
+            app.menu.focus = Some((0, 1));
+            context.frame(&mut surface, &mut app);
+            context.frame(&mut surface, &mut app);
+            assert_eq!(
+                context.accessibility().focus,
+                choice_node(&context, &app.root[1].label).0
+            );
+            app.root[1] = offer_suspend(false, true);
+            context.input.keys.push(Key::Enter);
+            context.frame(&mut surface, &mut app);
+            assert_eq!(app.action.take(), None);
+            assert_eq!(
+                context.accessibility().focus,
+                choice_node(&context, &app.root[1].label).0
+            );
+            for (key, index) in [(Key::Up, 0), (Key::Down, 1)] {
+                context.input.keys.push(key);
+                context.frame(&mut surface, &mut app);
+                assert_eq!(
+                    context.accessibility().focus,
+                    choice_node(&context, &app.root[index].label).0
+                );
+            }
+            context.input.keys.push(Key::Enter);
+            context.frame(&mut surface, &mut app);
+            assert_eq!(app.action.take(), Some(Action::Suspend(false)));
+        });
+    }
+
+    #[test]
+    fn held_root_press_is_invalidated_by_a_transient_permission_gap() {
+        crate::ui::test_both_languages(|_| {
+            for suspend in [true, false] {
+                let (mut context, mut surface, mut app) = hold_suspend(suspend);
+                let (target, _) = choice_node(&context, &app.root[1].label);
+                // Lose the offer for one paint before restoring the same operation.
+                app.root[1] = offer_suspend(suspend, false);
+                context.frame(&mut surface, &mut app);
+                let (unavailable, row) = choice_node(&context, &app.root[1].label);
+                assert!(row.is_disabled());
+                assert_ne!(target, unavailable);
+                app.root[1] = offer_suspend(suspend, true);
+                context.frame(&mut surface, &mut app);
+                assert!(!choice_node(&context, &app.root[1].label).1.is_disabled());
+                (context.input.released, context.input.down) = (true, false);
+                context.frame(&mut surface, &mut app);
+                assert_eq!(
+                    app.action.take(),
+                    None,
+                    "held input survived permission loss"
+                );
+                let (current, _) = choice_node(&context, &app.root[1].label);
+                queue(&mut context, current, accesskit::Action::Click);
+                context.frame(&mut surface, &mut app);
+                assert_eq!(app.action.take(), Some(Action::Suspend(suspend)));
+            }
         });
     }
 }
