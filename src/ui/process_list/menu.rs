@@ -5,14 +5,17 @@ use rust_i18n::t;
 
 use crate::application::{
     priority_control::Kind,
-    process_list_values::{is_default, CurrentControls},
+    process_list_values::{
+        menu::{efficiency_labels, priority_choices, Frame, Ticket},
+        CurrentControls,
+    },
 };
 use crate::ui::icons::overlay_icon;
 
-use super::actions::{priority_label, Action, PRIORITY_KINDS};
-
-const EFFICIENCY_OPTIONS: [(bool, &str); 2] =
-    [(true, "common.enabled"), (false, "common.disabled")];
+use super::{
+    actions::{priority_label, Action, PRIORITY_KINDS},
+    presentation::{self, Request, Row},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Submenu {
@@ -21,22 +24,33 @@ pub(super) enum Submenu {
     Values(Kind),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Command {
+#[derive(Clone, Copy)]
+enum Command<'frame> {
     Branch(Submenu),
     Action(Action),
+    Choice(Option<Request<Ticket<'frame>>>),
 }
 
-pub(super) struct MenuItem {
+pub(super) struct MenuItem<'frame> {
     label: Cow<'static, str>,
-    command: Command,
+    command: Command<'frame>,
     enabled: bool,
     separator: bool,
     icon: Option<IconName>,
     current: Option<bool>,
 }
 
-impl MenuItem {
+impl<'frame> MenuItem<'frame> {
+    fn choice(row: Row<Ticket<'frame>>) -> Self {
+        let mut item = Self::new(
+            row.label,
+            Command::Choice(row.request),
+            row.request.is_some(),
+        );
+        item.current = row.checked;
+        item
+    }
+
     pub(super) fn branch(label: Cow<'static, str>, submenu: Submenu, enabled: bool) -> Self {
         Self::new(label, Command::Branch(submenu), enabled).icon(match submenu {
             Submenu::Efficiency => IconName::Leaf,
@@ -53,7 +67,7 @@ impl MenuItem {
         Self::new(label, Command::Action(action), enabled)
     }
 
-    fn new(label: Cow<'static, str>, command: Command, enabled: bool) -> Self {
+    fn new(label: Cow<'static, str>, command: Command<'frame>, enabled: bool) -> Self {
         Self {
             label,
             command,
@@ -107,7 +121,7 @@ impl Menu {
     pub(super) fn view(
         &mut self,
         ui: &mut Ui<'_>,
-        root: &[MenuItem],
+        root: &[MenuItem<'_>],
         expose_all_priority_values: bool,
         current: &CurrentControls,
         opacity: f32,
@@ -134,21 +148,18 @@ impl Menu {
             ui.focus(&outside);
         }
         let enabled = root.first().is_some_and(|item| item.enabled);
+        let frame = Frame {
+            current,
+            advanced: expose_all_priority_values,
+            enabled,
+        };
         let middle: Vec<_> = match self.branch {
-            Some(Submenu::Efficiency) => EFFICIENCY_OPTIONS
-                .into_iter()
-                .map(|(value, key)| {
-                    let checked = current.efficiency_mode.map(|observed| observed == value);
-                    let action = if checked == Some(true) {
-                        Action::RestoreEfficiency(value)
-                    } else {
-                        Action::Efficiency(value)
-                    };
-                    let mut item = MenuItem::action(t!(key), action, enabled);
-                    item.current = checked;
-                    item
-                })
-                .collect(),
+            Some(Submenu::Efficiency) => {
+                presentation::efficiency(frame.efficiency(), current.efficiency_mode, enabled)
+                    .into_iter()
+                    .map(MenuItem::choice)
+                    .collect()
+            }
             Some(_) => PRIORITY_KINDS
                 .into_iter()
                 .map(|kind| {
@@ -158,25 +169,14 @@ impl Menu {
             None => Vec::new(),
         };
         let values: Vec<_> = match self.branch {
-            Some(Submenu::Values(kind)) => kind
-                .choices(expose_all_priority_values)
-                .into_iter()
-                .filter(|&value| !is_default(value))
-                .map(|value| {
-                    let checked = current.priorities.contains(&value);
-                    let action = if checked {
-                        Action::RestorePriority(value)
-                    } else {
-                        Action::Priority(value)
-                    };
-                    let mut item = MenuItem::action(value.to_string().into(), action, enabled);
-                    item.current = Some(checked);
-                    item
-                })
-                .collect(),
+            Some(Submenu::Values(kind)) => {
+                presentation::priorities(frame.priorities(kind), &current.priorities, enabled)
+                    .map(MenuItem::choice)
+                    .collect()
+            }
             _ => Vec::new(),
         };
-        let panels: [&[MenuItem]; 3] = [root, &middle, &values];
+        let panels: [&[MenuItem<'_>]; 3] = [root, &middle, &values];
         let width = panel_widths(ui, root, expose_all_priority_values);
         let geometry = Geometry::new(ui, self.anchor, panels, self.branch, width);
         let responses: Vec<_> = panels
@@ -215,7 +215,7 @@ impl Menu {
                     self.branch = None;
                     self.focus = root
                         .iter()
-                        .position(|item| item.command == Command::Branch(branch))
+                        .position(|item| matches!(item.command, Command::Branch(value) if value == branch))
                         .map(|index| (0, index));
                 }
                 None => return Outcome::Open,
@@ -238,7 +238,16 @@ impl Menu {
                         Command::Action(action) if response.clicked() => {
                             return Outcome::Run(action)
                         }
-                        Command::Action(_) => {}
+                        Command::Choice(Some(request)) if response.clicked() => {
+                            let action = match request {
+                                Request::Apply(key) => frame.resolve(key, false),
+                                Request::Restore(key) => frame.resolve(key, true),
+                            };
+                            if let Some(action) = action {
+                                return Outcome::Run(Action::Setting(action));
+                            }
+                        }
+                        Command::Action(_) | Command::Choice(_) => {}
                     }
                 }
                 if moved && response.hovered() && level < 2 {
@@ -250,7 +259,7 @@ impl Menu {
                         }
                         Command::Branch(branch) => Some(branch),
                         Command::Action(_) if level == 0 => None,
-                        Command::Action(_) => self.branch,
+                        Command::Action(_) | Command::Choice(_) => self.branch,
                     };
                     if self.branch != adjacent {
                         self.branch = adjacent;
@@ -263,7 +272,13 @@ impl Menu {
     }
 
     // CPUI gives menu items arrow navigation. Tab needs to stay in the active menu too.
-    fn tab(&mut self, ui: &mut Ui<'_>, level: usize, responses: &[Response], items: &[MenuItem]) {
+    fn tab(
+        &mut self,
+        ui: &mut Ui<'_>,
+        level: usize,
+        responses: &[Response],
+        items: &[MenuItem<'_>],
+    ) {
         if !ui.input().keys.contains(&Key::Tab) {
             return;
         }
@@ -299,7 +314,7 @@ struct Geometry {
     compressed: bool,
 }
 
-fn panel_widths(ui: &Ui<'_>, root: &[MenuItem], advanced: bool) -> [f32; 3] {
+fn panel_widths(ui: &Ui<'_>, root: &[MenuItem<'_>], advanced: bool) -> [f32; 3] {
     let theme = ui.theme();
     let font = Font::ui(theme.font_size);
     let row = Style::item(&theme, 0.0);
@@ -316,12 +331,11 @@ fn panel_widths(ui: &Ui<'_>, root: &[MenuItem], advanced: bool) -> [f32; 3] {
     let branch_width = PRIORITY_KINDS
         .into_iter()
         .map(|kind| label_width(&t!(priority_label(kind))) + 2.0 * decoration)
-        .chain(EFFICIENCY_OPTIONS.map(|(_, key)| label_width(&t!(key)) + decoration))
+        .chain(efficiency_labels().map(|(_, label)| label_width(&label) + decoration))
         .fold(0.0, f32::max);
     let value_width = PRIORITY_KINDS
         .into_iter()
-        .flat_map(|kind| kind.choices(advanced))
-        .filter(|&value| !is_default(value))
+        .flat_map(|kind| priority_choices(kind, advanced))
         .map(|value| label_width(&value.to_string()) + decoration)
         .fold(0.0, f32::max);
     // Panel border and padding, row padding, and the gap before CPUI's trailing spacer.
@@ -333,7 +347,7 @@ impl Geometry {
     fn new(
         ui: &Ui<'_>,
         (anchor_x, anchor_y): (f32, f32),
-        panels: [&[MenuItem]; 3],
+        panels: [&[MenuItem<'_>]; 3],
         branch: Option<Submenu>,
         width: [f32; 3],
     ) -> Self {
@@ -408,7 +422,7 @@ impl Geometry {
 fn panel(
     ui: &mut Ui<'_>,
     level: usize,
-    items: &[MenuItem],
+    items: &[MenuItem<'_>],
     geometry: &Geometry,
     opacity: f32,
 ) -> Vec<Response> {
@@ -435,15 +449,7 @@ fn panel(
                                     ui.menu_separator();
                                 }
                                 ui.stack().w_fill().children(|ui| {
-                                    let choice = matches!(
-                                        item.command,
-                                        Command::Action(
-                                            Action::Efficiency(_)
-                                                | Action::RestoreEfficiency(_)
-                                                | Action::Priority(_)
-                                                | Action::RestorePriority(_)
-                                        )
-                                    );
+                                    let choice = matches!(item.command, Command::Choice(_));
                                     let menu_row = |ui: &mut Ui<'_>| {
                                         ui.menu_item(if choice { "" } else { &item.label })
                                             .disabled(!item.enabled)
@@ -468,20 +474,22 @@ fn panel(
                                             )
                                             .response()
                                     };
-                                    let response =
-                                        if item.command == Command::Action(Action::Suspend(true)) {
-                                            ui.with_theme(
-                                                cpui::Theme {
-                                                    foreground: theme
-                                                        .warning
-                                                        .mix(theme.foreground, 0.35),
-                                                    ..theme
-                                                },
-                                                menu_row,
-                                            )
-                                        } else {
-                                            menu_row(ui)
-                                        };
+                                    let response = if matches!(
+                                        item.command,
+                                        Command::Action(Action::Suspend(true))
+                                    ) {
+                                        ui.with_theme(
+                                            cpui::Theme {
+                                                foreground: theme
+                                                    .warning
+                                                    .mix(theme.foreground, 0.35),
+                                                ..theme
+                                            },
+                                            menu_row,
+                                        )
+                                    } else {
+                                        menu_row(ui)
+                                    };
                                     if choice {
                                         ui.row()
                                             .w_fill()
@@ -542,11 +550,12 @@ fn panel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::process_list_values::menu::SettingAction;
     use cpui::{accesskit, App, Context, Offscreen, Theme};
 
     struct Fixture {
         menu: Menu,
-        root: [MenuItem; 2],
+        root: [MenuItem<'static>; 2],
         current: CurrentControls,
         suspend_width: f64,
         action: Option<Action>,
@@ -563,16 +572,98 @@ mod tests {
     }
 
     #[test]
+    fn menu_choices_keep_order_checks_and_requests_for_every_priority_and_efficiency_state() {
+        crate::ui::test_both_languages(|_| verify_options());
+    }
+
+    fn verify_options() {
+        use crate::application::process_list_values::is_default;
+
+        fn resolve(frame: &Frame<'_>, row: &Row<Ticket<'_>>) -> Option<SettingAction> {
+            match row.request? {
+                Request::Apply(key) => frame.resolve(key, false),
+                Request::Restore(key) => frame.resolve(key, true),
+            }
+        }
+
+        for enabled in [false, true] {
+            for observed in [None, Some(true), Some(false)] {
+                let current = CurrentControls {
+                    efficiency_mode: observed,
+                    ..Default::default()
+                };
+                let frame = Frame {
+                    current: &current,
+                    advanced: false,
+                    enabled,
+                };
+                let rows = presentation::efficiency(frame.efficiency(), observed, enabled);
+                for (row, (value, label)) in rows.iter().zip(efficiency_labels()) {
+                    let checked = observed.map(|v| v == value);
+                    let action = if checked == Some(true) {
+                        SettingAction::RestoreEfficiency(value)
+                    } else {
+                        SettingAction::Efficiency(value)
+                    };
+                    assert_eq!(row.label, label);
+                    assert_eq!(row.checked, checked);
+                    assert_eq!(row.request.is_some(), enabled);
+                    assert_eq!(resolve(&frame, row), enabled.then_some(action));
+                }
+            }
+            for advanced in [false, true] {
+                for kind in PRIORITY_KINDS {
+                    let mut visible = kind.choices(advanced);
+                    visible.retain(|&value| !is_default(value));
+                    assert!(!visible.is_empty());
+                    for observed in std::iter::once(None).chain(visible.iter().copied().map(Some)) {
+                        let current = CurrentControls {
+                            priorities: observed.into_iter().collect(),
+                            ..Default::default()
+                        };
+                        let frame = Frame {
+                            current: &current,
+                            advanced,
+                            enabled,
+                        };
+                        let mut rows = presentation::priorities(
+                            frame.priorities(kind),
+                            &current.priorities,
+                            enabled,
+                        );
+                        for &value in &visible {
+                            let row = rows.next().unwrap();
+                            let checked = observed == Some(value);
+                            let action = if checked {
+                                SettingAction::RestorePriority(value)
+                            } else {
+                                SettingAction::Priority(value)
+                            };
+                            assert_eq!(row.label, value.to_string());
+                            assert_eq!(row.checked, Some(checked));
+                            assert_eq!(row.request.is_some(), enabled);
+                            assert_eq!(resolve(&frame, &row), enabled.then_some(action));
+                        }
+                        assert!(rows.next().is_none());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn menu_keeps_the_label_clear_between_leading_state_and_trailing_chevron() {
-        for (width, anchor, locale, mut theme) in [
-            (560., 24., "en", Theme::dark()),
-            (840., 816., "zh-TW", Theme::light()),
-        ] {
+        crate::ui::test_both_languages(|language| verify_layout(language.locale()));
+    }
+
+    fn verify_layout(locale: &str) {
+        for (width, anchor, mut theme) in [(560., 24., Theme::dark()), (840., 816., Theme::light())]
+        {
             theme.motion = 0.0;
             let mut context = Context::new(theme);
             let mut surface = Offscreen::new(width, 470.0, 1.0).expect("process menu surface");
-            let efficiency = t!("process_list.efficiency_mode", locale = locale);
-            let suspend = t!("process_list.suspend_process", locale = locale);
+            let efficiency = t!("process_list.efficiency_mode");
+            let suspend = t!("process_list.suspend_process");
             let enabled = t!("common.enabled");
             let active = t!("process_list.status_active");
             let mut app = Fixture {
@@ -650,7 +741,10 @@ mod tests {
             context.frame(&mut surface, &mut app);
             (context.input.released, context.input.down) = (true, false);
             context.frame(&mut surface, &mut app);
-            assert_eq!(app.action.take(), Some(Action::RestoreEfficiency(true)));
+            assert_eq!(
+                app.action.take(),
+                Some(Action::Setting(SettingAction::RestoreEfficiency(true)))
+            );
 
             let before = surface.snapshot().pixels.clone();
             app.current.efficiency_mode = Some(false);
@@ -683,6 +777,10 @@ mod tests {
 
     #[test]
     fn checked_options_request_restore_and_other_options_request_apply() {
+        crate::ui::test_both_languages(|_| verify_activation());
+    }
+
+    fn verify_activation() {
         use crate::{application::priority_control::Value, config::ProcessPrioritySetting};
 
         let mut theme = Theme::dark();
@@ -713,22 +811,22 @@ mod tests {
             (
                 Submenu::Values(Kind::Process),
                 normal.to_string(),
-                Action::RestorePriority(normal),
+                Action::Setting(SettingAction::RestorePriority(normal)),
             ),
             (
                 Submenu::Values(Kind::Process),
                 below_normal.to_string(),
-                Action::Priority(below_normal),
+                Action::Setting(SettingAction::Priority(below_normal)),
             ),
             (
                 Submenu::Efficiency,
                 t!("common.enabled").into_owned(),
-                Action::RestoreEfficiency(true),
+                Action::Setting(SettingAction::RestoreEfficiency(true)),
             ),
             (
                 Submenu::Efficiency,
                 t!("common.disabled").into_owned(),
-                Action::Efficiency(false),
+                Action::Setting(SettingAction::Efficiency(false)),
             ),
         ] {
             app.menu.branch = Some(branch);

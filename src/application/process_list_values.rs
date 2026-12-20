@@ -16,6 +16,7 @@ use crate::{
     },
 };
 
+pub(crate) mod menu;
 mod ordering;
 mod priorities;
 #[cfg(test)]
@@ -37,7 +38,7 @@ pub(crate) fn snapshot_target(
     property_target(p)
 }
 
-pub(crate) fn request_priority(
+fn request_priority(
     runtime: &RuntimeHandle,
     value: Value,
     restore: bool,

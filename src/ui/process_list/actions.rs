@@ -7,16 +7,15 @@ use crate::{
     application::{
         priority_control::{Kind, Value},
         process_list_values::{
-            is_default, live_action_available, read_current, request_priority, snapshot_target,
-            value_kind, CurrentControls,
+            live_action_available,
+            menu::{priority_choices, SettingAction},
+            read_current, snapshot_target, value_kind, CurrentControls,
         },
         SettingsEditor,
     },
     config::ProcessGuardSettings,
     foreground::{self, ProcessInfo},
-    runtime::automation::{
-        ProcessControlActionReceiver, ProcessListSetting, RuntimeFeatureStatus, RuntimeHandle,
-    },
+    runtime::automation::{ProcessControlActionReceiver, RuntimeFeatureStatus, RuntimeHandle},
 };
 
 use super::{
@@ -125,12 +124,9 @@ enum Tab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
-    Efficiency(bool),
-    RestoreEfficiency(bool),
+    Setting(SettingAction),
     Suspend(bool),
     Trim,
-    Priority(Value),
-    RestorePriority(Value),
     Details,
     RuleDetails,
     CopyPath,
@@ -244,7 +240,7 @@ impl Panel {
         status: &RuntimeFeatureStatus,
         processes: &[ProcessInfo],
         guard: &ProcessGuardSettings,
-    ) -> Vec<MenuItem> {
+    ) -> Vec<MenuItem<'static>> {
         let idle = selection.refresh(processes) && !self.job.pending();
         let eligible = idle && selection.can_act(guard);
         let can_stop = idle && selection.can_stop(guard);
@@ -744,16 +740,14 @@ fn immediate(
         })
     }) {
         if let Some(enabled) = selected {
-            action = Some(Action::Efficiency(enabled));
+            action = Some(Action::Setting(SettingAction::Efficiency(enabled)));
         }
     }
     for (index, kind) in PRIORITY_KINDS.into_iter().enumerate() {
         let label = t!(priority_label(kind));
         let options: Vec<_> = std::iter::once((None, t!("common.unknown").into_owned()))
             .chain(
-                kind.choices(settings.advanced.expose_all_priority_values)
-                    .into_iter()
-                    .filter(|&value| !is_default(value))
+                priority_choices(kind, settings.advanced.expose_all_priority_values)
                     .map(|value| (Some(value), value.to_string())),
             )
             .collect();
@@ -771,7 +765,7 @@ fn immediate(
                         .changed()
                 }) {
                     if let Some(value) = chosen {
-                        action = Some(Action::Priority(value));
+                        action = Some(Action::Setting(SettingAction::Priority(value)));
                     }
                 }
             })
@@ -826,7 +820,7 @@ fn completion_message(action: Action, name: &str) -> Result<String, String> {
         .into_owned())
     };
     let key = match action {
-        Action::Priority(value) => {
+        Action::Setting(SettingAction::Priority(value)) => {
             return Ok(t!(
                 "process_list.priority_set",
                 setting = t!(priority_label(value_kind(value))),
@@ -835,10 +829,14 @@ fn completion_message(action: Action, name: &str) -> Result<String, String> {
             )
             .into_owned());
         }
-        Action::RestorePriority(value) => return restored(priority_label(value_kind(value))),
-        Action::RestoreEfficiency(_) => "process_list.efficiency_override_removed",
-        Action::Efficiency(true) => "process_list.efficiency_enabled",
-        Action::Efficiency(false) => "process_list.efficiency_disabled",
+        Action::Setting(SettingAction::RestorePriority(value)) => {
+            return restored(priority_label(value_kind(value)))
+        }
+        Action::Setting(SettingAction::RestoreEfficiency(_)) => {
+            "process_list.efficiency_override_removed"
+        }
+        Action::Setting(SettingAction::Efficiency(true)) => "process_list.efficiency_enabled",
+        Action::Setting(SettingAction::Efficiency(false)) => "process_list.efficiency_disabled",
         Action::Suspend(true) => "process_list.suspended",
         Action::Suspend(false) => "process_list.temporarily_resumed",
         Action::Trim => "process_list.memory_trimmed",
@@ -859,19 +857,15 @@ fn request(
     processes: &[ProcessInfo],
     guard: &ProcessGuardSettings,
 ) -> Result<ProcessControlActionReceiver, String> {
-    let targets = || {
-        processes
-            .iter()
-            .map(|p| snapshot_target(p, guard))
-            .collect()
-    };
     match action {
-        Action::Efficiency(value) => runtime.request_efficiency_mode_action(targets(), value),
-        Action::RestoreEfficiency(value) => runtime.request_restore_process_list_setting(
-            targets(),
-            ProcessListSetting::EfficiencyMode(value),
+        Action::Setting(setting) => setting.submit(runtime, processes, guard),
+        Action::Suspend(value) => runtime.request_app_suspension_process_action(
+            processes
+                .iter()
+                .map(|p| snapshot_target(p, guard))
+                .collect(),
+            value,
         ),
-        Action::Suspend(value) => runtime.request_app_suspension_process_action(targets(), value),
         Action::Trim => runtime.request_process_memory_trim(
             processes
                 .iter()
@@ -879,8 +873,6 @@ fn request(
                 .map(|p| snapshot_target(p, guard))
                 .collect(),
         ),
-        Action::Priority(value) => request_priority(runtime, value, false, targets),
-        Action::RestorePriority(value) => request_priority(runtime, value, true, targets),
         _ => return Err(t!("process_list.no_action_targets").into_owned()),
     }
     .map_err(|error| error.to_string())
@@ -894,7 +886,8 @@ mod tests {
     fn priority_completion_names_the_setting_value_and_process() {
         let value = Value::Process(crate::config::ProcessPrioritySetting::AboveNormal);
         let name = "worker.exe";
-        let message = completion_message(Action::Priority(value), name).expect("completion");
+        let message = completion_message(Action::Setting(SettingAction::Priority(value)), name)
+            .expect("completion");
         assert!(message.contains(t!("nav.process_priority").as_ref()));
         assert!(message.contains(&value.to_string()));
         assert!(message.contains(name));
@@ -905,7 +898,8 @@ mod tests {
         let value = Value::Process(crate::config::ProcessPrioritySetting::AboveNormal);
         let name = "worker.exe";
         assert_eq!(
-            completion_message(Action::RestorePriority(value), name).expect("priority restore"),
+            completion_message(Action::Setting(SettingAction::RestorePriority(value)), name)
+                .expect("priority restore"),
             t!(
                 "process_list.setting_restored",
                 setting = t!("nav.process_priority"),
@@ -913,7 +907,11 @@ mod tests {
             )
         );
         assert_eq!(
-            completion_message(Action::RestoreEfficiency(true), name).expect("efficiency restore"),
+            completion_message(
+                Action::Setting(SettingAction::RestoreEfficiency(true)),
+                name
+            )
+            .expect("efficiency restore"),
             t!("process_list.efficiency_override_removed", name = name)
         );
     }
