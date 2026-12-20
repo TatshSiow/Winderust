@@ -13,6 +13,15 @@ pub(crate) mod app_suspension;
 pub(crate) mod cpu_limiter;
 pub(crate) mod instance_limits;
 pub(crate) mod sleep_prevention;
+pub(crate) mod win32_priority_separation;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AdaptiveRestraintState {
+    Verified,
+    PlacementVerified,
+    RestorationPending,
+    ConfirmationPending,
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct GpuMemorySample {

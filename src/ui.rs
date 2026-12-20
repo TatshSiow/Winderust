@@ -27,7 +27,7 @@ mod widgets;
 mod workspace;
 
 pub(super) use preview::run_preview;
-pub(super) use workspace::run_workspace;
+pub(super) use workspace::{run_workspace, AdvancedEditors};
 
 use table::rule_table;
 

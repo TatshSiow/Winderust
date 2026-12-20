@@ -128,7 +128,7 @@ self or duplicate comparison stops validation so the user can retry.
 propagate ordinal errors from exact-path validation.
 
 **At launch priorities.** The adapter in
-`src/application/process_priority_at_launch.rs` uses the 64-bit
+`src/control/process_priority_at_launch.rs` uses the 64-bit
 HKLM Image File Execution Options (IFEO) registry view. The image key contains
 `UseFilter=1` and an ownership record. Each Winderust filter has the exact
 `FilterFullPath` and one or more `PerfOptions` DWORDs. Windows reads the policy

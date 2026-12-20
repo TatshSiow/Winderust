@@ -247,10 +247,14 @@ and limits of source analysis.
   `memory_trim.rs` and `sleep_prevention.rs` own their feature types and rules.
   `validation.rs` coordinates shared persistence checks and UI limits.
 - `src/config/storage.rs`: config path, TOML load/save/import/export.
-- `src/application/settings.rs`: `SettingsEditor`, the sole settings draft/revision/persistence and startup-intent
-  application boundary. `src/application/win32_priority_separation.rs` and
-  `src/application/advanced_power_plan_tuning.rs` own their explicit persistent Windows operations and typed staged
-  errors; neither is temporary managed or crash-recovery state.
+- [SettingsEditor](../src/application/settings.rs) owns the draft, revision, persistence and startup intent.
+  [Host](../src/windows_settings.rs) binds its two Windows actions to
+  [startup registration](../src/backend/startup.rs) and [launch priority](../src/control/process_priority_at_launch.rs).
+- Host constructs separate Win32 Priority Separation and Advanced Power Plan Tuning services
+  for the two editors. Application owns confirmation, transaction order and readback.
+  [Registry writes](../src/control/win32_priority_separation.rs) and
+  [staged power writes](../src/control/power_plan_tuning.rs) stay in Control. Both persist
+  independently of temporary automation and crash recovery.
 
 ### Runtime and priority controllers
 
@@ -548,8 +552,8 @@ and limits of source analysis.
   Runtime owns [hook lifetime](../src/activity/input_hook.rs). [Runtime tests](../src/runtime/observation_tests.rs)
   exercise managers, native reads and the live profiler without importing them into Observe.
 - `src/backend/tray.rs`: native tray behavior.
-- `src/ui/advanced_controls.rs` and `src/backend/win_registry.rs`: priority-separation page/value helpers and
-  registry access, coordinated by the typed application service.
+- [Advanced controls](../src/ui/advanced_controls.rs) renders the registry values and sends explicit
+  user requests to [Win32 Priority Separation](../src/application/win32_priority_separation.rs).
 
 ## Navigation
 

@@ -70,13 +70,36 @@ fn report_restore_listener(listener: io::Result<()>, startup_warnings: &mut Vec<
     }
 }
 
+pub(crate) struct AdvancedEditors {
+    controls: advanced_controls::Editor,
+    power_plan: advanced_power_plan::Editor,
+}
+
+impl AdvancedEditors {
+    pub(crate) fn new(
+        priority: crate::application::Win32PrioritySeparationService,
+        tuning: crate::application::AdvancedPowerPlanTuningService,
+        report_unregister_error: fn(u32),
+    ) -> Self {
+        Self {
+            controls: advanced_controls::Editor::new(priority),
+            power_plan: advanced_power_plan::Editor::new(report_unregister_error, tuning),
+        }
+    }
+
+    #[cfg(test)]
+    fn for_test() -> Self {
+        Self::new(Default::default(), Default::default(), |_| {})
+    }
+}
+
 pub(crate) fn run_workspace(
     settings: SettingsEditor,
     mut startup_warnings: Vec<String>,
     session: Session,
     start_restore_listener: impl FnOnce() -> io::Result<()>,
 
-    report_effective_mode_unregister_error: fn(u32),
+    advanced: AdvancedEditors,
     report_unobserved_capture: fn(&InterruptTimingError),
 ) -> Result<(), cpui::Error> {
     let general = &settings.persisted().general;
@@ -96,7 +119,7 @@ pub(crate) fn run_workspace(
             settings,
             session,
             startup_warnings,
-            report_effective_mode_unregister_error,
+            advanced,
             report_unobserved_capture,
         ),
     )
@@ -108,7 +131,7 @@ impl Workspace {
         session: Session,
         warnings: Vec<String>,
 
-        report_effective_mode_unregister_error: fn(u32),
+        advanced: AdvancedEditors,
         report_unobserved_capture: fn(&InterruptTimingError),
     ) -> Self {
         let request_end = session.session_end_callback();
@@ -129,10 +152,8 @@ impl Workspace {
             settings_pages: settings_pages::Editor::default(),
             watchdog: watchdog::Editor::default(),
             action_log: action_log::Editor::default(),
-            advanced_controls: advanced_controls::Editor::default(),
-            advanced_power_plan: advanced_power_plan::Editor::new(
-                report_effective_mode_unregister_error,
-            ),
+            advanced_controls: advanced.controls,
+            advanced_power_plan: advanced.power_plan,
             adaptive_processor_power: adaptive_processor_power::Editor::default(),
             cpu: cpu_pages::Editor::default(),
             interrupt_timing: interrupt_timing::Editor::new(report_unobserved_capture),
@@ -1752,7 +1773,13 @@ mod tests {
                 .theme(cpui::Theme::dark())
                 .fonts(cpui::FontSet::default()),
             Fixture(
-                Workspace::new(editor, runtime, Vec::new(), |_| {}, |_| {}),
+                Workspace::new(
+                    editor,
+                    runtime,
+                    Vec::new(),
+                    AdvancedEditors::for_test(),
+                    |_| {},
+                ),
                 false,
                 false,
                 String::new(),
@@ -2005,7 +2032,13 @@ mod tests {
         saved.general.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Session::for_test(&mut settings);
-        let mut app = Fixture(Workspace::new(settings, runtime, vec![], |_| {}, |_| {}));
+        let mut app = Fixture(Workspace::new(
+            settings,
+            runtime,
+            vec![],
+            AdvancedEditors::for_test(),
+            |_| {},
+        ));
         let update_label = t!("about.update_available");
         for (width, mut theme) in [(560.0, cpui::Theme::dark()), (1440.0, cpui::Theme::light())] {
             let mut window = cpui::Offscreen::new(width, 470.0, 1.0).expect("title bar surface");
@@ -2188,7 +2221,13 @@ mod tests {
             saved.general.language = language;
             let mut settings = SettingsEditor::with_memory_storage(saved);
             let runtime = Session::for_test(&mut settings);
-            let workspace = Workspace::new(settings, runtime, Vec::new(), |_| {}, |_| {});
+            let workspace = Workspace::new(
+                settings,
+                runtime,
+                Vec::new(),
+                AdvancedEditors::for_test(),
+                |_| {},
+            );
             let mut test = Harness::new(Export(workspace, None));
             test.ctx.set_locale(crate::ui::locale(language));
 
@@ -2241,7 +2280,13 @@ mod tests {
             .expect("TOML error includes details");
 
         let runtime = Session::for_test(&mut settings);
-        let workspace = Workspace::new(settings, runtime, vec![warning.clone()], |_| {}, |_| {});
+        let workspace = Workspace::new(
+            settings,
+            runtime,
+            vec![warning.clone()],
+            AdvancedEditors::for_test(),
+            |_| {},
+        );
         let mut app = Visible(workspace, false);
         let mut theme = cpui::Theme::dark();
         theme.motion = 0.0;
@@ -2306,7 +2351,13 @@ mod tests {
         saved.general.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Session::for_test(&mut settings);
-        let mut workspace = Workspace::new(settings, runtime, Vec::new(), |_| {}, |_| {});
+        let mut workspace = Workspace::new(
+            settings,
+            runtime,
+            Vec::new(),
+            AdvancedEditors::for_test(),
+            |_| {},
+        );
         let error = "Background automation worker stopped";
         let cleanup_error = "Could not restore the previous plan";
         let mut failure = WorkspaceStatus::default();
@@ -2450,7 +2501,7 @@ mod tests {
             settings,
             runtime,
             Vec::new(),
-            |_| {},
+            AdvancedEditors::for_test(),
             |_| {},
         ));
         for (contrast, accent, ink) in [
@@ -2529,7 +2580,7 @@ mod tests {
             settings,
             runtime,
             Vec::new(),
-            |_| {},
+            AdvancedEditors::for_test(),
             |_| {},
         ));
         app.0.reader = ReaderState::Unavailable;
@@ -2637,7 +2688,13 @@ mod tests {
             let mut settings = SettingsEditor::with_settings(saved);
             let runtime = Session::for_test(&mut settings);
             let mut app = Notice(
-                Workspace::new(settings, runtime, vec![], |_| {}, |_| {}),
+                Workspace::new(
+                    settings,
+                    runtime,
+                    vec![],
+                    AdvancedEditors::for_test(),
+                    |_| {},
+                ),
                 true,
             );
             let mut theme = cpui::Theme::dark();
@@ -2799,7 +2856,7 @@ mod tests {
             settings,
             runtime,
             Vec::new(),
-            |_| {},
+            AdvancedEditors::for_test(),
             |_| {},
         ));
         app.0.request_exit = true;
@@ -2872,7 +2929,7 @@ mod tests {
                 settings,
                 runtime,
                 Vec::new(),
-                |_| {},
+                AdvancedEditors::for_test(),
                 |_| {},
             ));
             app.0.request_exit = true;
@@ -2974,7 +3031,13 @@ mod tests {
         saved.general.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Session::for_test(&mut settings);
-        let mut workspace = Workspace::new(settings, runtime, Vec::new(), |_| {}, |_| {});
+        let mut workspace = Workspace::new(
+            settings,
+            runtime,
+            Vec::new(),
+            AdvancedEditors::for_test(),
+            |_| {},
+        );
         let (finished, done) = mpsc::channel();
         workspace.shutdown = Some(Shutdown::Restoring {
             done,
@@ -3006,7 +3069,13 @@ mod tests {
         saved.general.language = language;
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Session::for_test(&mut settings);
-        let mut workspace = Workspace::new(settings, runtime, Vec::new(), |_| {}, |_| {});
+        let mut workspace = Workspace::new(
+            settings,
+            runtime,
+            Vec::new(),
+            AdvancedEditors::for_test(),
+            |_| {},
+        );
         let (finished, done) = mpsc::channel();
         workspace.shutdown = Some(Shutdown::Restoring {
             done,
@@ -3076,7 +3145,13 @@ mod tests {
         let runtime = Session::for_test(&mut settings);
         settings.edit_global(|draft| draft.general.show_feature_status_on_cards = false);
         let tuning = advanced_power_plan::Editor::with_pending_fixture();
-        let mut workspace = Workspace::new(settings, runtime, Vec::new(), |_| {}, |_| {});
+        let mut workspace = Workspace::new(
+            settings,
+            runtime,
+            Vec::new(),
+            AdvancedEditors::for_test(),
+            |_| {},
+        );
         workspace.reader = ReaderState::Unavailable;
         workspace.metrics_reader = ReaderState::Unavailable;
         workspace.advanced_power_plan = tuning;
@@ -3149,7 +3224,13 @@ mod tests {
             .collect();
         let mut editor = SettingsEditor::with_settings(saved);
         let runtime = Session::for_test(&mut editor);
-        let mut workspace = Workspace::new(editor, runtime, Vec::new(), |_| {}, |_| {});
+        let mut workspace = Workspace::new(
+            editor,
+            runtime,
+            Vec::new(),
+            AdvancedEditors::for_test(),
+            |_| {},
+        );
         workspace.reader = ReaderState::Unavailable;
         workspace.metrics_reader = ReaderState::Unavailable;
         workspace.navigate(Page::AppSuspension);
@@ -3321,7 +3402,13 @@ mod tests {
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Session::for_test(&mut settings);
         let mut fixture = Header(
-            Workspace::new(settings, runtime, Vec::new(), |_| {}, |_| {}),
+            Workspace::new(
+                settings,
+                runtime,
+                Vec::new(),
+                AdvancedEditors::for_test(),
+                |_| {},
+            ),
             false,
         );
         let profile_label = t!("power_source.editing_profile");
@@ -3451,7 +3538,7 @@ mod tests {
                 settings,
                 runtime,
                 Vec::new(),
-                |_| {},
+                AdvancedEditors::for_test(),
                 |_| {},
             ));
             app.0.navigate(Page::AdaptiveEngine);
@@ -3590,7 +3677,13 @@ mod tests {
         saved.keep_running.enabled = true;
         let mut editor = SettingsEditor::with_settings(saved);
         let runtime = Session::for_test(&mut editor);
-        let mut workspace = Workspace::new(editor, runtime.clone(), Vec::new(), |_| {}, |_| {});
+        let mut workspace = Workspace::new(
+            editor,
+            runtime.clone(),
+            Vec::new(),
+            AdvancedEditors::for_test(),
+            |_| {},
+        );
         workspace.reader = ReaderState::Unavailable;
         workspace.metrics_reader = ReaderState::Unavailable;
         let latest_entry = ActionLogEntry {

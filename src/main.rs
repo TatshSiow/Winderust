@@ -28,6 +28,7 @@ mod recovery_smoke_driver;
 mod rules;
 mod runtime;
 mod ui;
+mod windows_settings;
 
 use application::SettingsEditor;
 use backend::{
@@ -191,7 +192,7 @@ fn main() {
             );
         }
 
-        let (settings, outcome) = SettingsEditor::load();
+        let (settings, outcome) = SettingsEditor::load(windows_settings::SystemWindowsSettings);
         let settings_warning = settings.load_error().map(str::to_owned).or_else(|| {
             outcome
                 .startup_registration_error()
@@ -254,7 +255,15 @@ fn main() {
         startup_warnings,
         session.clone(),
         || restore_event.and_then(SingleInstanceRestoreEvent::listen),
-        report_effective_mode_unregister_error,
+        ui::AdvancedEditors::new(
+            application::Win32PrioritySeparationService::with_store(
+                control::win32_priority_separation::WindowsWin32PrioritySeparationStore,
+            ),
+            application::AdvancedPowerPlanTuningService::with_store(
+                control::power_plan_tuning::WindowsAdvancedPowerPlanTuningStore,
+            ),
+            report_effective_mode_unregister_error,
+        ),
         report_unobserved_capture,
     )
     .err();
@@ -382,6 +391,7 @@ fn acquire_single_instance(wait_ms: u32) -> std::io::Result<Option<win_util::Nam
 mod tests {
     use super::*;
     mod automation_order;
+    mod power_plan_tuning;
 
     #[test]
     fn translations_support_language_switching_and_interpolation() {

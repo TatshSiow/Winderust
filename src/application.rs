@@ -16,7 +16,6 @@ pub(crate) mod navigation;
 pub(crate) mod power_plan_tuning_editor;
 pub(crate) mod priority_control;
 pub(crate) mod process_list_values;
-pub(crate) mod process_priority_at_launch;
 pub(crate) mod process_rules;
 pub mod settings;
 pub(crate) mod shutdown;
@@ -28,7 +27,7 @@ pub(crate) mod win32_priority_separation;
 pub(crate) mod workspace;
 
 pub(crate) use advanced_power_plan_tuning::{
-    AdvancedPowerPlanTuningApplyError, AdvancedPowerPlanTuningError, AdvancedPowerPlanTuningService,
+    AdvancedPowerPlanTuningApplyError, AdvancedPowerPlanTuningService,
 };
 pub(crate) use command_reply::CommandReply;
 pub(crate) use settings::SettingsEditor;

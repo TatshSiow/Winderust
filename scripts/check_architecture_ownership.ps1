@@ -660,7 +660,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'power-plan Windows adapter imports no policy or application layer' `
     -Pattern 'crate::(?:application|control|features|foreground|rules|ui)' `
-    -Paths @('src/platform/windows/power_plan.rs')
+    -Paths @('src/platform/windows/power_plan.rs', 'src/platform/windows/effective_power_mode.rs')
 
 Assert-NoSourceMatch `
     -Boundary 'UI contains no automatic power-plan decision or recovery mutation' `
@@ -668,9 +668,9 @@ Assert-NoSourceMatch `
     -Paths $frontEnd
 
 Assert-SourceMatchCount `
-    -Boundary 'Advanced Power Plan Tuning applies through one staged application-service adapter' `
+    -Boundary 'Advanced Power Plan Tuning applies through one staged Control adapter' `
     -Pattern 'apply_processor_power_values_staged\(' `
-    -Paths @('src/application/advanced_power_plan_tuning.rs') `
+    -Paths @('src/control/power_plan_tuning.rs') `
     -ExpectedCount 1
 
 Assert-NoSourceMatch `
@@ -681,7 +681,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'persistent Advanced Power Plan Tuning stays outside recovery ownership' `
     -Pattern 'RecoveryIntent|record_power_plan_change|baseline|managed|impl Drop' `
-    -Paths @('src/application/advanced_power_plan_tuning.rs')
+    -Paths @('src/application/advanced_power_plan_tuning.rs', 'src/control/power_plan_tuning.rs')
 
 Assert-SourceMatchCount `
     -Boundary 'ordinary power-plan decisions reconcile through RuntimeCore once' `
@@ -707,21 +707,36 @@ Assert-SourceMatchCount `
     -ExpectedCount 1
 
 Assert-NoUnexpectedWriter `
+    -Mechanism 'concrete persistent power and priority stores are wired by Host' `
+    -ApiPattern 'Windows(?:Win32PrioritySeparation|AdvancedPowerPlanTuning)Store' `
+    -AllowedLocationPattern '^src\\(?:main|control\\(?:power_plan_tuning|win32_priority_separation)|tests\\power_plan_tuning)\.rs:'
+
+Assert-NoUnexpectedWriter `
+    -Mechanism 'Windows registry access' `
+    -ApiPattern '\bwinreg\b' `
+    -AllowedLocationPattern '^src\\(?:backend\\startup|control\\(?:win32_priority_separation|process_priority_at_launch(?:\\tests)?))\.rs:'
+
+Assert-NoUnexpectedWriter `
     -Mechanism 'Win32 Priority Separation registry writes' `
-    -ApiPattern 'write_registry_dword_(root|create_root)' `
-    -AllowedLocationPattern '^src\\(?:application\\win32_priority_separation|backend\\win_registry)\.rs:'
+    -ApiPattern 'write_registry_dword_(root|create_root)|set_value\(PRIORITY_SEPARATION_(BACKUP_)?VALUE|(?:PRIORITY_CONTROL_SUB_KEY|WINDERUST_REGISTRY_SUB_KEY), KEY_WRITE' `
+    -AllowedLocationPattern '^src\\control\\win32_priority_separation\.rs:'
 
 Assert-SourceMatchCount `
-    -Boundary 'single Win32 Priority Separation machine-write adapter call' `
-    -Pattern 'write_registry_dword_root\(' `
-    -Paths @('src/application/win32_priority_separation.rs') `
+    -Boundary 'single Win32 Priority Separation machine write' `
+    -Pattern 'set_value\(PRIORITY_SEPARATION_VALUE,' `
+    -Paths @('src/control/win32_priority_separation.rs') `
     -ExpectedCount 1
 
 Assert-SourceMatchCount `
-    -Boundary 'single Win32 Priority Separation backup-write adapter call' `
-    -Pattern 'write_registry_dword_create_root\(' `
-    -Paths @('src/application/win32_priority_separation.rs') `
+    -Boundary 'single Win32 Priority Separation backup write' `
+    -Pattern 'set_value\(PRIORITY_SEPARATION_BACKUP_VALUE,' `
+    -Paths @('src/control/win32_priority_separation.rs') `
     -ExpectedCount 1
+
+Assert-NoUnexpectedWriter `
+    -Mechanism 'Process Priority at Launch transaction' `
+    -ApiPattern 'create_subkey_transacted_with_flags\(|set_value\(\x22(FilterFullPath|UseFilter)\x22' `
+    -AllowedLocationPattern '^src\\control\\process_priority_at_launch(\\tests)?\.rs:'
 
 Assert-NoSourceMatch `
     -Boundary 'UI does not own Win32 Priority Separation registry access' `
@@ -731,7 +746,7 @@ Assert-NoSourceMatch `
 Assert-NoSourceMatch `
     -Boundary 'persistent Win32 Priority Separation stays outside recovery ownership' `
     -Pattern 'RecoveryIntent|record_process_change|record_power_plan_change|baseline|managed|impl Drop' `
-    -Paths @('src/application/win32_priority_separation.rs')
+    -Paths @('src/application/win32_priority_separation.rs', 'src/control/win32_priority_separation.rs')
 
 Assert-NoUnexpectedWriter `
     -Mechanism 'startup registration' `
@@ -739,9 +754,9 @@ Assert-NoUnexpectedWriter `
     -AllowedLocationPattern '^src\\backend\\startup\.rs:'
 
 Assert-SourceMatchCount `
-    -Boundary 'startup registration is applied through SettingsEditor once' `
+    -Boundary 'startup registration is applied through one Host binding' `
     -Pattern 'startup::set_startup_with_windows\(' `
-    -Paths @('src/application/settings.rs') `
+    -Paths @('src/windows_settings.rs') `
     -ExpectedCount 1
 
 Assert-NoSourceMatch `

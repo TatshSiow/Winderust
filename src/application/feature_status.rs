@@ -3,8 +3,8 @@ use crate::{
     adaptive_engine_process::{RestraintIdlePause, ZoneStatus},
     application::workspace::WorkspaceStatus,
     config::{PowerSourceProfile, Settings},
-    control::priority_efficiency::AdaptiveRestraintState,
     metric_values::BottleneckState,
+    process_values::AdaptiveRestraintState,
     runtime::automation::adaptive_engine::AdaptiveEngineProcessSnapshot,
 };
 use rust_i18n::t;
@@ -383,8 +383,9 @@ fn adaptive_restraint_section(
                 "adaptive_engine_process.restraint_confirmation_pending"
             }
         };
+        let (name, pid) = row.display_identity();
         details.push(StatusRow::Pair {
-            title: format!("{} ({})", row.process.name, row.process.id),
+            title: format!("{name} ({pid})"),
             detail: t!(key).into_owned(),
         });
     }

@@ -8,13 +8,16 @@ pub(crate) mod keep_running;
 pub(crate) mod memory_priority;
 pub(crate) mod memory_trim;
 pub(crate) mod power_plan;
+pub(crate) mod power_plan_tuning;
 pub(crate) mod priority_efficiency;
 pub(crate) mod process;
 #[cfg(test)]
 mod process_guard_fixture;
+pub(crate) mod process_priority_at_launch;
 pub(crate) mod process_restart;
 pub(crate) mod process_termination;
 pub(crate) mod sleep_prevention;
 pub(crate) mod suspension;
 pub(crate) mod thread_priority;
 pub(crate) mod timer_resolution;
+pub(crate) mod win32_priority_separation;

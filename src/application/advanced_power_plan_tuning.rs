@@ -1,24 +1,12 @@
 use std::sync::Arc;
 
 use crate::power::{
-    powercfg::{
-        apply_processor_power_values_staged, read_plan_personality, read_processor_power_values,
-        validate_tuning_plan, ProcessorPowerApplyError, ProcessorPowerApplyStage,
+    tuning::{
+        AdvancedPowerPlanTuningError, AdvancedPowerPlanTuningStore, ProcessorPowerApplyError,
+        ProcessorPowerApplyStage,
     },
     AdvancedPowerPlanTuningReadback, AdvancedPowerPlanTuningSourceValues, PowerPlanPersonality,
 };
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum AdvancedPowerPlanTuningError {
-    #[error("Failed to read processor power values: {0}")]
-    ReadValues(String),
-    #[error("Failed to read power plan personality: {0}")]
-    ReadPersonality(String),
-    #[error("Power plan values changed after review.")]
-    ValuesChanged,
-    #[error("A requested processor power setting is unavailable.")]
-    SettingUnavailable,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum AdvancedPowerPlanTuningApplyError {
@@ -55,65 +43,13 @@ pub(crate) struct AdvancedPowerPlanTuningApplyOutcome {
     pub error: Option<AdvancedPowerPlanTuningApplyError>,
 }
 
-trait AdvancedPowerPlanTuningStore: Send + Sync {
-    fn read_values(
-        &self,
-        guid: &str,
-    ) -> Result<AdvancedPowerPlanTuningReadback, AdvancedPowerPlanTuningError>;
-    fn read_personality(
-        &self,
-        guid: &str,
-    ) -> Result<PowerPlanPersonality, AdvancedPowerPlanTuningError>;
-    fn apply_values(
-        &self,
-        guid: &str,
-        previous: AdvancedPowerPlanTuningSourceValues,
-        values: AdvancedPowerPlanTuningSourceValues,
-    ) -> Result<(), ProcessorPowerApplyError>;
-}
-
-#[derive(Debug, Default)]
-struct WindowsAdvancedPowerPlanTuningStore;
-
-impl AdvancedPowerPlanTuningStore for WindowsAdvancedPowerPlanTuningStore {
-    fn read_values(
-        &self,
-        guid: &str,
-    ) -> Result<AdvancedPowerPlanTuningReadback, AdvancedPowerPlanTuningError> {
-        read_processor_power_values(guid).map_err(AdvancedPowerPlanTuningError::ReadValues)
-    }
-
-    fn read_personality(
-        &self,
-        guid: &str,
-    ) -> Result<PowerPlanPersonality, AdvancedPowerPlanTuningError> {
-        read_plan_personality(guid).map_err(AdvancedPowerPlanTuningError::ReadPersonality)
-    }
-
-    fn apply_values(
-        &self,
-        guid: &str,
-        previous: AdvancedPowerPlanTuningSourceValues,
-        values: AdvancedPowerPlanTuningSourceValues,
-    ) -> Result<(), ProcessorPowerApplyError> {
-        validate_tuning_plan(guid)?;
-        apply_processor_power_values_staged(guid, values, Some(previous))
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct AdvancedPowerPlanTuningService {
     store: Arc<dyn AdvancedPowerPlanTuningStore>,
 }
 
-impl Default for AdvancedPowerPlanTuningService {
-    fn default() -> Self {
-        Self::with_store(WindowsAdvancedPowerPlanTuningStore)
-    }
-}
-
 impl AdvancedPowerPlanTuningService {
-    fn with_store(store: impl AdvancedPowerPlanTuningStore + 'static) -> Self {
+    pub(crate) fn with_store(store: impl AdvancedPowerPlanTuningStore + 'static) -> Self {
         Self {
             store: Arc::new(store),
         }

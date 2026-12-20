@@ -19,9 +19,9 @@ use crate::{
     control::{
         cpu_allocation::{CpuAllocationCoordinator, CpuAllocationReconciliationSummary},
         priority_efficiency::{
-            AdaptiveRestraintProcess, AdaptiveRestraintState, PriorityClassClaim,
-            PriorityClassPreservation, PriorityClassValue, PriorityEfficiencyController,
-            PriorityEfficiencyReleaseSummary, ProcessPropertyApplyOutcome,
+            PriorityClassClaim, PriorityClassPreservation, PriorityClassValue,
+            PriorityEfficiencyController, PriorityEfficiencyReleaseSummary,
+            ProcessPropertyApplyOutcome,
         },
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity},
     },
@@ -36,7 +36,7 @@ use crate::{
         },
         process_session_id, same_executable_path, ProcessInfo,
     },
-    process_values::ProcessTargetKey,
+    process_values::{AdaptiveRestraintState, ProcessTargetKey},
     rules::{
         execution_failure::process_failure_key, execution_failure_suppression_threshold,
         ExecutionFailureTracker, RunningAppSelection,
@@ -61,6 +61,33 @@ use sampling::{CandidateRules, CandidateSamples};
 
 #[cfg(feature = "runtime-benchmark")]
 use crate::runtime::pressure_trace::{self, PressureEvent};
+
+/// Runtime retains exact identity for reconciliation. Presentation only needs a label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AdaptiveRestraintProcess {
+    pub(super) process: ProcessIdentity,
+    pub(crate) state: AdaptiveRestraintState,
+}
+
+impl AdaptiveRestraintProcess {
+    pub(crate) fn display_identity(&self) -> (&str, u32) {
+        (&self.process.name, self.process.id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(id: u32, name: &str, state: AdaptiveRestraintState) -> Self {
+        Self {
+            process: ProcessIdentity::new(
+                id,
+                name.into(),
+                format!(r"C:\Apps\{name}").into(),
+                1,
+                None,
+            ),
+            state,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AdaptiveEngineProcessSnapshot {

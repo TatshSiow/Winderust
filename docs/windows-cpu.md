@@ -238,7 +238,7 @@ Implementation entry points:
 
 - `src/application/win32_priority_separation.rs`
 - `src/ui/advanced_controls.rs`
-- `src/backend/win_registry.rs`
+- `src/control/win32_priority_separation.rs`
 
 Winderust reads and writes the machine-wide `Win32PrioritySeparation` DWORD under the Windows PriorityControl key
 and stores the original value as a Winderust-owned per-user backup before the first change. Apply keeps an existing
@@ -249,7 +249,7 @@ verification, the editor refreshes current and backup values and keeps the user'
 
 | API / Contract | Used for | Reference |
 | --- | --- | --- |
-| Windows Registry functions | Defines registry key/value access, access rights, and Win32 error handling. The Rust `winreg` wrapper is isolated in `src/backend/win_registry.rs`; persistent transaction ordering is in `src/application/win32_priority_separation.rs`. | https://learn.microsoft.com/en-us/windows/win32/sysinfo/registry-functions |
+| Windows Registry functions | Defines registry key/value access, access rights, and Win32 error handling. The two `winreg` writes live in `src/control/win32_priority_separation.rs`. Persistent transaction ordering is in `src/application/win32_priority_separation.rs`. | https://learn.microsoft.com/en-us/windows/win32/sysinfo/registry-functions |
 | `RegSetValueExW` and `RegQueryValueExW` | `winreg` writes each DWORD and queries the stored value for separate readback verification. | [Value writes](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regsetvalueexw), [value reads](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regqueryvalueexw) |
 | `Win32PrioritySeparation` value and bit layout | Decodes quantum duration, quantum behavior, and foreground boost for the Advanced page. | The compatibility-sensitive project contract and its tests live in `src/application/win32_priority_separation.rs`. |
 
