@@ -5,7 +5,7 @@ and one typed owner for each Windows mechanism. UI and feature code express inte
 Windows adapters own live mutations.
 
 ```text
-Workspace ---- settings snapshot and commands ----> RuntimeHandle
+Workspace ------ Application session ------------> RuntimeHandle
     ^                                                   |
     |                                          wake state and scheduler <--- Windows events
     |                                                   |
@@ -22,7 +22,8 @@ Workspace ---- settings snapshot and commands ----> RuntimeHandle
 
 ## Trace a settings change
 
-1. Start at [Workspace::publish_settings](../src/ui/workspace.rs). It asks
+1. [Workspace::publish_settings](../src/ui/workspace.rs) calls
+   [Session::publish](../src/application/workspace.rs), which asks
    [SettingsEditor](../src/application/settings.rs) for a runtime snapshot.
    Publishing a snapshot and saving the TOML file are separate operations.
 2. [RuntimeHandle::replace_settings](../src/runtime/automation.rs) checks the
@@ -38,6 +39,7 @@ Workspace ---- settings snapshot and commands ----> RuntimeHandle
 | --- | --- |
 | CPUI `Workspace` | Navigation, dialogs, composition and local read models |
 | `SettingsEditor` | Draft, revision, persistence, import and export |
+| Application `Session` | Settings publication, page commands, generation-based status and ordered shutdown |
 | `RuntimeHandle` | Worker and event sources, typed commands, status |
 | `RuntimeCore` | Reconciliation order, shared observations, controllers and shutdown |
 | Feature managers | Rules, targeting, timers, hysteresis, suppression, status and Action Log policy |
@@ -222,10 +224,20 @@ and limits of source analysis.
 
 ### Application and configuration
 
-- `src/application/process_rules.rs`: shared rule-construction helpers.
+- [Session](../src/application/workspace.rs) gives the active page its commands. On a
+  generation change it moves the existing shared status segments into one `WorkspaceStatus`.
+  The reader checks a weak generation source. It cannot submit commands or keep a
+  retiring session alive. A pending auto-exclusion patch returns to Runtime if saving fails.
+- [Tray messages](../src/application/tray_messages.rs) bind the tray owner and its
+  caller to one stop event. Desktop owns the hidden window, cancels a nested popup
+  and waits for the thread. A timeout still means shutdown is unconfirmed.
+- `src/application/process_rules.rs` owns shared rule construction. Its
+  [picker](../src/application/process_rules/picker.rs) filters candidates and checks
+  each preview against a fresh catalog. A preview grants no authority to mutate a process.
 - `src/application/shutdown.rs` coordinates explicit Exit and cleanup when the
   workspace returns. It drains the runtime before finishing recovery, attempts
-  both steps even if the first fails and reports both errors.
+  both steps even if the first fails and reports both errors. Host supplies the
+  same recovery finalizer for the exit worker and the fallback after the UI returns.
 - `src/application/navigation.rs` owns pages, section grouping, labels, search,
   and history. Its `feature_toggles!` list maps each switchable page to one
   settings field. Navigation, tray switches, and keyboard shortcuts use the
@@ -526,10 +538,10 @@ and limits of source analysis.
   A processor group change resets both the active query and its history. A process entry
   keeps its I/O history with the optional handle so eviction removes both together. Reopening
   the handle requires a matching creation time to reuse the counters.
-- Two Desktop paths still reach these Windows readers directly. The [reader](../src/ui.rs)
-  constructs and samples `DashboardMetrics`. The [processor grid](../src/ui/cpu_pages/processor_grid.rs)
-  requests live clocks. These remain Desktop integration work. The source inventory can
-  record a constructor without resolving every method on an inferred local.
+- The [reader](../src/ui.rs) uses one [DashboardMetrics](../src/application/dashboard_values.rs)
+  per reader lifetime. Application composes the providers and resets their baselines
+  after a gap. The [processor grid](../src/ui/cpu_pages/processor_grid.rs) still
+  requests live clocks directly. Review inferred method calls as well as constructors.
 - [Input tracking](../src/activity/input_tracker.rs) owns the event values and timestamps.
   [Activity observation](../src/runtime/observations/activity.rs) classifies supplied idle
   duration against the timeout and preserves unavailable input.
