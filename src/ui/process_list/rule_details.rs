@@ -6,6 +6,7 @@ use rust_i18n::t;
 
 use crate::{
     application::{
+        feature_status::power_plan::{PlanQuery, PowerProfileStatus},
         priority_control::{Kind, Tier},
         process_rules::{
             can_add_exact_process_candidate, new_by_focus_rule, new_by_running_app_rule,
@@ -13,14 +14,13 @@ use crate::{
         },
         SettingsEditor,
     },
-    backend::power_source,
     config::{
         normalize_path_slashes, AdaptiveEngineExclusionRule, CpuAllocationRule,
         CpuAllocationSettings, EfficiencyModeRule, ExecutableIdentity, ExecutableSelector,
         ProcessRuleMode, Settings,
     },
     cpu_topology::CpuTopology,
-    power::{powercfg::list_plans, PowerPlan},
+    power::PowerPlan,
 };
 
 use super::{
@@ -126,7 +126,10 @@ impl Controls {
                     .clicked()
             });
         if open && (refresh || (self.plans.is_none() && !self.plan_request.pending())) {
-            if let Err(error) = self.plan_request.start(ui, list_plans) {
+            if let Err(error) = self
+                .plan_request
+                .start(ui, || PlanQuery::RuleChoices.read())
+            {
                 notifications::error(ui, &error);
                 self.plans = Some(Err(error));
             }
@@ -136,7 +139,6 @@ impl Controls {
             .chain(
                 plans
                     .iter()
-                    .filter(|plan| !plan.managed_adaptive)
                     .map(|plan| (Some(plan.guid.clone()), plan.name.clone())),
             )
             .collect();
@@ -216,7 +218,13 @@ pub(super) fn select_profile(ui: &mut Ui<'_>, settings: &mut SettingsEditor, dis
     let mut profile = settings.selected_power_source();
     setting_row(ui, &t!("power_source.editing_profile"), None, |ui| {
         ui.row().disabled(disabled).children(|ui| {
-            power_profile_control(ui, &mut profile, true, [false; 2], power_source::read());
+            power_profile_control(
+                ui,
+                &mut profile,
+                true,
+                [false; 2],
+                PowerProfileStatus::read(),
+            );
         });
     });
     if !disabled {

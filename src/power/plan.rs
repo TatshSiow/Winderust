@@ -2,6 +2,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) const ADAPTIVE_PLAN_NAME: &str = "Winderust Adaptive";
+
 pub const ADAPTIVE_POWER_DEESCALATION_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq)]

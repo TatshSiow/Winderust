@@ -12,8 +12,9 @@
 - `src/runtime/automation/runner/power_plan_control.rs` validates installed plans and coordinates switching through
   `src/control/power_plan.rs`.
 - `src/power/powercfg.rs` defines typed operations and managed-plan recognition.
-  `src/platform/windows/power_plan.rs` owns GUIDs, enumeration, mutations, processor settings and effective-mode
-  callbacks. Never invoke the CLI.
+  [Windows reads](../src/platform/windows/power_plan_catalog.rs) own scheme enumeration,
+  GUID conversion and managed-plan identification. The [writer](../src/platform/windows/power_plan.rs)
+  owns mutations, processor settings and effective-mode callbacks. Never invoke the CLI.
 - [Host](../src/main.rs) supplies the diagnostic callbacks. Each automation worker takes the
   active-plan read reporter at startup and on restart, including in benchmark and recovery smoke runs.
   If effective-mode unregistration fails, the adapter retains the live context before reporting the error.
@@ -72,7 +73,7 @@ Verify manual switches by native readback.
 
 | API | Used for | Reference |
 | --- | --- | --- |
-| `GUID` | Identifies each Windows power scheme. `src/platform/windows/power_plan.rs` converts them to lowercase settings strings and rejects malformed or non-ASCII input without slicing panics. | https://learn.microsoft.com/en-us/windows/win32/api/guiddef/ns-guiddef-guid |
+| `GUID` | Identifies each Windows power scheme. `src/platform/windows/power_plan_catalog.rs` converts them to lowercase settings strings and rejects malformed or non-ASCII input without slicing panics. | https://learn.microsoft.com/en-us/windows/win32/api/guiddef/ns-guiddef-guid |
 | `LocalFree` | Frees the GUID pointer returned by `PowerGetActiveScheme`. | https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-localfree |
 | System error codes | Power APIs return Win32 error codes such as `ERROR_SUCCESS`, `ERROR_MORE_DATA`, and `ERROR_NO_MORE_ITEMS`. | https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes |
 | `PowerRegisterForEffectivePowerModeNotifications` | Registers the callback that keeps the displayed Windows effective power mode current. Only `S_OK` indicates successful registration. | https://learn.microsoft.com/en-us/windows/win32/api/powersetting/nf-powersetting-powerregisterforeffectivepowermodenotifications |
@@ -105,8 +106,7 @@ Implementation paths:
   scheme name and description through the existing [Power scheme APIs](#power-scheme-apis).
 - `src/power/powercfg.rs`: typed normalization, ordered stages, active-plan refresh decision, and
   managed/persistent domain semantics.
-- `src/platform/windows/power_plan.rs`: raw processor-setting reads/writes, scheme activation, GUID conversion, and
-  native power-policy boundary.
+- `src/platform/windows/power_plan.rs`: raw processor-setting reads and writes, scheme activation and native power policy.
 
 The explicit tuning service writes changed A/C and battery processor percentages first, followed by changed boost
 modes and scheduling policies. It compares the requested fields with the verified pre-apply values. Adaptive

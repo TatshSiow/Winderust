@@ -13,6 +13,7 @@ use crate::{
         feature_status::power_plan::{
             automation_detail, current_plan_guid, current_plan_name,
             managed_by_adaptive_processor_power, power_rule_status, runtime_rule_index_in_draft,
+            PlanQuery,
         },
         navigation::Page,
         SettingsEditor,
@@ -23,7 +24,7 @@ use crate::{
     },
     control::power_plan::{ManualPowerPlanError, PowerPlanStatus},
     power::decision::DecisionState,
-    power::{self, PowerPlan},
+    power::{plan::ADAPTIVE_PLAN_NAME, PowerPlan},
     runtime::automation::{RuntimeCommandError, RuntimeHandle, RuntimeStatusSnapshot},
 };
 
@@ -239,7 +240,7 @@ impl Editor {
     fn load_plans(&mut self, ui: &mut Ui<'_>) {
         self.catalog_requested = true;
         self.loading_failed = false;
-        if let Err(error) = self.load.start(ui, power::powercfg::list_plans) {
+        if let Err(error) = self.load.start(ui, || PlanQuery::All.read()) {
             diagnostics::error("power.list.start_failed", &error);
             self.loading_failed = true;
             notifications::warning(ui, t!("power_plan_control.catalog_unavailable"));
@@ -297,7 +298,7 @@ impl Editor {
                 if managed {
                     let label = t!("common.current_power_plan");
                     let selector = |ui: &mut Ui<'_>| {
-                        ui.select(&mut (), &[((), power::powercfg::ADAPTIVE_PLAN_NAME)])
+                        ui.select(&mut (), &[((), ADAPTIVE_PLAN_NAME)])
                             .w(216)
                             .aria_label(&label)
                             .disabled(true);

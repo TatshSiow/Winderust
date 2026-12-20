@@ -1,4 +1,13 @@
-use crate::platform::windows::power_plan::{self as windows_power, PowerSetting};
+use crate::{
+    platform::windows::{
+        power_plan::{self as windows_power, PowerSetting},
+        power_plan_catalog::{
+            self as catalog, list_plans, managed_adaptive_restore_guid,
+            ADAPTIVE_PLAN_DESCRIPTION_PREFIX,
+        },
+    },
+    power::plan::ADAPTIVE_PLAN_NAME,
+};
 
 use super::{
     AdvancedPowerPlanTuningReadback, AdvancedPowerPlanTuningSourceReadback,
@@ -8,50 +17,14 @@ use super::{
     ProcessorSchedulingPolicy,
 };
 
-pub(crate) const ADAPTIVE_PLAN_NAME: &str = "Winderust Adaptive";
-const ADAPTIVE_PLAN_DESCRIPTION_PREFIX: &str = "Winderust managed adaptive plan; restore=";
-
 #[derive(Debug)]
 pub struct EffectivePowerModeMonitor {
     registration: windows_power::EffectivePowerModeRegistration,
 }
 
-pub fn list_plans() -> Result<Vec<PowerPlan>, String> {
-    let active_guid = windows_power::active_scheme_guid().ok();
-    let plans = windows_power::list_schemes()?
-        .into_iter()
-        .map(|scheme| {
-            let active = active_guid
-                .as_deref()
-                .is_some_and(|active_guid| active_guid.eq_ignore_ascii_case(&scheme.guid));
-            // The reserved name is selectable only when its description rules out ownership.
-            let managed_adaptive = scheme.name == ADAPTIVE_PLAN_NAME
-                && windows_power::read_scheme_description(&scheme.guid).map_or(
-                    true,
-                    |description| {
-                        managed_adaptive_restore_guid(&scheme.name, &description).is_some()
-                    },
-                );
-
-            PowerPlan {
-                guid: scheme.guid,
-                name: scheme.name,
-                active,
-                managed_adaptive,
-            }
-        })
-        .collect::<Vec<_>>();
-
-    if plans.is_empty() {
-        Err("No Windows power plans were detected.".to_owned())
-    } else {
-        Ok(plans)
-    }
-}
-
 pub fn active_plan() -> Result<PowerPlan, String> {
     Ok(PowerPlan {
-        guid: windows_power::active_scheme_guid()?,
+        guid: catalog::active_scheme_guid()?,
         name: "Active power plan".to_owned(),
         active: true,
         managed_adaptive: false,
@@ -143,8 +116,8 @@ fn cleanup_stale_adaptive_plans(
     let plans = list_plans()?;
     cleanup_stale_adaptive_plans_with(
         &plans,
-        windows_power::read_scheme_description,
-        windows_power::active_scheme_guid,
+        catalog::read_scheme_description,
+        catalog::active_scheme_guid,
         activate,
         delete_plan,
     )
@@ -158,7 +131,7 @@ fn cleanup_stale_adaptive_plans_with(
     mut delete: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<(), String> {
     for plan in plans.iter().filter(|plan| plan.name == ADAPTIVE_PLAN_NAME) {
-        if !windows_power::is_valid_guid(&plan.guid) {
+        if !catalog::is_valid_guid(&plan.guid) {
             return Err("Invalid managed power plan GUID.".to_owned());
         }
         let description = description(&plan.guid)?;
@@ -326,7 +299,7 @@ pub(crate) fn apply_processor_power_values_staged(
             windows_power::write_ac_value(guid, setting, value)
         }
     })?;
-    reactivate_if_active(guid, windows_power::active_scheme_guid, set_active)
+    reactivate_if_active(guid, catalog::active_scheme_guid, set_active)
 }
 
 fn reactivate_if_active(
@@ -390,7 +363,7 @@ pub(crate) fn apply_class1_core_parking_values(
         Ok(())
     });
     let reactivation = if wrote_slot {
-        reactivate_if_active(guid, windows_power::active_scheme_guid, set_active)
+        reactivate_if_active(guid, catalog::active_scheme_guid, set_active)
             .map_err(|error| error.to_string())
     } else {
         Ok(())
@@ -587,17 +560,9 @@ impl EffectivePowerModeMonitor {
 }
 
 fn validate_plan_guid(guid: &str) -> Result<(), String> {
-    windows_power::is_valid_guid(guid)
+    catalog::is_valid_guid(guid)
         .then_some(())
         .ok_or_else(|| "Invalid power plan GUID.".to_owned())
-}
-
-fn managed_adaptive_restore_guid<'a>(plan_name: &str, description: &'a str) -> Option<&'a str> {
-    if plan_name != ADAPTIVE_PLAN_NAME {
-        return None;
-    }
-    let restore_guid = description.strip_prefix(ADAPTIVE_PLAN_DESCRIPTION_PREFIX)?;
-    windows_power::is_valid_guid(restore_guid).then_some(restore_guid)
 }
 
 #[cfg(test)]
@@ -663,7 +628,7 @@ mod tests {
     #[test]
     #[ignore = "reads class 1 processor power settings from the active Windows plan"]
     fn native_read_class1_core_parking_values() -> Result<(), String> {
-        let active = windows_power::active_scheme_guid()?;
+        let active = catalog::active_scheme_guid()?;
         let settings = read_class1_core_parking_values(&active)?;
         let topology = crate::platform::windows::cpu_allocation::topology::query()
             .map_err(|error| format!("CPU topology discovery failed: {error:?}"))?;

@@ -305,6 +305,15 @@ and limits of source analysis.
   it can deliver rows before the counters finish opening. One request remains
   outstanding until the GPU Memory response arrives, even when empty.
   `src/ui/process_list/live.rs` owns row presentation and interaction.
+- [Application](../src/application/process_list_values/commands.rs) refreshes selections
+  by PID and creation time, checks action eligibility and prepares typed requests.
+  The menu borrows suspension status for the selected generation. Desktop confirms
+  Stop and Stop Tree and uses the existing action job for dispatch and replies.
+  Validate every selected root before recording Stop Tree intent. Then take a fresh
+  tree snapshot. Runtime and Control still verify targets independently of the display.
+- The [plan catalog](../src/platform/windows/power_plan_catalog.rs) reads scheme identity
+  and managed-plan markers. Application supplies rule editors with user plans only.
+  Enumeration grants no authority to activate, tune, restore or delete a plan.
 - The [priority request](../src/application/process_list_values/priorities.rs) binds
   the saved column selection and access settings to a generation. The
   [observation plan](../src/runtime/observations/process_list.rs) filters rows by

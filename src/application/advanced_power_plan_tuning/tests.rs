@@ -225,7 +225,7 @@ fn reviewed_apply_cannot_write_unavailable_energy_preference() {
 #[test]
 #[ignore = "creates and deletes an inactive Windows power plan copy"]
 fn native_energy_preference_round_trip_on_inactive_plan() {
-    use crate::platform::windows::power_plan as windows_power;
+    use crate::platform::windows::{power_plan as windows_power, power_plan_catalog};
 
     struct TemporaryPlan(String);
     impl Drop for TemporaryPlan {
@@ -237,7 +237,7 @@ fn native_energy_preference_round_trip_on_inactive_plan() {
     }
 
     let service = AdvancedPowerPlanTuningService::default();
-    let active = windows_power::active_scheme_guid().unwrap();
+    let active = power_plan_catalog::active_scheme_guid().unwrap();
     let source = service.read_values(&active).unwrap();
     let fixture = TemporaryPlan(windows_power::duplicate_scheme(&active).unwrap());
     let guid = fixture.0.clone();
@@ -264,10 +264,10 @@ fn native_energy_preference_round_trip_on_inactive_plan() {
         .unwrap();
     assert!(restored.applied, "{restored:?}");
     assert_eq!(service.read_values(&guid).unwrap(), baseline);
-    assert_eq!(windows_power::active_scheme_guid().unwrap(), active);
+    assert_eq!(power_plan_catalog::active_scheme_guid().unwrap(), active);
     assert_eq!(service.read_values(&active).unwrap(), source);
     drop(fixture);
-    assert!(!windows_power::list_schemes()
+    assert!(!power_plan_catalog::list_schemes()
         .unwrap()
         .iter()
         .any(|plan| plan.guid == guid));

@@ -18,6 +18,10 @@ use crate::application::navigation::{
 };
 use crate::application::settings::SettingsResult;
 use crate::application::SettingsEditor;
+use crate::application::{
+    feature_status::power_plan::PowerProfileStatus,
+    process_list_values::commands::{suspended_instances, Commands as ProcessCommands},
+};
 use crate::backend::crash_recovery::RecoveryClient;
 use crate::backend::power_source;
 use crate::backend::tray::{FeatureScope, MenuAction};
@@ -822,7 +826,7 @@ impl Workspace {
                 &mut self.advanced_power_plan.profile,
                 compact,
                 invalid,
-                power_source::read(),
+                PowerProfileStatus::read(),
             );
             return;
         }
@@ -842,7 +846,13 @@ impl Workspace {
             _ => self.cpu.invalid_profiles(self.page),
         };
         ui.row().disabled(disabled).children(|ui| {
-            power_profile_control(ui, &mut profile, compact, invalid, power_source::read());
+            power_profile_control(
+                ui,
+                &mut profile,
+                compact,
+                invalid,
+                PowerProfileStatus::read(),
+            );
         });
         if !disabled {
             self.settings.select_power_source(profile);
@@ -867,8 +877,8 @@ impl Workspace {
                 }
                 if let Some(path) = self.processes.view(
                     ui,
-                    &self.runtime,
-                    &self.status.feature_status,
+                    ProcessCommands::new(&self.runtime),
+                    suspended_instances(&self.status.feature_status),
                     &mut self.settings,
                 ) {
                     self.priority.open_at_launch(path);
@@ -2424,7 +2434,7 @@ mod tests {
                     &mut self.0,
                     false,
                     [false; 2],
-                    power_source::PowerSourceStatus {
+                    PowerProfileStatus {
                         plugged_in: Some(true),
                         ..Default::default()
                     },
@@ -3437,7 +3447,7 @@ mod tests {
                                 })
                                 .expect("visible power source segment");
                             let battery_blocked = key == "power_source.on_battery"
-                                && power_source::read().no_system_battery;
+                                && PowerProfileStatus::read().no_system_battery;
                             assert_eq!(segment.is_disabled(), disabled || battery_blocked);
                         }
                     }
@@ -4095,7 +4105,7 @@ mod tests {
             let settings_profile = content.0.settings.selected_power_source();
             surface.invalidate();
             context.frame(&mut surface, &mut content);
-            let source = power_source::read();
+            let source = PowerProfileStatus::read();
             for (profile, label) in super::super::widgets::power_profile_options(
                 (width == 560.0)
                     .then_some(source.plugged_in)
@@ -4228,7 +4238,7 @@ mod tests {
             assert!(contains_label(&context, &t!("dashboard.charging")));
             assert!(contains_label(
                 &context,
-                crate::power::powercfg::ADAPTIVE_PLAN_NAME
+                crate::power::plan::ADAPTIVE_PLAN_NAME
             ));
             assert!(contains_text("Applied fixture rule"));
             assert!(!contains_text("Older fixture rule"));
@@ -4332,7 +4342,7 @@ mod tests {
             context.frame(&mut surface, &mut content);
             assert!(contains_label(
                 &context,
-                crate::power::powercfg::ADAPTIVE_PLAN_NAME
+                crate::power::plan::ADAPTIVE_PLAN_NAME
             ));
             activate(
                 &mut context,

@@ -1,10 +1,46 @@
 use crate::{
+    backend::power_source,
     control::power_plan::{AdaptiveProcessorPowerError, PowerPlanOwner, PowerPlanStatus},
+    platform::windows::power_plan_catalog,
     power::decision::DecisionState,
-    power::{powercfg::ADAPTIVE_PLAN_NAME, PowerPlan},
+    power::{plan::ADAPTIVE_PLAN_NAME, PowerPlan},
 };
 use rust_i18n::t;
 use std::borrow::Cow;
+
+/// The current plan may be managed. Only user plans can be assigned to rules.
+pub(crate) enum PlanQuery {
+    All,
+    RuleChoices,
+}
+
+impl PlanQuery {
+    pub(crate) fn read(self) -> Result<Vec<PowerPlan>, String> {
+        let mut plans = power_plan_catalog::list_plans()?;
+        if matches!(self, Self::RuleChoices) {
+            plans.retain(|plan| !plan.managed_adaptive);
+        }
+        Ok(plans)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PowerProfileStatus {
+    pub(crate) plugged_in: Option<bool>,
+    pub(crate) no_system_battery: bool,
+}
+
+impl PowerProfileStatus {
+    pub(crate) fn read() -> Self {
+        let status = power_source::read();
+        Self {
+            plugged_in: status
+                .plugged_in
+                .filter(|&on_ac| on_ac || !status.no_system_battery),
+            no_system_battery: status.no_system_battery,
+        }
+    }
+}
 
 pub(crate) fn adaptive_error_message(error: &AdaptiveProcessorPowerError) -> Cow<'_, str> {
     match error {

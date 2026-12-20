@@ -296,7 +296,7 @@ fn run(path: &Path, case: &str) -> Result<(), String> {
     write(path, "topology.csv", &topology_csv)?;
     let original = power::powercfg::active_plan()?.guid;
     // Do not clean stale plans here: an unexpected managed baseline invalidates this test.
-    if power::powercfg::list_plans()?
+    if crate::platform::windows::power_plan_catalog::list_plans()?
         .iter()
         .any(|p| p.name == "Winderust Adaptive")
     {

@@ -10,16 +10,13 @@ use std::{
 use windows_sys::{
     core::GUID,
     Win32::{
-        Foundation::{
-            LocalFree, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
-        },
+        Foundation::{LocalFree, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
         System::Power::{
-            PowerDeleteScheme, PowerDuplicateScheme, PowerEnumerate, PowerGetActiveScheme,
-            PowerReadACValueIndex, PowerReadDCValueIndex, PowerReadDescription,
-            PowerReadFriendlyName, PowerRegisterForEffectivePowerModeNotifications,
-            PowerSetActiveScheme, PowerUnregisterFromEffectivePowerModeNotifications,
-            PowerWriteACValueIndex, PowerWriteDCValueIndex, PowerWriteDescription,
-            PowerWriteFriendlyName, ACCESS_SCHEME, EFFECTIVE_POWER_MODE, EFFECTIVE_POWER_MODE_V2,
+            PowerDeleteScheme, PowerDuplicateScheme, PowerReadACValueIndex, PowerReadDCValueIndex,
+            PowerRegisterForEffectivePowerModeNotifications, PowerSetActiveScheme,
+            PowerUnregisterFromEffectivePowerModeNotifications, PowerWriteACValueIndex,
+            PowerWriteDCValueIndex, PowerWriteDescription, PowerWriteFriendlyName,
+            EFFECTIVE_POWER_MODE, EFFECTIVE_POWER_MODE_V2,
         },
         System::SystemServices::{
             GUID_PROCESSOR_CORE_PARKING_MIN_CORES_1,
@@ -28,6 +25,8 @@ use windows_sys::{
         },
     },
 };
+
+use super::power_plan_catalog::{format_guid, list_schemes, parse_guid};
 
 const EFFECTIVE_POWER_MODE_UNKNOWN: i32 = -1;
 
@@ -46,55 +45,11 @@ pub(crate) enum PowerSetting {
     IdleDisable,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PowerSchemeRecord {
-    pub(crate) guid: String,
-    pub(crate) name: String,
-}
-
 #[derive(Debug)]
 pub(crate) struct EffectivePowerModeRegistration {
     report_unregister_error: fn(u32),
     mode: Arc<AtomicI32>,
     registration: *mut c_void,
-}
-
-pub(crate) fn list_schemes() -> Result<Vec<PowerSchemeRecord>, String> {
-    let mut schemes = Vec::new();
-    let mut index = 0;
-    while let Some(guid) = enumerate_scheme_guid(index)? {
-        let guid_text = format_guid(&guid);
-        let name = read_scheme_name_raw(&guid).unwrap_or_else(|_| guid_text.clone());
-        schemes.push(PowerSchemeRecord {
-            guid: guid_text,
-            name,
-        });
-        index += 1;
-    }
-    Ok(schemes)
-}
-
-pub(crate) fn active_scheme_guid() -> Result<String, String> {
-    let mut guid_ptr: *mut GUID = null_mut();
-    // SAFETY: guid_ptr is a writable out-pointer whose successful allocation is released with
-    // LocalFree below.
-    let result = unsafe { PowerGetActiveScheme(null_mut(), &mut guid_ptr) };
-    if result != ERROR_SUCCESS {
-        return Err(format!(
-            "PowerGetActiveScheme failed with error code {result}."
-        ));
-    }
-    if guid_ptr.is_null() {
-        return Err("PowerGetActiveScheme returned no active plan.".to_owned());
-    }
-
-    // SAFETY: PowerGetActiveScheme succeeded and returned a non-null GUID allocation.
-    let guid = unsafe { *guid_ptr };
-    // SAFETY: guid_ptr was allocated by PowerGetActiveScheme and is freed exactly once.
-    unsafe {
-        LocalFree(guid_ptr.cast());
-    }
-    Ok(format_guid(&guid))
 }
 
 pub(crate) fn set_active(guid: &str) -> Result<(), String> {
@@ -155,50 +110,6 @@ fn finish_scheme_deletion(
             "PowerDeleteScheme failed with error code {result}."
         ))
     }
-}
-
-pub(crate) fn read_scheme_description(guid: &str) -> Result<String, String> {
-    let guid = parse_guid(guid).ok_or_else(|| "Invalid power plan GUID.".to_owned())?;
-    let mut buffer_size = 0;
-    // SAFETY: guid is valid and buffer_size is writable; a null buffer requests the required size.
-    let size_result = unsafe {
-        PowerReadDescription(
-            null_mut(),
-            &guid,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            &mut buffer_size,
-        )
-    };
-    if size_result != ERROR_SUCCESS && size_result != ERROR_MORE_DATA {
-        return Err(format!(
-            "PowerReadDescription failed to read buffer size with error code {size_result}."
-        ));
-    }
-    if buffer_size == 0 {
-        return Ok(String::new());
-    }
-
-    let mut buffer = vec![0_u8; buffer_size as usize];
-    // SAFETY: buffer has the requested writable size and guid remains live for the call.
-    let result = unsafe {
-        PowerReadDescription(
-            null_mut(),
-            &guid,
-            null_mut(),
-            null_mut(),
-            buffer.as_mut_ptr(),
-            &mut buffer_size,
-        )
-    };
-    if result != ERROR_SUCCESS {
-        return Err(format!(
-            "PowerReadDescription failed with error code {result}."
-        ));
-    }
-
-    Ok(decode_power_string(&buffer))
 }
 
 pub(crate) fn write_scheme_name(guid: &str, name: &str) -> Result<(), String> {
@@ -315,10 +226,6 @@ pub(crate) fn write_dc_value(guid: &str, setting: PowerSetting, value: u32) -> R
     }
 }
 
-pub(crate) fn is_valid_guid(value: &str) -> bool {
-    parse_guid(value).is_some()
-}
-
 impl EffectivePowerModeRegistration {
     pub(crate) fn new(report_unregister_error: fn(u32)) -> Result<Self, String> {
         let mode = Arc::new(AtomicI32::new(EFFECTIVE_POWER_MODE_UNKNOWN));
@@ -388,79 +295,6 @@ unsafe extern "system" fn effective_power_mode_callback(
     }
 }
 
-fn enumerate_scheme_guid(index: u32) -> Result<Option<GUID>, String> {
-    let mut guid = GUID::default();
-    let mut buffer_size = std::mem::size_of::<GUID>() as u32;
-    // SAFETY: guid and buffer_size are writable and the buffer is exactly one GUID in size.
-    let result = unsafe {
-        PowerEnumerate(
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            ACCESS_SCHEME,
-            index,
-            (&mut guid as *mut GUID).cast(),
-            &mut buffer_size,
-        )
-    };
-
-    match result {
-        ERROR_SUCCESS => Ok(Some(guid)),
-        ERROR_NO_MORE_ITEMS => Ok(None),
-        _ => Err(format!(
-            "PowerEnumerate failed at index {index} with error code {result}."
-        )),
-    }
-}
-
-fn read_scheme_name_raw(guid: &GUID) -> Result<String, String> {
-    let mut buffer_size = 0;
-    // SAFETY: guid is valid and buffer_size is writable; a null buffer requests the required size.
-    let size_result = unsafe {
-        PowerReadFriendlyName(
-            null_mut(),
-            guid,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            &mut buffer_size,
-        )
-    };
-    if size_result != ERROR_SUCCESS && size_result != ERROR_MORE_DATA {
-        return Err(format!(
-            "PowerReadFriendlyName failed to read buffer size with error code {size_result}."
-        ));
-    }
-    if buffer_size == 0 {
-        return Err("PowerReadFriendlyName returned an empty name.".to_owned());
-    }
-
-    let mut buffer = vec![0_u8; buffer_size as usize];
-    // SAFETY: buffer has the requested writable size and guid remains live for the call.
-    let result = unsafe {
-        PowerReadFriendlyName(
-            null_mut(),
-            guid,
-            null_mut(),
-            null_mut(),
-            buffer.as_mut_ptr(),
-            &mut buffer_size,
-        )
-    };
-    if result != ERROR_SUCCESS {
-        return Err(format!(
-            "PowerReadFriendlyName failed with error code {result}."
-        ));
-    }
-
-    let name = decode_power_string(&buffer);
-    if name.is_empty() {
-        Err("PowerReadFriendlyName returned an empty name.".to_owned())
-    } else {
-        Ok(name)
-    }
-}
-
 fn setting_guids(setting: PowerSetting) -> (GUID, GUID) {
     match setting {
         PowerSetting::Personality => (GUID_NO_SUBGROUP, GUID_POWERSCHEME_PERSONALITY),
@@ -513,85 +347,6 @@ fn encode_power_string(value: &str) -> Vec<u8> {
         .chain(std::iter::once(0))
         .flat_map(u16::to_le_bytes)
         .collect()
-}
-
-fn decode_power_string(buffer: &[u8]) -> String {
-    let utf16 = buffer
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|chunk| u16::from_le_bytes(*chunk))
-        .take_while(|code| *code != 0)
-        .collect::<Vec<_>>();
-    String::from_utf16_lossy(&utf16)
-}
-
-fn parse_guid(value: &str) -> Option<GUID> {
-    let value = value.trim().trim_start_matches('{').trim_end_matches('}');
-    let parts: Vec<_> = value.split('-').collect();
-    if parts.len() != 5
-        || parts[0].len() != 8
-        || parts[1].len() != 4
-        || parts[2].len() != 4
-        || parts[3].len() != 4
-        || parts[4].len() != 12
-    {
-        return None;
-    }
-
-    let prefix = parse_hex_bytes::<2>(parts[3])?;
-    let suffix = parse_hex_bytes::<6>(parts[4])?;
-    let mut data4 = [0_u8; 8];
-    data4[..2].copy_from_slice(&prefix);
-    data4[2..].copy_from_slice(&suffix);
-
-    Some(GUID {
-        data1: u32::from_str_radix(parts[0], 16).ok()?,
-        data2: u16::from_str_radix(parts[1], 16).ok()?,
-        data3: u16::from_str_radix(parts[2], 16).ok()?,
-        data4,
-    })
-}
-
-fn parse_hex_bytes<const N: usize>(value: &str) -> Option<[u8; N]> {
-    let bytes = value.as_bytes();
-    if bytes.len() != N * 2 {
-        return None;
-    }
-
-    let mut parsed = [0_u8; N];
-    for (index, output) in parsed.iter_mut().enumerate() {
-        let high = hex_nibble(bytes[index * 2])?;
-        let low = hex_nibble(bytes[index * 2 + 1])?;
-        *output = (high << 4) | low;
-    }
-    Some(parsed)
-}
-
-fn hex_nibble(value: u8) -> Option<u8> {
-    match value {
-        b'0'..=b'9' => Some(value - b'0'),
-        b'a'..=b'f' => Some(value - b'a' + 10),
-        b'A'..=b'F' => Some(value - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn format_guid(guid: &GUID) -> String {
-    format!(
-        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        guid.data1,
-        guid.data2,
-        guid.data3,
-        guid.data4[0],
-        guid.data4[1],
-        guid.data4[2],
-        guid.data4[3],
-        guid.data4[4],
-        guid.data4[5],
-        guid.data4[6],
-        guid.data4[7],
-    )
 }
 
 const GUID_NO_SUBGROUP: GUID = GUID {
@@ -659,6 +414,7 @@ const GUID_PROCESSOR_IDLE_DISABLE: GUID = GUID {
 
 #[cfg(test)]
 mod tests {
+    use super::super::power_plan_catalog::decode_power_string;
     use super::*;
 
     #[test]
@@ -691,19 +447,6 @@ mod tests {
             || panic!("unexpected query"),
         )
         .is_err());
-    }
-
-    #[test]
-    fn parses_and_formats_guid() {
-        let raw = "381b4222-f694-41f0-9685-ff5bb260df2e";
-        let guid = parse_guid(raw).unwrap();
-
-        assert_eq!(format_guid(&guid), raw);
-    }
-
-    #[test]
-    fn rejects_non_ascii_guid_without_panicking() {
-        assert!(parse_guid("381b4222-f694-41f0-測a-ff5bb260df2e").is_none());
     }
 
     #[test]

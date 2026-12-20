@@ -35,7 +35,7 @@ use crate::application::process_list_values::PriorityRequest;
 use crate::backend::dashboard_metrics::DashboardMetrics;
 use crate::config::AppLanguage;
 use crate::metric_values::Sample;
-use crate::platform::windows::gpu_memory::GpuMemorySample;
+use crate::process_values::GpuMemorySample;
 use crate::runtime::automation::RuntimeHandle;
 use cpui::{Locale, Ui, Waker};
 use rust_i18n::t;

@@ -16,6 +16,7 @@ use crate::{
     },
 };
 
+pub(crate) mod commands;
 pub(crate) mod menu;
 mod ordering;
 mod priorities;
@@ -24,11 +25,11 @@ mod profile;
 mod sampling;
 
 pub(crate) use priorities::{PriorityRequest, PriorityState};
+pub(crate) use sampling::{sample_preview, LiveSampler, LiveSnapshot, Preview, Snapshot};
 #[cfg(test)]
-pub(crate) use sampling::Population;
-pub(crate) use sampling::{LiveSampler, LiveSnapshot, Snapshot};
+pub(crate) use sampling::{Population, PreviewRow};
 
-pub(crate) fn snapshot_target(
+fn snapshot_target(
     p: &ProcessInfo,
     guard: &ProcessGuardSettings,
 ) -> Result<ProcessActionTarget, ProcessActionTargetError> {
@@ -404,6 +405,44 @@ mod tests {
                 memory.len(),
                 timings.priorities.as_micros(),
                 snapshot.priorities.len()
+            );
+        }
+    }
+
+    #[test]
+    fn stop_rejects_an_incomplete_group_before_submitting_tree_intent_or_termination() {
+        use super::commands::{Command, TestSession};
+        use crate::application::SettingsEditor;
+
+        let mut settings = crate::config::Settings::default();
+        settings.general.enabled = false;
+        let session = TestSession::new(&mut SettingsEditor::with_settings(settings));
+        // A closed intake would report RuntimeStopped if either submission came first.
+        session.shutdown().unwrap();
+        let root = ProcessInfo {
+            id: 42,
+            name: "worker.exe".into(),
+            image_path: Some(r"C:\Apps\worker.exe".into()),
+            creation_time: Some(7),
+            parent_id: None,
+            session_id: Some(1),
+            user_name: None,
+            is_service_account: Some(false),
+            is_critical: Some(false),
+            can_set_information: true,
+        };
+        let mut missing = root.clone();
+        missing.id += 1;
+        missing.creation_time = None;
+        for tree in [false, true] {
+            let job = session.commands().prepare(
+                Command::Stop { tree },
+                vec![root.clone(), missing.clone()],
+                &ProcessGuardSettings::default(),
+            );
+            assert_eq!(
+                job(),
+                Err(ProcessActionTargetError::IdentityUnavailable.to_string())
             );
         }
     }

@@ -28,7 +28,7 @@ pub(crate) enum SettingAction {
 }
 
 impl SettingAction {
-    pub(crate) fn submit(
+    pub(super) fn submit(
         self,
         runtime: &RuntimeHandle,
         processes: &[ProcessInfo],

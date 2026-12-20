@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::builtin_process_name;
+use std::ffi::OsStr;
 use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_USER};
 
 #[test]

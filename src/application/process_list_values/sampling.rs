@@ -8,15 +8,49 @@ use foldhash::fast::RandomState;
 use crate::{
     cpu::{process_cpu_usage_batch, ProcessCpuSample},
     foreground::{self, ProcessInfo, ProcessResourceSample},
-    platform::windows::{
-        gpu_memory::{GpuMemorySample, GpuMemorySampler},
-        gpu_usage::GpuUsageQuery,
-    },
+    platform::windows::{gpu_memory::GpuMemorySampler, gpu_usage::GpuUsageQuery},
+    process_values::GpuMemorySample,
 };
 
 use super::priorities::{PriorityReadings, PriorityRequest};
 #[cfg(test)]
 use super::profile;
+
+pub(crate) struct Preview(pub(crate) Result<Vec<PreviewRow>, String>);
+
+pub(crate) struct PreviewRow {
+    pub(crate) name: String,
+    pub(crate) search_name: String,
+    pub(crate) pid: u32,
+}
+
+impl PreviewRow {
+    pub(crate) fn new(name: String, pid: u32) -> Self {
+        let search_name = name.to_lowercase();
+        Self {
+            name,
+            search_name,
+            pid,
+        }
+    }
+}
+
+pub(crate) fn sample_preview() -> Preview {
+    Preview(
+        foreground::process_list::list_process_entries().map(|processes| {
+            let mut rows: Vec<_> = processes
+                .into_iter()
+                .map(|process| PreviewRow::new(process.name, process.id))
+                .collect();
+            rows.sort_unstable_by(|left, right| {
+                left.search_name
+                    .cmp(&right.search_name)
+                    .then_with(|| left.pid.cmp(&right.pid))
+            });
+            rows
+        }),
+    )
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct Population {
