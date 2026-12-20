@@ -1,23 +1,22 @@
 # Physical boundaries after the Process List pilot
 
-**Milestone 4 decision for review.** Keep the modular monolith, one product package and one executable
-for now. The first capability worth isolating is the **caller** of Process List actions. Once it can
-work on values and typed requests alone, give that part of Desktop a library with no native bindings.
-A split today would need a reference back to the host binary or an export of privileged objects.
-Neither is an acceptable interface.
+**Decision.** Keep the modular monolith, one product package and one executable.
+The priority and Efficiency Mode choice view can now compile independently. Its parent menu
+still holds application actions and live selection data. Reassess extraction when a separate
+package can isolate the command caller as well as the presentation logic.
 
 The [pilot](https://github.com/TatshSiow/Winderust/pull/66) established that display sampling
 and action confirmation can change independently. It also exposed code that Rust still permits
-inside the product crate. The trials below use the [merged Windows checkpoint](https://github.com/TatshSiow/Winderust/actions/runs/49698703285)
+inside the product crate. The original trials used the [merged Windows checkpoint](https://github.com/TatshSiow/Winderust/actions/runs/49698703285)
 at `dcc764e7`. All invalid calls were compile-only references.
 
 ## Desktop compiler trials
 
-Process List now sends six priority choices and restore requests through
-[Application](../src/application/process_list_values.rs). It validates the selection before
-requesting targets. Runtime dispatches the command. Immediate Action still reads current values
-independently, and Control rechecks the actual target before a write. Efficiency Mode retains
-its own existing path. A displayed row never authorizes a command.
+Process List sends priority and Efficiency Mode choices through
+[Application](../src/application/process_list_values/menu.rs). It checks the offering frame
+before requesting targets. Runtime dispatches the command. Immediate Action still reads
+current values independently, and Control rechecks the actual target before a write.
+A displayed row never authorizes a command.
 
 To repeat W1, use disposable copies of the checkpoint and candidate. Add one function containing
 `let _ = path;` to `src/ui.rs` or `src/application.rs`. For the alias case, re-export the item in
@@ -109,24 +108,28 @@ implements `Default` for the pass and provider table in this product crate. Befo
 replace that convenience with explicit provider construction at the composition sites. Check
 trait ownership for executable comparisons and measure the cost of exposing the read contracts.
 
-## Next Desktop checkpoint
+## Desktop checkpoint after M7
 
-Process List presentation remains the first extraction candidate. A disposable view using the
-existing menu choices and both locale files matched 1,676 priority rows and 24 Efficiency Mode
-rows. The view accepted labels and typed selection state and returned apply or restore requests
-without callbacks. Seven forbidden imports failed in each of the standalone and workspace builds.
-Only the fixture used a separate package.
+The [disposable M5 experiment](https://github.com/TatshSiow/Winderust/pull/68) now has a
+[production counterpart](../src/ui/process_list/presentation.rs). Application supplies
+English or Traditional Chinese labels, values and borrowed tickets. The view returns
+typed Apply or Restore requests without native bindings, callbacks or process targets.
+A ticket cannot outlive its frame. This constraint starts at request construction.
+Queued CPUI input before construction requires separate checks.
 
-The [full workspace experiment](https://github.com/TatshSiow/Winderust/pull/68)
-also connected those values to the rendered CPUI menu in a disposable copy. The application
-supplied temporary labels and mapped requests back to that frame's choices.
+To repeat the compiler trial, copy that file unchanged to a dependency-free library.
+Test both locales and disabled, current and alternate choices. Repeat in a disposable
+workspace with inherited lints and the product depending on that library. Replace
+`mod presentation;` with `use process_menu as presentation;` and run the rendered menu
+tests. Check all targets and features before and after each trial. In both layouts the
+library rejected imports of Host, Control, Runtime, Windows readers, Application and CPUI,
+plus references to OpenProcess and SetPriorityClass. Require the expected unresolved
+name at the injection site. No native operation runs in these probes.
 
-Before extraction, App must supply the production bilingual interface and own frame-scoped
-choices. Reject stale replies, refresh selection and permissions and confirm the target
-independently. Repeat keyboard, pointer, accessibility, layout, timing and dependency tests
-in both build scopes. Keep raw window handles and CPUI shell integration outside the view.
-Construct observation providers explicitly and review trait ownership before moving them.
-The current Windows `Default` implementations rely on sharing a package with Observe.
+The trial isolates choice presentation only. The surrounding CPUI menu, live row selection
+and privileged command path still share a package. Preserve the package checks and repeat
+the keyboard, pointer, accessibility, layout and cost comparisons as this boundary grows.
+Keep provider construction explicit and review trait ownership before moving Observe.
 
 ## Placement and enforcement
 
