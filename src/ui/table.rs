@@ -15,7 +15,7 @@ use rust_i18n::t;
 
 use super::{icons::executable_icon, job::Job, widgets::dialog_footer};
 use crate::{
-    backend::diagnostics,
+    application::diagnostics,
     config::{ExecutableSelector, PowerSourceProfile},
 };
 

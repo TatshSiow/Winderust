@@ -257,7 +257,7 @@ fn report_failure(ui: &mut Ui<'_>, error: InterruptTimingError) -> InterruptTimi
             | InterruptTimingError::Cleanup(_)
             | InterruptTimingError::TimedOut(_)
     ) {
-        crate::backend::diagnostics::error(
+        crate::application::diagnostics::error(
             "interrupt_timing.ui.capture_failed",
             format_args!("Interrupt Timing failed with {error}"),
         );

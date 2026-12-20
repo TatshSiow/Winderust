@@ -8,6 +8,7 @@ mod command_reply;
 pub(crate) mod cpu_limiter_status;
 pub(crate) mod cpu_placement_presets;
 pub(crate) mod dashboard_values;
+pub(crate) mod diagnostics;
 pub(crate) mod efficiency_mode;
 pub(crate) mod feature_status;
 pub(crate) mod interrupt_timing;

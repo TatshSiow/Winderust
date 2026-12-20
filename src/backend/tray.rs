@@ -39,8 +39,9 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{diagnostics, power_source};
+use super::power_source;
 use crate::{
+    application::diagnostics,
     config::{PowerSourceProfile, ShortcutAction},
     platform::windows::message_loop::MessageLoop,
     win_util::wide_null,

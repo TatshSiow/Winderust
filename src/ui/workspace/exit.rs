@@ -41,11 +41,14 @@ impl Workspace {
                     }
                     Err(mpsc::TryRecvError::Empty) => {}
                     Ok(Err(error)) => {
-                        crate::backend::diagnostics::error("application.exit.unconfirmed", error);
+                        crate::application::diagnostics::error(
+                            "application.exit.unconfirmed",
+                            error,
+                        );
                         self.shutdown = Some(Shutdown::Unconfirmed);
                     }
                     Err(mpsc::TryRecvError::Disconnected) => {
-                        crate::backend::diagnostics::error(
+                        crate::application::diagnostics::error(
                             "application.exit.unconfirmed",
                             "The shutdown worker exited before confirming cleanup.",
                         );
@@ -159,7 +162,7 @@ impl Workspace {
     }
 
     pub(super) fn begin_shutdown(&mut self, ui: &mut Ui<'_>, action: ExitAction) {
-        crate::backend::diagnostics::event(
+        crate::application::diagnostics::event(
             "application.exit.requested",
             "Exit requested; restoring managed state.",
         );
@@ -176,7 +179,7 @@ impl Workspace {
                     capture.finish().map_err(|error| error.to_string())
                 });
                 if let Err(error) = &capture {
-                    crate::backend::diagnostics::error(
+                    crate::application::diagnostics::error(
                         "interrupt_timing.capture.finish_failed",
                         error,
                     );
@@ -193,7 +196,7 @@ impl Workspace {
                 ui.request_repaint();
             }
             Err(error) => {
-                crate::backend::diagnostics::error("ui.shutdown_worker.start_failed", &error);
+                crate::application::diagnostics::error("ui.shutdown_worker.start_failed", &error);
                 notifications::error(ui, t!("exit_prompt.start_failed"));
             }
         }

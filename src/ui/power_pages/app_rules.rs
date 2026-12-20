@@ -12,8 +12,7 @@ use cpui::{Align, IconName, TableColumn, Ui, Waker};
 use rust_i18n::t;
 
 use crate::{
-    application::{navigation::Page, process_rules, SettingsEditor},
-    backend::diagnostics,
+    application::{diagnostics, navigation::Page, process_rules, SettingsEditor},
     config::{ByFocusSettings, ByRunningAppSettings, ExecutableSelector, ProcessGuardSettings},
     features::power_plan_control::by_running_app::{
         preview_matches, rule_name, ByRunningAppPreview, ByRunningAppPreviewMatch,

@@ -19,10 +19,11 @@ use crate::{
     application::{
         advanced_priority_values::sanitize_advanced,
         appearance_values::{parse_color, ACCENT_PALETTE},
+        diagnostics,
         navigation::Page,
         SettingsEditor,
     },
-    backend::{diagnostics, update_checker, win_util},
+    backend::{update_checker, win_util},
     config::{
         AccentColorSource, AccentSettings, AnimationMode, AppLanguage, AppThemeMode,
         GeneralSettings, UpdateChannel,

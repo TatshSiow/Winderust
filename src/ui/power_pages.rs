@@ -9,6 +9,7 @@ use rust_i18n::t;
 
 use crate::{
     application::{
+        diagnostics,
         feature_status::power_plan::{
             automation_detail, current_plan_guid, current_plan_name,
             managed_by_adaptive_processor_power, power_rule_status, runtime_rule_index_in_draft,
@@ -16,7 +17,6 @@ use crate::{
         navigation::Page,
         SettingsEditor,
     },
-    backend::diagnostics,
     config::{
         ByCpuLoadRule, ByFocusRule, ByRunningAppRule, ByTimeRule, PowerSourceProfile, Settings,
         CHECK_INTERVAL_MAX_MS, CHECK_INTERVAL_MIN_MS,

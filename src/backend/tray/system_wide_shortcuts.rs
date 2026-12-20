@@ -17,7 +17,7 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    backend::diagnostics,
+    application::diagnostics,
     config::{ShortcutAction, SystemWideShortcut, SystemWideShortcutKey},
 };
 
