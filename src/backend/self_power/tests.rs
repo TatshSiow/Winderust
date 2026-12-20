@@ -22,6 +22,49 @@ impl SelfPowerRequest {
     }
 }
 
+#[cfg(not(miri))]
+pub(crate) struct TrayPolicyProbe {
+    request: SelfPowerRequest,
+    platform: SharedPlatform,
+    reports: Receiver<Result<(), String>>,
+}
+
+#[cfg(not(miri))]
+impl TrayPolicyProbe {
+    pub(crate) fn wait_for_update(&self) -> bool {
+        matches!(
+            self.reports.recv_timeout(Duration::from_secs(5)),
+            Ok(Ok(()))
+        )
+    }
+
+    pub(crate) fn policy_and_writes(&self) -> (bool, usize, usize) {
+        let preserve = lock_unpoisoned(&self.request.mailbox.wake)
+            .policy
+            .preserve_priority_in_tray;
+        let state = lock_unpoisoned(&self.platform.platform);
+        (preserve, state.power_writes, state.priority_writes)
+    }
+}
+
+#[cfg(not(miri))]
+impl SelfPowerRetryWatcher {
+    pub(crate) fn for_settings_test() -> (Self, TrayPolicyProbe) {
+        let platform = SharedPlatform::new();
+        let (watcher, reports) = retry_watcher(
+            platform.clone(),
+            Duration::from_secs(5),
+            Duration::from_secs(2),
+        );
+        let probe = TrayPolicyProbe {
+            request: watcher.request(),
+            platform,
+            reports,
+        };
+        (watcher, probe)
+    }
+}
+
 struct StalledQuery {
     entered: Sender<()>,
     release: Receiver<()>,
