@@ -85,9 +85,153 @@ fn shared_control_inputs_are_characterized() {
     assert!(cpu_limiter.contains("app_suspension_controller"));
 }
 
+// The tray has one process-wide registration. Require a completion marker so a
+// stale --exact filter cannot turn either subprocess into a passing zero-test run.
+fn isolated_tray_test(
+    test: &str,
+    ignored: bool,
+    exercise: fn() -> Result<(), String>,
+) -> Result<(), String> {
+    const CHILD: &str = "WINDERUST_TEST_TRAY_CHILD";
+    let verified = format!("Verified {test}");
+    if std::env::var(CHILD).as_deref() == Ok(test) {
+        exercise()?;
+        println!("{verified}");
+        return Ok(());
+    }
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let output = std::process::Command::new(executable)
+        .args(ignored.then_some("--ignored"))
+        .args(["--exact", test, "--nocapture"])
+        .env(CHILD, test)
+        .output()
+        .map_err(|error| error.to_string())?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() || !stdout.contains(&verified) {
+        return Err(format!(
+            "Isolated {test} failed: {}\n{stdout}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn host_tray_visibility_pauses_and_resumes_one_worker() -> Result<(), String> {
+    isolated_tray_test(
+        "tests::automation_order::host_tray_visibility_pauses_and_resumes_one_worker",
+        false,
+        continuous_tray_session,
+    )
+}
+
+fn continuous_tray_session() -> Result<(), String> {
+    use crate::{
+        application::settings::{RuntimeSettingsSnapshot, SettingsRevision},
+        config::Settings,
+        runtime::automation::RuntimeHandle,
+        tray,
+    };
+    use std::{
+        sync::Arc,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    // Enable only visible system sampling. No process rules or adaptive plan.
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    assert!(!settings.adaptive_engine_process.has_enabled_policies());
+    settings.adaptive_engine.enabled = true;
+    settings.adaptive_engine.adaptive_processor_power_enabled = false;
+    let snapshot = RuntimeSettingsSnapshot {
+        runtime_revision: SettingsRevision::initial(),
+        persisted_revision: SettingsRevision::initial(),
+        value: Arc::new(settings),
+    };
+    assert!(!tray::is_hidden_to_tray());
+    assert!(tray::visibility_listener().is_none());
+    let stale: Arc<dyn Fn(bool) + Send + Sync> = Arc::new(|_| {});
+    let retire = tray::watch_visibility(&stale);
+    let runtime = RuntimeHandle::start(crate::runtime_startup(&snapshot));
+    let active = tray::visibility_listener().expect("Host registered the Runtime listener");
+    assert!(!Arc::ptr_eq(&stale, &active));
+    let worker = runtime.worker_wake_for_test().0.expect("automation worker");
+    let wait_for_sample_state = |hidden| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let status = runtime.status_snapshot_since(0).expect("runtime status");
+            let sample = &status.feature_status.bottleneck_classifier;
+            if sample.enabled != hidden {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Tray hidden={hidden}, classifier {sample:?}, error {:?}",
+                status.worker_error
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(runtime.worker_wake_for_test().0, Some(worker));
+        assert!(Arc::ptr_eq(&tray::visibility_listener().unwrap(), &active));
+    };
+    wait_for_sample_state(false);
+    let mut samples = runtime.classifier_samples_for_test().0;
+    assert!(samples > 0);
+    for hidden in [true, false] {
+        // A delayed retirement must neither remove nor replace the live subscription.
+        retire(&stale);
+        assert!(Arc::ptr_eq(&tray::visibility_listener().unwrap(), &active));
+        let (_, before) = runtime.worker_wake_for_test();
+        tray::set_hidden_to_tray(hidden);
+        wait_for_sample_state(hidden);
+        tray::set_hidden_to_tray(hidden);
+        assert_eq!(runtime.worker_wake_for_test(), (Some(worker), before + 1));
+        let (count, interval) = runtime.classifier_samples_for_test();
+        if hidden {
+            // Cross a full refresh deadline to detect a sampler still running behind a reset status.
+            samples = count;
+            thread::sleep(interval + Duration::from_millis(200));
+            assert_eq!(runtime.classifier_samples_for_test().0, samples);
+        } else {
+            assert!(count > samples);
+        }
+    }
+
+    runtime.shutdown()?;
+    assert!(tray::visibility_listener().is_none());
+    let stopped = runtime.worker_wake_for_test();
+    assert_eq!(stopped.0, None);
+    for hidden in [true, false] {
+        tray::set_hidden_to_tray(hidden);
+        // Also deliver an in-flight callback cloned just before unregistration.
+        active(hidden);
+        assert_eq!(runtime.worker_wake_for_test(), stopped);
+        assert!(tray::visibility_listener().is_none());
+    }
+    let next: Arc<dyn Fn(bool) + Send + Sync> = Arc::new(|_| {});
+    let unregister = tray::watch_visibility(&next);
+    active(true);
+    retire(&active);
+    assert!(Arc::ptr_eq(&tray::visibility_listener().unwrap(), &next));
+    assert_eq!(runtime.worker_wake_for_test(), stopped);
+    unregister(&next);
+    assert!(tray::visibility_listener().is_none());
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires the Windows active-plan reader"]
 fn native_ordinary_power_plan_checks_run_with_or_without_tray_visibility() -> Result<(), String> {
+    isolated_tray_test(
+        "tests::automation_order::native_ordinary_power_plan_checks_run_with_or_without_tray_visibility",
+        true,
+        ordinary_power_plan_checks,
+    )
+}
+
+fn ordinary_power_plan_checks() -> Result<(), String> {
     use crate::power::decision::DecisionState;
     use crate::{
         application::settings::{RuntimeSettingsSnapshot, SettingsRevision},
@@ -100,27 +244,6 @@ fn native_ordinary_power_plan_checks_run_with_or_without_tray_visibility() -> Re
         thread,
         time::{Duration, Instant},
     };
-
-    const ISOLATED: &str = "WINDERUST_TEST_ISOLATED_POWER_PLAN_VISIBILITY";
-    const VERIFIED: &str = "Verified power plan checks in both tray visibility states.";
-    if std::env::var_os(ISOLATED).is_none() {
-        let test = "tests::automation_order::native_ordinary_power_plan_checks_run_with_or_without_tray_visibility";
-        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-        let output = std::process::Command::new(executable)
-            .args(["--ignored", "--exact", test, "--nocapture"])
-            .env(ISOLATED, "1")
-            .output()
-            .map_err(|error| error.to_string())?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if !output.status.success() || !stdout.contains(VERIFIED) {
-            return Err(format!(
-                "Isolated power plan visibility test failed: {}\n{stdout}\n{}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-        return Ok(());
-    }
 
     crate::power::powercfg::active_plan()?;
     for hidden in [false, true] {
@@ -143,9 +266,9 @@ fn native_ordinary_power_plan_checks_run_with_or_without_tray_visibility() -> Re
         };
         let startup = crate::runtime_startup(&snapshot);
         assert_eq!((startup.tray.is_hidden)(), hidden);
-        assert!(!tray::has_visibility_listener());
+        assert!(tray::visibility_listener().is_none());
         let runtime = RuntimeHandle::start(startup);
-        assert!(tray::has_visibility_listener());
+        assert!(tray::visibility_listener().is_some());
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let status = runtime.status_snapshot_since(0).expect("runtime status");
@@ -165,9 +288,8 @@ fn native_ordinary_power_plan_checks_run_with_or_without_tray_visibility() -> Re
             thread::sleep(Duration::from_millis(10));
         }
         runtime.shutdown()?;
-        assert!(!tray::has_visibility_listener());
+        assert!(tray::visibility_listener().is_none());
     }
-    println!("{VERIFIED}");
     Ok(())
 }
 

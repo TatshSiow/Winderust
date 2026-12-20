@@ -127,7 +127,7 @@ impl Lifecycle {
                 input_error = Some("Failed to attach native window events.".into());
             }
             if let Err(error) = tray::set_window_icon(hwnd) {
-                crate::backend::diagnostics::error("ui.window.icon_failed", &error);
+                crate::application::diagnostics::error("ui.window.icon_failed", &error);
             }
         }
 
@@ -180,7 +180,7 @@ impl Lifecycle {
         }
         if !requested.is_empty() {
             self.ensure_icon().map_err(|error| {
-                crate::backend::diagnostics::error("tray.shortcut.icon_failed", &error);
+                crate::application::diagnostics::error("tray.shortcut.icon_failed", &error);
                 tray::ShortcutError::Unavailable
             })?;
         }

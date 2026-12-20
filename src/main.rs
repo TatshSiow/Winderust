@@ -244,7 +244,7 @@ fn main() {
         settings,
         startup_warnings,
         runtime.clone(),
-        restore_event,
+        || restore_event.and_then(SingleInstanceRestoreEvent::listen),
         recovery_client.clone(),
         report_effective_mode_unregister_error,
         report_unobserved_capture,

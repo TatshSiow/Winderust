@@ -2231,6 +2231,10 @@ mod interaction_tests {
 
     #[test]
     fn process_menu_opens_from_text_and_expander_and_preserves_group_actions() {
+        crate::ui::test_both_languages(|_| verify_group_actions());
+    }
+
+    fn verify_group_actions() {
         let mut test = process_list(840.0, 520.0);
         for (role, caption) in [
             (Role::Label, "grouped.exe (2)"),
@@ -2290,6 +2294,10 @@ mod interaction_tests {
 
     #[test]
     fn process_menu_keyboard_cascade_at_compact_size_and_dismissal() {
+        crate::ui::test_both_languages(|_| verify_compact_keyboard_menu());
+    }
+
+    fn verify_compact_keyboard_menu() {
         let mut test = process_list(560.0, 470.0);
         let advanced = &test.app.settings.global().advanced;
         assert!(!advanced.show_advanced_controls);

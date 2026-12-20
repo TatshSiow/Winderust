@@ -43,6 +43,10 @@ pub(crate) struct Snapshot {
     pub(crate) priorities: PriorityReadings,
 }
 
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("Initial GPU Memory requires a Process List sample.")]
+pub(crate) struct MissingInitialRows;
+
 impl LiveSampler {
     pub(crate) fn sample_initial_rows(
         &mut self,
@@ -58,14 +62,8 @@ impl LiveSampler {
         &mut self,
         gpu_usage: bool,
         gpu_memory: bool,
-    ) -> BTreeMap<u32, GpuMemorySample> {
-        let Some(samples) = self.previous.as_deref() else {
-            crate::backend::diagnostics::error(
-                "process_list.initial_gpu_memory_missing_rows",
-                "Initial GPU Memory requires a Process List sample.",
-            );
-            return BTreeMap::new();
-        };
+    ) -> Result<BTreeMap<u32, GpuMemorySample>, MissingInitialRows> {
+        let samples = self.previous.as_deref().ok_or(MissingInitialRows)?;
         if gpu_usage {
             // The first GPU Usage collection establishes the baseline for the next refresh.
             let _ = sample_gpu_usage(&mut self.gpu_usage_query);
@@ -78,7 +76,7 @@ impl LiveSampler {
         retain_initial_gpu_memory(&mut memory, samples, |pid| {
             foreground::process_list::process_cpu_times(pid).map(|(created, _)| created)
         });
-        memory
+        Ok(memory)
     }
 
     pub(crate) fn sample(
@@ -257,6 +255,21 @@ mod tests {
     use super::*;
     use crate::cpu::process_cpu_time_percent;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn initial_gpu_memory_distinguishes_missing_rows_from_an_empty_sample() {
+        let mut sampler = LiveSampler::default();
+        assert_eq!(
+            sampler.sample_initial_gpu_memory(true, true).unwrap_err(),
+            MissingInitialRows
+        );
+        assert!(sampler.gpu_usage_query.is_none());
+        sampler.previous = Some(Arc::default());
+        assert!(sampler
+            .sample_initial_gpu_memory(false, false)
+            .unwrap()
+            .is_empty());
+    }
 
     fn resource_sample(
         sampled_at: Instant,

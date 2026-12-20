@@ -1939,6 +1939,8 @@ fn run_background_automation(
             }
         }
         if schedule.is_due(&scheduler, RefreshDomain::BottleneckClassifier, now) {
+            #[cfg(test)]
+            tests::CLASSIFIER_SAMPLES.fetch_add(1, Ordering::Relaxed);
             let status = sample_bottleneck(&mut runner);
             update_bottleneck_classifier_status(&shared, status);
             schedule.schedule_next(&mut scheduler, RefreshDomain::BottleneckClassifier, now);

@@ -18,6 +18,26 @@ mod power_plan;
 mod priority_control_native;
 mod visibility_baseline;
 
+// The Host visibility test runs in its own process with a single worker.
+pub(super) static CLASSIFIER_SAMPLES: AtomicU64 = AtomicU64::new(0);
+
+impl RuntimeHandle {
+    pub(crate) fn classifier_samples_for_test(&self) -> (u64, Duration) {
+        (
+            CLASSIFIER_SAMPLES.load(Ordering::Relaxed),
+            BOTTLENECK_CLASSIFIER_REFRESH_INTERVAL,
+        )
+    }
+
+    pub(crate) fn worker_wake_for_test(&self) -> (Option<thread::ThreadId>, u64) {
+        let worker = lock_unpoisoned(&self.thread)
+            .as_ref()
+            .filter(|handle| !handle.is_finished())
+            .map(|handle| handle.thread().id());
+        (worker, self.shared.lock_state().change_generation)
+    }
+}
+
 #[test]
 fn priority_policy_skips_the_live_recovery_helper_without_relocking_its_journal() {
     use crate::features::priority_control::skip_priority_target;

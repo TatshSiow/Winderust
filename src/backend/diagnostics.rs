@@ -67,6 +67,15 @@ impl fmt::Write for BoundedMessage {
 }
 
 pub(crate) fn initialize(name: &str) {
+    use crate::application::diagnostics::{install, Reporter};
+    // Publish the warning reader even when the filesystem or writer is unavailable.
+    if !install(Reporter {
+        error: |name, text| error(name, text),
+        event,
+        take_write_warning,
+    }) {
+        return;
+    }
     let Ok(executable) = std::env::current_exe() else {
         flag_write_failure();
         return;
@@ -298,7 +307,20 @@ mod tests {
     fn panic_hook_persists_a_report_in_a_disposable_test_process() {
         const CHILD: &str = "WINDERUST_DIAGNOSTIC_TEST";
         if let Ok(name) = std::env::var(CHILD) {
+            use crate::application::diagnostics as client;
             initialize(&name);
+            assert!(!client::install(client::Reporter {
+                error: |_, _| panic!("duplicate diagnostic reporter"),
+                event: |_, _| unreachable!(),
+                take_write_warning: || false,
+            }));
+            client::error("test.desktop", "desktop error");
+            client::event("test.info", "event");
+            native_error("test.runtime", "native error", 5);
+            flag_write_failure();
+            assert!(client::take_write_warning());
+            assert!(!client::take_write_warning());
+            finish();
             panic!("diagnostic panic fixture");
         }
         let name = format!("winderust-panic-test-{}", std::process::id());
@@ -312,6 +334,9 @@ mod tests {
         let path = executable.with_file_name(format!("{name}.log"));
         let log = fs::read_to_string(&path).unwrap();
         assert!(log.contains(env!("CARGO_PKG_VERSION")));
+        assert!(log.contains("event=test.desktop desktop error"));
+        assert!(log.contains("[INFO]") && log.contains("event=test.info event"));
+        assert!(log.contains("event=test.runtime error.code=0x00000005 native error"));
         assert!(log.contains("[PANIC]"));
         assert!(log.contains("event=application.runtime.panicked"));
         assert!(log.contains("diagnostic panic fixture"));

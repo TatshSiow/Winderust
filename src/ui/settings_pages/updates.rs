@@ -12,10 +12,8 @@ use super::{
     toggle, SettingsEditor,
 };
 use crate::{
-    backend::{
-        diagnostics,
-        update_checker::{self, ReleaseCheck, UpdateCheckError, UpdateManifest},
-    },
+    application::diagnostics,
+    backend::update_checker::{self, ReleaseCheck, UpdateCheckError, UpdateManifest},
     config::{GeneralSettings, UpdateChannel},
 };
 

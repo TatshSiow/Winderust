@@ -179,8 +179,9 @@ same owner rules. Package access never grants a component extra permissions.
 The [ownership check](../scripts/check_architecture_ownership.ps1) restricts native writers and recovery mirrors,
 checks product entry points and runs the [component rules](../scripts/architecture/src/policy.rs). The checker
 compares source references with the reviewed Git tree. It rejects new forbidden uses, new mutually reachable
-components and misplaced or duplicate declarations of named owners. Existing violations are temporary and
-must reach zero. The current graph can therefore contain cycles that the target architecture forbids.
+components and misplaced or duplicate declarations of named owners. Existing violations must reach zero.
+The component graph is acyclic. CI compares mutually reachable pairs in every configuration
+against the verified checkpoint, including cycles that use otherwise permitted edges.
 
 See [architecture checks](development.md#architecture-checks) for the generated inventory, test fixtures
 and limits of source analysis.
@@ -194,6 +195,15 @@ and limits of source analysis.
   visibility and localized notification delivery. Runtime unregisters its own listener
   before joining the worker. Input hooks and Windows event watchers report errors on
   their existing threads through the same diagnostic callbacks.
+- Host retains the single-instance event and supplies a one-shot listener installer at
+  workspace startup. Desktop uses [Application diagnostics](../src/application/diagnostics.rs)
+  for events, errors and the write warning. Host owns the bounded writer, panic hook and flush.
+  Missing initial GPU rows are a typed sampling error. The UI reader reports it and continues
+  with the same empty fallback.
+- [Process List menu choices](../src/ui/process_list/presentation.rs) consume localized
+  values and return typed Apply or Restore requests. [Application](../src/application/process_list_values/menu.rs)
+  checks the offering frame, permission and requested operation. Immediate Action still
+  confirms the live selection and Control verifies identity before a write.
 - With `runtime-benchmark`, Host dispatches the headless Adaptive Engine and CPU Limiter
   modes in `src/benchmark.rs` and `src/benchmark/cpu_limiter.rs` before UI startup.
   They use the production runtime, controllers and recovery client. Runtime records

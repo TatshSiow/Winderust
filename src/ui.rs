@@ -167,7 +167,15 @@ impl Reader {
                                     break;
                                 }
                                 Reading::DashboardGpuMemory(
-                                    live_processes.sample_initial_gpu_memory(gpu_usage, gpu_memory),
+                                    live_processes
+                                        .sample_initial_gpu_memory(gpu_usage, gpu_memory)
+                                        .unwrap_or_else(|missing| {
+                                            crate::application::diagnostics::error(
+                                                "process_list.initial_gpu_memory_missing_rows",
+                                                missing,
+                                            );
+                                            Default::default()
+                                        }),
                                 )
                             }
                             Some(Err(error)) => Reading::Dashboard(Err(error)),
@@ -228,7 +236,7 @@ impl Reader {
                 Err(TryRecvError::Empty) => Some(Reading::DashboardRows(snapshot)),
                 Err(error) => return Err(error),
                 Ok(_) => {
-                    crate::backend::diagnostics::error(
+                    crate::application::diagnostics::error(
                         "ui.readings.invalid_dashboard_response",
                         "Expected the initial GPU Memory response after Process List rows.",
                     );
@@ -280,7 +288,7 @@ impl ReaderState {
             match Reader::start(runtime) {
                 Ok(reader) => *self = Self::Active(reader),
                 Err(error) => {
-                    crate::backend::diagnostics::error("ui.readings.start_failed", &error);
+                    crate::application::diagnostics::error("ui.readings.start_failed", &error);
                     *self = Self::Unavailable;
                     notifications::error(ui, t!("status.readings_unavailable"));
                 }

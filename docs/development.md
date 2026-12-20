@@ -399,9 +399,14 @@ Fail a cleanup retry and check the visible error, retained lease and prior repor
 Block a second capture until the single owner completes cleanup. Simulated capture
 tests and the journal subprocess suite cannot certify this native sequence.
 
-For M7, check worker admission, pass ordering, event loss, cancellation, retirement
-and shutdown faults separately from the inventory. A replacement waits for confirmed
-completion. Keep pass inputs borrowed and retry state outside the pass.
+Run `cargo test --locked --bin winderust host_tray_visibility_pauses_and_resumes_one_worker`
+for the M7 Host integration check. The isolated child uses one Runtime. It crosses a full
+classifier interval in the tray, resumes visible sampling and checks stale callbacks,
+worker retirement and listener removal. The child may adjust its own power mode.
+The wake generation counts submitted changes. Measure OS wakeups and interactive tray
+behavior separately. Review worker admission, ordering, cancellation, stalled watchers,
+panic recovery, callbacks during shutdown and confirmed joins independently. A replacement
+waits for confirmed completion.
 
 The M8 starting inventory has 504 findings. The counts group callers once, including
 tests. Track the 168 Desktop-to-Runtime calls across these slices without counting
@@ -416,7 +421,11 @@ them again. Verify the graph after each slice.
 | Watchdog, CPU, selectors and settings | 97 | 18 | 0 | Retire direct policy and reader calls. Use typed rejection reasons before translation and a shared test storage fixture without production bypasses. |
 | Host composition and smoke fixtures | 0 | 0 | 7 | Remove two policy re-exports. Return five test-only native references to fixture owners. Replay startup mode order, recovery and packaging checks. |
 
-Retire all nine prohibited directions and the Application, Desktop and Host cycles.
+The first M8 slice retires 39 Host references across these scopes and four
+Desktop-to-Runtime uses in Process List. The remaining 461 findings belong to Desktop
+(326), Application (128) and Host (7). Retire the seven remaining forbidden directions
+while keeping every configuration acyclic. Five Host native references count as findings
+outside the component graph.
 Recheck worker, resource and recovery ownership. Keep [performance certification](performance.md)
 separate from dependency retirement.
 

@@ -24,7 +24,6 @@ use crate::backend::tray::{FeatureScope, MenuAction};
 use crate::config::{AppThemeMode, KeyboardShortcut, PowerSourceProfile, Settings, ShortcutAction};
 use crate::metric_values::interrupt_timing::InterruptTimingError;
 use crate::runtime::automation::{RuntimeHandle, RuntimeStatusSnapshot};
-use crate::SingleInstanceRestoreEvent;
 use cpui::accesskit::Role;
 use cpui::{
     App, AppControl, Appearance, Color, CursorIcon, FileDialog, FileDialogOutcome, Font, IconName,
@@ -63,11 +62,19 @@ enum PowerPlanTab {
     Advanced,
 }
 
+fn report_restore_listener(listener: io::Result<()>, startup_warnings: &mut Vec<String>) {
+    if let Err(error) = listener {
+        let warning = t!("status.restore_listener_failed", error = error).into_owned();
+        crate::application::diagnostics::error("ui.restore_listener.start_failed", &warning);
+        startup_warnings.push(warning);
+    }
+}
+
 pub(crate) fn run_workspace(
     settings: SettingsEditor,
     mut startup_warnings: Vec<String>,
     runtime: Arc<RuntimeHandle>,
-    restore_event: io::Result<SingleInstanceRestoreEvent>,
+    start_restore_listener: impl FnOnce() -> io::Result<()>,
     recovery_client: Arc<Mutex<RecoveryClient>>,
     report_effective_mode_unregister_error: fn(u32),
     report_unobserved_capture: fn(&InterruptTimingError),
@@ -82,11 +89,7 @@ pub(crate) fn run_workspace(
         .visible(!general.start_minimized)
         .locale(super::locale(general.language))
         .appearance(appearance(general.theme_mode));
-    if let Err(error) = restore_event.and_then(SingleInstanceRestoreEvent::listen) {
-        let warning = t!("status.restore_listener_failed", error = error).into_owned();
-        crate::backend::diagnostics::error("ui.restore_listener.start_failed", &warning);
-        startup_warnings.push(warning);
-    }
+    report_restore_listener(start_restore_listener(), &mut startup_warnings);
     cpui::run(
         options,
         Workspace::new(
@@ -514,7 +517,7 @@ impl Workspace {
         }
 
         self.apply_auto_exclusions();
-        if crate::backend::diagnostics::take_write_warning() {
+        if crate::application::diagnostics::take_write_warning() {
             notifications::warning(ui, t!("status.diagnostic_log_unavailable"));
         }
         if let Some(snapshot) = self.runtime.status_snapshot_since(self.status.generation) {
@@ -1597,7 +1600,10 @@ impl Workspace {
 impl Drop for Workspace {
     fn drop(&mut self) {
         if let Err(error) = self.interrupt_timing.finish() {
-            crate::backend::diagnostics::error("interrupt_timing.capture.finish_failed", &error);
+            crate::application::diagnostics::error(
+                "interrupt_timing.capture.finish_failed",
+                &error,
+            );
         }
     }
 }
@@ -1669,6 +1675,22 @@ mod tests {
     use cpui_test::{Harness, Setup};
     use exit::EXIT_DELAY_NOTICE_AFTER;
     use std::{sync::mpsc, time::Instant};
+
+    #[test]
+    fn restore_listener_failure_appends_a_localized_startup_warning() {
+        crate::ui::test_both_languages(|language| {
+            let mut warnings = vec!["existing".to_owned()];
+            report_restore_listener(Ok(()), &mut warnings);
+            assert_eq!(warnings, ["existing"]);
+            report_restore_listener(Err(io::Error::other("test error")), &mut warnings);
+            let localized = t!(
+                "status.restore_listener_failed",
+                locale = language.locale(),
+                error = "test error"
+            );
+            assert_eq!(warnings, ["existing", localized.as_ref()]);
+        });
+    }
 
     #[test]
     fn workspace_shortcuts_accept_function_numbers_and_single_characters_only() {
