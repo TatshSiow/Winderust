@@ -551,12 +551,7 @@ fn immediate(
             action = Some(Action::Trim);
         }
         let (resume, suspend) = suspend_options(selection, status, eligible, guard);
-        if ui
-            .button(suspend_label(resume))
-            .outline()
-            .disabled(!suspend)
-            .clicked()
-        {
+        if suspension_clicked(ui, resume, suspend) {
             action = Some(Action::Suspend(!resume));
         }
         if selection.path().is_some() {
@@ -667,6 +662,42 @@ fn immediate(
         });
     }
     action
+}
+
+fn suspension_clicked(ui: &mut Ui<'_>, resume: bool, allowed: bool) -> bool {
+    let button = ui.key(("suspension", resume, allowed), |ui| {
+        ui.button(suspend_label(resume))
+            .outline()
+            .disabled(!allowed)
+            .response()
+    });
+    let pressed = ui.input().pressed;
+    let down = ui.input().down;
+    let (previous, cancelled) = ui.local_mut(
+        "suspension",
+        || (button, false),
+        |(last, cancelled)| {
+            // CPUI may keep pointer capture through a frame without the original offer.
+            if pressed {
+                *cancelled = false;
+            }
+            if down && !button.pressed() {
+                *cancelled = true;
+            }
+            (std::mem::replace(last, button), *cancelled)
+        },
+    );
+    // Recover keyboard focus only when CPUI confirms the old button still owns
+    // the activation key. A new accessibility focus request must take priority.
+    if allowed
+        && !pressed
+        && previous.id() != button.id()
+        && (ui.key_pressed_on(&previous, cpui::Key::Enter)
+            || ui.key_pressed_on(&previous, cpui::Key::Space))
+    {
+        ui.focus(&button);
+    }
+    button.clicked() && !(cancelled && button.released())
 }
 
 fn suspend_label(resume: bool) -> std::borrow::Cow<'static, str> {
@@ -948,5 +979,283 @@ mod tests {
         current.creation_time = Some(200);
         assert!(!selected.refresh(std::slice::from_ref(&current)));
         assert!(!selected.refresh(&[]));
+    }
+
+    mod details_input {
+        use super::*;
+        use cpui::{
+            accesskit::{self, Role},
+            App, Context, Key, Offscreen, Theme,
+        };
+
+        struct Details {
+            selection: Selection,
+            live: ProcessInfo,
+            settings: SettingsEditor,
+            suspended: bool,
+            action: Option<Action>,
+            tab: Tab,
+        }
+
+        impl App for Details {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.open_dialog(DETAILS);
+                let population = std::slice::from_ref(&self.live);
+                assert!(self.selection.refresh(population));
+                let eligible = self
+                    .selection
+                    .can_act(&self.settings.persisted().advanced.process_guard);
+                let status: &[(u32, u64)] = if self.suspended { &[(42, 100)] } else { &[] };
+                // Exercise the real tab through action selection, stopping before native dispatch.
+                let (action, _) =
+                    stateful_dialog(ui, DETAILS, t!("process_list.rule_details"), |ui, _| {
+                        ui.column().w_fill().h(500.).gap(8).children(|ui| {
+                            rule_editor_tabs(
+                                ui,
+                                &mut self.tab,
+                                &[
+                                    (Tab::Priority, t!("process_list.details_priority")),
+                                    (Tab::Cpu, t!("process_list.details_cpu")),
+                                    (Tab::PowerPlans, t!("process_list.details_power")),
+                                    (Tab::Actions, t!("common.actions")),
+                                ],
+                                Sizing::FILL,
+                                |_| false,
+                                |ui, tab| {
+                                    assert!(tab == Tab::Actions);
+                                    immediate(
+                                        ui,
+                                        &self.selection,
+                                        status,
+                                        &self.settings,
+                                        population,
+                                        eligible,
+                                        &CurrentControls::default(),
+                                    )
+                                },
+                            )
+                        })
+                    });
+                if let Some(action) = action.flatten() {
+                    assert!(self.action.replace(action).is_none());
+                }
+            }
+        }
+
+        struct Dialog {
+            app: Details,
+            context: Context,
+            surface: Offscreen,
+        }
+
+        impl Dialog {
+            fn open(suspended: bool) -> Self {
+                let mut theme = Theme::dark();
+                theme.motion = 0.;
+                let mut context = Context::new(theme);
+                context.set_window_focused(true);
+                let mut dialog = Self {
+                    context,
+                    surface: Offscreen::new(840., 680., 1.).unwrap(),
+                    app: Details {
+                        selection: Selection::new(vec![worker()], false).unwrap(),
+                        live: worker(),
+                        settings: SettingsEditor::with_settings(crate::config::Settings::default()),
+                        suspended,
+                        action: None,
+                        tab: Tab::Actions,
+                    },
+                };
+                dialog.draw();
+                dialog.draw();
+                assert!(!dialog.button().1.is_disabled());
+                dialog
+            }
+
+            fn draw(&mut self) {
+                self.context.frame(&mut self.surface, &mut self.app);
+            }
+
+            fn button(&self) -> (accesskit::NodeId, accesskit::Node) {
+                self.named_button(&suspend_label(self.app.suspended))
+            }
+
+            fn named_button(&self, label: &str) -> (accesskit::NodeId, accesskit::Node) {
+                self.context
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, n)| n.role() == Role::Button && n.label() == Some(label))
+                    .unwrap_or_else(|| panic!("missing button {label}"))
+            }
+
+            fn queue(&mut self, action: accesskit::Action) {
+                self.queue_on(self.button().0, action);
+            }
+
+            fn queue_on(&mut self, target_node: accesskit::NodeId, action: accesskit::Action) {
+                assert!(self.context.accessibility_action(accesskit::ActionRequest {
+                    action,
+                    target_tree: accesskit::TreeId::ROOT,
+                    target_node,
+                    data: None,
+                }));
+            }
+
+            fn press(&mut self) {
+                let bounds = self.button().1.bounds().unwrap();
+                self.context.input.pointer = Some((
+                    (bounds.x0 + 12.) as f32,
+                    ((bounds.y0 + bounds.y1) * 0.5) as f32,
+                ));
+                self.draw();
+                self.context.input.pressed = true;
+                self.context.input.down = true;
+                self.draw();
+            }
+
+            fn release(&mut self) -> Option<Action> {
+                self.context.input.released = true;
+                self.context.input.down = false;
+                self.draw();
+                self.app.action.take()
+            }
+        }
+
+        #[test]
+        fn queued_click_targets_the_offered_operation() {
+            crate::ui::test_both_languages(|_| {
+                for suspended in [false, true] {
+                    let mut dialog = Dialog::open(suspended);
+                    dialog.queue(accesskit::Action::Click);
+                    dialog.draw();
+                    assert_eq!(dialog.app.action.take(), Some(Action::Suspend(!suspended)));
+                    dialog.queue(accesskit::Action::Click);
+                    dialog.app.suspended = !suspended;
+                    dialog.draw();
+                    assert_eq!(dialog.app.action.take(), None);
+                    dialog.queue(accesskit::Action::Click);
+                    dialog.draw();
+                    assert_eq!(dialog.app.action.take(), Some(Action::Suspend(suspended)));
+                }
+            });
+        }
+
+        #[test]
+        fn held_press_requires_a_continuous_operation() {
+            crate::ui::test_both_languages(|_| {
+                for suspended in [false, true] {
+                    let mut dialog = Dialog::open(suspended);
+                    dialog.press();
+                    assert_eq!(dialog.release(), Some(Action::Suspend(!suspended)));
+                    dialog.press();
+                    dialog.app.suspended = !suspended;
+                    dialog.draw();
+                    assert_eq!(dialog.release(), None);
+                    dialog.press();
+                    assert_eq!(dialog.release(), Some(Action::Suspend(suspended)));
+                    dialog.press();
+                    dialog.app.suspended = suspended;
+                    dialog.draw();
+                    dialog.app.suspended = !suspended;
+                    dialog.draw();
+                    assert_eq!(dialog.release(), None);
+                }
+            });
+        }
+
+        #[test]
+        fn held_press_expires_on_permission_loss() {
+            crate::ui::test_both_languages(|_| {
+                for suspended in [false, true] {
+                    let mut dialog = Dialog::open(suspended);
+                    dialog.press();
+                    dialog.app.live.can_set_information = false;
+                    dialog.draw();
+                    assert!(dialog.button().1.is_disabled());
+                    dialog.app.live.can_set_information = true;
+                    dialog.draw();
+                    assert!(!dialog.button().1.is_disabled());
+                    assert_eq!(dialog.release(), None);
+                    dialog.press();
+                    assert_eq!(dialog.release(), Some(Action::Suspend(!suspended)));
+                }
+            });
+        }
+
+        #[test]
+        fn explicit_accessibility_focus_wins_over_a_changed_suspension_offer() {
+            crate::ui::test_both_languages(|_| {
+                for suspended in [false, true] {
+                    let mut dialog = Dialog::open(suspended);
+                    dialog.queue(accesskit::Action::Focus);
+                    dialog.draw();
+                    assert_eq!(dialog.context.accessibility().focus, dialog.button().0);
+                    let trim = dialog.named_button(&t!("process_list.trim_memory")).0;
+                    dialog.queue_on(trim, accesskit::Action::Focus);
+                    dialog.app.suspended = !suspended;
+                    dialog.draw();
+                    assert_eq!(dialog.context.accessibility().focus, trim);
+                    dialog.context.input.keys.push(Key::Enter);
+                    dialog.draw();
+                    assert_eq!(dialog.app.action.take(), Some(Action::Trim));
+                }
+            });
+        }
+
+        #[test]
+        fn tab_can_reach_the_replacement_after_a_passive_status_change() {
+            crate::ui::test_both_languages(|_| {
+                for suspended in [false, true] {
+                    let mut dialog = Dialog::open(suspended);
+                    dialog.queue(accesskit::Action::Focus);
+                    dialog.draw();
+                    dialog.app.suspended = !suspended;
+                    dialog.draw();
+                    let replacement = dialog.button().0;
+                    for _ in 0..dialog.context.accessibility().nodes.len() {
+                        dialog.context.input.keys.push(Key::Tab);
+                        dialog.draw();
+                        if dialog.context.accessibility().focus == replacement {
+                            break;
+                        }
+                    }
+                    assert_eq!(dialog.context.accessibility().focus, replacement);
+                    assert_eq!(dialog.app.action.take(), None);
+                    dialog.context.input.keys.push(Key::Enter);
+                    dialog.draw();
+                    assert_eq!(dialog.app.action.take(), Some(Action::Suspend(suspended)));
+                }
+            });
+        }
+
+        #[test]
+        fn enter_requires_a_fresh_activation_after_the_operation_changes() {
+            crate::ui::test_both_languages(|_| {
+                for suspended in [false, true] {
+                    let mut dialog = Dialog::open(suspended);
+                    dialog.queue(accesskit::Action::Focus);
+                    dialog.draw();
+                    assert_eq!(dialog.context.accessibility().focus, dialog.button().0);
+                    dialog.app.suspended = !suspended;
+                    dialog.context.input.keys.push(Key::Enter);
+                    dialog.draw();
+                    assert_eq!(dialog.app.action.take(), None);
+                    assert_eq!(dialog.context.accessibility().focus, dialog.button().0);
+                    for reverse in [true, false] {
+                        dialog.context.input.shift = reverse;
+                        dialog.context.input.keys.push(Key::Tab);
+                        dialog.draw();
+                        assert_eq!(
+                            dialog.context.accessibility().focus == dialog.button().0,
+                            !reverse
+                        );
+                    }
+                    dialog.context.input.keys.push(Key::Enter);
+                    dialog.draw();
+                    assert_eq!(dialog.app.action.take(), Some(Action::Suspend(suspended)));
+                }
+            });
+        }
     }
 }
