@@ -5,13 +5,12 @@ use cpui::{Align, IconName, TableColumn, Tone, Ui};
 use rust_i18n::t;
 
 use crate::{
-    application::SettingsEditor,
+    application::{watchdog::WatchdogCommands, SettingsEditor},
     config::{
         AppSuspensionRule, AppSuspensionSettings, AppSuspensionWindowPolicy, ExecutableSelector,
         NetworkThresholdUnit, Settings,
     },
     process_values::app_suspension::{AppSuspensionSnapshot, AppSuspensionStatus},
-    runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
     ui::{
         inputs::{restrict, InputFormat},
         notifications,
@@ -125,11 +124,10 @@ impl Editor {
         ui: &mut Ui<'_>,
         tab: Tab,
         settings: &mut SettingsEditor,
-        runtime: Option<&RuntimeHandle>,
-        status: &RuntimeFeatureStatus,
+        commands: Option<&WatchdogCommands<'_>>,
+        status: &AppSuspensionSnapshot,
     ) {
         let mut enabled = settings.global().app_suspension.enabled;
-        let status = &status.app_suspension;
         if tab == Tab::Setup {
             enable_card(
                 ui,
@@ -157,7 +155,7 @@ impl Editor {
                 });
             }
         } else {
-            self.rules(ui, settings, runtime, status);
+            self.rules(ui, settings, commands, status);
         }
     }
 
@@ -249,7 +247,7 @@ impl Editor {
         &mut self,
         ui: &mut Ui<'_>,
         settings: &mut SettingsEditor,
-        runtime: Option<&RuntimeHandle>,
+        commands: Option<&WatchdogCommands<'_>>,
         status: &AppSuspensionSnapshot,
     ) {
         self.path.candidates_for = RuleCandidates::AppSuspension;
@@ -399,18 +397,17 @@ impl Editor {
                         .aria_label(&label)
                         .tooltip(&label)
                         .disabled(
-                            runtime.is_none()
+                            commands.is_none()
                                 || self.action.pending()
                                 || exact_path.is_none()
                                 || !(frozen || can_suspend),
                         )
                         .clicked()
                     {
-                        if let (Some(runtime), Some(path)) = (runtime, exact_path) {
-                            if let Err(error) = runtime
-                                .request_app_suspension_path_action(path, !frozen)
-                                .map_err(|error| error.to_string())
-                                .and_then(|receiver| self.action.wait(ui, receiver))
+                        if let (Some(commands), Some(path)) = (commands, exact_path) {
+                            if let Err(error) = commands
+                                .set_suspended(path, !frozen)
+                                .and_then(|reply| self.action.wait(ui, reply))
                             {
                                 notifications::error(ui, error);
                             } else {
@@ -780,7 +777,7 @@ mod tests {
         editor: Editor,
         settings: SettingsEditor,
         tab: Tab,
-        status: RuntimeFeatureStatus,
+        status: AppSuspensionSnapshot,
     }
 
     impl App for Rules {
@@ -823,7 +820,7 @@ mod tests {
             editor: Editor::default(),
             settings: SettingsEditor::with_memory_storage(settings),
             tab: Tab::Setup,
-            status: RuntimeFeatureStatus::default(),
+            status: AppSuspensionSnapshot::default(),
         };
         let mut surface = Offscreen::new(520.0, 600.0, 1.0).expect("create setup surface");
         let mut context = Context::new(Theme::dark());
@@ -862,7 +859,7 @@ mod tests {
             editor: Editor::default(),
             settings: SettingsEditor::with_memory_storage(settings),
             tab: Tab::Rules,
-            status: RuntimeFeatureStatus::default(),
+            status: AppSuspensionSnapshot::default(),
         };
         let mut surface = Offscreen::new(1180.0, 640.0, 1.0).expect("create rules surface");
         let mut theme = Theme::dark();
@@ -918,7 +915,7 @@ mod tests {
                 editor: Editor::default(),
                 settings: SettingsEditor::with_settings(settings),
                 tab: Tab::Rules,
-                status: RuntimeFeatureStatus::default(),
+                status: AppSuspensionSnapshot::default(),
             };
             let mut surface = Offscreen::new(width, 470.0, 1.0).expect("create rules surface");
             let mut context = Context::new(Theme::dark());
@@ -1037,7 +1034,7 @@ mod tests {
             editor: Editor::default(),
             settings: SettingsEditor::with_settings(settings),
             tab: Tab::Rules,
-            status: RuntimeFeatureStatus::default(),
+            status: AppSuspensionSnapshot::default(),
         };
         let mut surface = Offscreen::new(1180.0, 470.0, 1.0).expect("create rules surface");
         let mut theme = Theme::dark();
@@ -1116,7 +1113,7 @@ mod tests {
             editor: Editor::default(),
             settings: SettingsEditor::with_settings(crate::config::Settings::default()),
             tab: Tab::Setup,
-            status: RuntimeFeatureStatus::default(),
+            status: AppSuspensionSnapshot::default(),
         };
         let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("suspension settings surface");
         let mut context = Context::new(Theme::dark());
@@ -1125,7 +1122,7 @@ mod tests {
         for tab in [Tab::Setup, Tab::Rules] {
             fixture.tab = tab;
             for unsupported in [true, false] {
-                fixture.status.app_suspension.unsupported = unsupported;
+                fixture.status.unsupported = unsupported;
                 surface.invalidate();
                 context.frame(&mut surface, &mut fixture);
                 let tree = context.accessibility();

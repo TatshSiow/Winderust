@@ -1,4 +1,4 @@
-//! Ordinary Power Plan Control values shared by Policy, Control and presentation.
+//! Power Plan Control decisions, published status and command errors.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecisionState {
@@ -68,4 +68,47 @@ impl DecisionOutcome {
             competing_modes: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PowerPlanOwner {
+    OrdinaryAutomation,
+    AdaptiveProcessorPower,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ManualPowerPlanError {
+    #[error("The active power plan is managed by Adaptive Processor Power.")]
+    ManagedByAdaptive,
+    #[error("The managed Adaptive plan cannot be selected manually.")]
+    ManagedTarget,
+    #[error("Windows verified the selected power plan, but recovery is unconfirmed: {0}")]
+    ActiveRecoveryPending(String),
+    #[error("{0}")]
+    SwitchFailed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum AdaptiveProcessorPowerError {
+    #[error("{0}")]
+    Operation(String),
+    #[error("Adaptive plan cleanup failed: {0}")]
+    CleanupRetry(String),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PowerPlanStatus {
+    pub(crate) active_plan_read_error: Option<String>,
+    pub(crate) adaptive_processor_power_error: Option<AdaptiveProcessorPowerError>,
+    pub(crate) adaptive_processor_power_waiting_for_source: bool,
+    pub(crate) apply_failed: bool,
+    pub(crate) restoring_previous: bool,
+    pub(crate) rule_index: Option<usize>,
+    pub(crate) owner: Option<PowerPlanOwner>,
+    pub(crate) current_guid: Option<String>,
+    pub(crate) target_guid: Option<String>,
+    pub(crate) decision_state: Option<DecisionState>,
+    pub(crate) reason: Option<String>,
+    pub(crate) cpu_load_match: Option<ByCpuLoadMatch>,
+    pub(crate) competing_modes: Vec<QualifiedPowerPlan>,
 }

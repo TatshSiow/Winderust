@@ -1,11 +1,11 @@
 use super::SettingsEditor;
 use crate::{
     adaptive_engine_process::{RestraintIdlePause, ZoneStatus},
+    application::workspace::WorkspaceStatus,
     config::{PowerSourceProfile, Settings},
     control::priority_efficiency::AdaptiveRestraintState,
     metric_values::BottleneckState,
     runtime::automation::adaptive_engine::AdaptiveEngineProcessSnapshot,
-    runtime::automation::RuntimeStatusSnapshot,
 };
 use rust_i18n::t;
 
@@ -98,17 +98,10 @@ impl FeatureRunState {
 
 pub(crate) fn adaptive_engine_status(
     editor: &SettingsEditor,
-    runtime: &RuntimeStatusSnapshot,
-    plugged_in: Option<bool>,
+    runtime: &WorkspaceStatus,
+    current_source: Option<PowerSourceProfile>,
 ) -> FeatureStatus {
     let snapshot = &runtime.feature_status.adaptive_engine_process;
-    let current_source = plugged_in.map(|plugged_in| {
-        if plugged_in {
-            PowerSourceProfile::PluggedIn
-        } else {
-            PowerSourceProfile::OnBattery
-        }
-    });
     let saved = editor.persisted();
     let settings = if current_source.or(snapshot.source) == Some(PowerSourceProfile::OnBattery) {
         saved.battery_profile()
@@ -295,7 +288,7 @@ pub(crate) fn adaptive_engine_status(
 
 fn run_state(
     settings: &Settings,
-    runtime: &RuntimeStatusSnapshot,
+    runtime: &WorkspaceStatus,
     adaptive: Option<&AdaptiveEngineProcessSnapshot>,
     observed: Option<&AdaptiveEngineProcessSnapshot>,
 ) -> FeatureRunState {

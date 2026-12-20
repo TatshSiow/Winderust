@@ -426,9 +426,13 @@ Each of the eight configurations reached zero mutually reachable component pairs
 any returning pair as a regression against the verified integration baseline.
 
 The next slice retired the other 66 Process List findings and 24 related uses of shared
-values and power queries. The 371 remaining findings belong to Desktop (240),
-Application (124) and Host (7). Seven forbidden directions remain. Five Host native
-references count as findings outside the component graph.
+values and power queries. That left 371 findings and seven forbidden directions.
+
+The Workspace, tray and reader slice removed 200 findings, including all remaining
+Desktop dependencies on Runtime and Observation. Of the 171 remaining findings,
+106 link Application to Control. Desktop still reaches Policy (33), Windows readers
+(16) and Control (9). Host has two Policy references and five native fixture findings
+outside the component graph. Maintain zero cycles as these five directions retire.
 Recheck worker, resource and recovery ownership. Keep [performance certification](performance.md)
 separate from dependency retirement.
 

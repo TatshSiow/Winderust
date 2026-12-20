@@ -35,10 +35,7 @@ use crate::{
         io_priority::IoPriorityController,
         memory_priority::MemoryPriorityController,
         memory_trim::MemoryTrimController,
-        power_plan::{
-            ActivePlanCheckError, AdaptivePowerPlanRequest, ManualPowerPlanError,
-            PowerPlanController, PowerPlanStatus,
-        },
+        power_plan::{ActivePlanCheckError, AdaptivePowerPlanRequest, PowerPlanController},
         priority_efficiency::PriorityEfficiencyController,
         process::ControlOwner,
         process_termination::{ProcessTerminationBatchResult, ProcessTerminationController},
@@ -71,7 +68,10 @@ use crate::{
     metric_values::timer_resolution::TimerResolutionSnapshot,
     metric_values::{BottleneckSnapshot, CpuUsageSnapshot, IoUsageSnapshot},
     platform::windows::local_clock::ByTimeClock,
-    power::{AdaptivePowerDemand, AdaptivePowerProfile},
+    power::{
+        decision::{ManualPowerPlanError, PowerPlanStatus},
+        AdaptivePowerDemand, AdaptivePowerProfile,
+    },
     power_source,
     process_values::app_suspension::{AppSuspensionSnapshot, AppSuspensionStatus},
     process_values::cpu_limiter::CpuLimiterSnapshot,

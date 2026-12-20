@@ -7,6 +7,7 @@ use std::{
 };
 
 use super::*;
+use crate::power::decision::QualifiedPowerPlan;
 
 fn switch_active_verified<P: PowerPlanPlatform>(
     platform: &mut P,

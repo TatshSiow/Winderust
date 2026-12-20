@@ -1,3 +1,57 @@
+use crate::{
+    backend::{
+        dashboard_metrics::{read_system_network_counters, sample_memory_usage, DiskUsageMonitor},
+        power_source,
+    },
+    cpu::CpuUsageMonitor,
+    metric_values::{Sample, SampleTimestamp},
+    platform::windows::local_clock::local_time,
+    runtime::observations::dashboard_samples::{charging_status, DashboardHistory},
+};
+use jiff::Timestamp;
+use std::time::{Instant, SystemTime};
+#[derive(Default)]
+pub(crate) struct DashboardMetrics {
+    cpu: CpuUsageMonitor,
+    disk: DiskUsageMonitor,
+    history: DashboardHistory,
+}
+
+impl DashboardMetrics {
+    pub(crate) fn sample(&mut self) -> Sample {
+        let now = Instant::now();
+        if self.history.resumed_after_gap(now) {
+            self.cpu = CpuUsageMonitor::default();
+            self.disk = DiskUsageMonitor::default();
+        }
+        Sample {
+            captured_at: Some(SampleTimestamp {
+                instant: now,
+                wall: SystemTime::now(),
+            }),
+            charging_status: {
+                let status = power_source::read();
+                charging_status(status.plugged_in, status.charging)
+            },
+            cpu: self.cpu.sample(),
+            memory: sample_memory_usage(),
+            io: self.disk.sample(),
+            network: self.history.network(read_system_network_counters()),
+        }
+    }
+}
+
+pub(crate) fn sample_time(sample: &Sample) -> String {
+    sample
+        .captured_at
+        .and_then(|at| Timestamp::try_from(at.wall).ok())
+        .and_then(|instant| local_time(instant).ok())
+        .map_or_else(
+            || t!("common.unavailable").into_owned(),
+            |local| local.strftime("%H:%M:%S").to_string(),
+        )
+}
+
 use crate::memory_units::{capacity_label, capacity_parts};
 use crate::metric_values::MemoryUsageSnapshot;
 use rust_i18n::t;

@@ -9,8 +9,7 @@ fn inherited_rules_stay_shared_until_a_battery_row_changes() {
 
     impl App for Schedule {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            self.0
-                .by_time(ui, &mut self.1, &RuntimeStatusSnapshot::default());
+            self.0.by_time(ui, &mut self.1, &PowerStatus::default());
         }
     }
 
@@ -36,13 +35,8 @@ fn scheduled_rule_dialog_stages_only_saved_rules_for_its_source() {
     impl App for Rules {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             match self.2 {
-                Page::ByTime => self
-                    .0
-                    .by_time(ui, &mut self.1, &RuntimeStatusSnapshot::default()),
-                Page::ByCpuLoad => {
-                    self.0
-                        .by_cpu_load(ui, &mut self.1, &RuntimeStatusSnapshot::default())
-                }
+                Page::ByTime => self.0.by_time(ui, &mut self.1, &PowerStatus::default()),
+                Page::ByCpuLoad => self.0.by_cpu_load(ui, &mut self.1, &PowerStatus::default()),
                 _ => unreachable!(),
             }
         }

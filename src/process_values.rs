@@ -20,6 +20,24 @@ pub(crate) struct GpuMemorySample {
     pub(crate) shared_bytes: Option<u64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProcessCandidateInstance {
+    pub pid: u32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProcessCandidateInfo {
+    pub name: String,
+    pub image_path: PathBuf,
+    pub has_control_access: bool,
+    pub has_suspendable_instance: bool,
+    /// A Process Guard exception verified by its live or installed executable path.
+    pub guard_override: bool,
+    /// Verified live instances. Installed-only candidates can have none.
+    pub running: Vec<ProcessCandidateInstance>,
+}
+
 /// Group displayed paths without canonicalizing them or asserting executable identity.
 pub(crate) fn executable_grouping_key(path: &Path) -> Cow<'_, OsStr> {
     match path.to_str().map(normalize_path_slashes) {

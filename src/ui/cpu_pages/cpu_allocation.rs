@@ -12,7 +12,6 @@ use crate::{
         CpuAllocationPreset, CpuAllocationRule, CpuAllocationSettings, PowerSourceProfile, Settings,
     },
     cpu_topology::{CpuSelection, CpuTopology},
-    features::cpu_control::cpu_allocation::CpuAllocationSnapshot,
 };
 
 use super::super::{
@@ -74,7 +73,7 @@ impl Editor {
         ui: &mut Ui<'_>,
         settings: &mut SettingsEditor,
         hard: bool,
-        status: &CpuAllocationSnapshot,
+        exclusions: &[String],
     ) {
         let (label, help) = if hard {
             (
@@ -98,7 +97,7 @@ impl Editor {
             query.matches(rule.selector.value())
         });
         let (edit, remove) =
-            allocation_rule_table(ui, settings, matching_rows, status, topology, hard);
+            allocation_rule_table(ui, settings, matching_rows, exclusions, topology, hard);
         let power_source = settings.selected_power_source();
         if let Some(AllocationRowEdit { index, scope }) = edit {
             self.allocation_edit = Some(AllocationEdit {
@@ -161,7 +160,7 @@ fn allocation_rule_table(
     ui: &mut Ui<'_>,
     settings: &mut SettingsEditor,
     rows: TableRows,
-    status: &CpuAllocationSnapshot,
+    exclusions: &[String],
     topology: Option<&CpuTopology>,
     hard: bool,
 ) -> (Option<AllocationRowEdit>, Option<usize>) {
@@ -196,7 +195,7 @@ fn allocation_rule_table(
         })
         .unwrap_or_default();
     let unavailable = |rule: &CpuAllocationRule| {
-        status.auto_excluded_processes.iter().any(|path| {
+        exclusions.iter().any(|path| {
             rule.selector
                 .matches_path(std::path::Path::new(path), &executable_identity())
         })
@@ -651,8 +650,7 @@ mod tests {
         struct Fixture(Editor, SettingsEditor, bool);
         impl App for Fixture {
             fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.0
-                    .allocation(ui, &mut self.1, self.2, &CpuAllocationSnapshot::default());
+                self.0.allocation(ui, &mut self.1, self.2, &[]);
             }
         }
 

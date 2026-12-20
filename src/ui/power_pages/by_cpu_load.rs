@@ -2,11 +2,10 @@ use cpui::Ui;
 use rust_i18n::t;
 
 use crate::{
-    application::SettingsEditor,
+    application::{workspace::PowerStatus, SettingsEditor},
     config::{ByCpuLoadRule, ByCpuLoadStability, CpuLoadPercent, CpuUsageComparison},
     power::decision::DecisionState,
     power::PowerPlan,
-    runtime::automation::RuntimeStatusSnapshot,
     ui::{
         inputs::{restrict_unsigned, slider_stepper},
         widgets::{rule_editor_body_height, rule_editor_tabs, setting_row, toggle_card},
@@ -23,7 +22,7 @@ impl Editor {
         &mut self,
         ui: &mut Ui<'_>,
         settings: &mut SettingsEditor,
-        status: &RuntimeStatusSnapshot,
+        status: &PowerStatus,
     ) {
         let mut enabled = settings.by_cpu_load.enabled;
         toggle_card(

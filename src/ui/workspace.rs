@@ -20,24 +20,20 @@ use crate::application::settings::SettingsResult;
 use crate::application::SettingsEditor;
 use crate::application::{
     feature_status::power_plan::PowerProfileStatus,
-    process_list_values::commands::{suspended_instances, Commands as ProcessCommands},
+    workspace::{Session, WorkspaceStatus},
 };
-use crate::backend::crash_recovery::RecoveryClient;
-use crate::backend::power_source;
 use crate::backend::tray::{FeatureScope, MenuAction};
 use crate::config::{AppThemeMode, KeyboardShortcut, PowerSourceProfile, Settings, ShortcutAction};
 use crate::metric_values::interrupt_timing::InterruptTimingError;
-use crate::runtime::automation::{RuntimeHandle, RuntimeStatusSnapshot};
 use cpui::accesskit::Role;
 use cpui::{
     App, AppControl, Appearance, Color, CursorIcon, FileDialog, FileDialogOutcome, Font, IconName,
     Key, KeyCode, Mods, Motion, Options, Response, Shortcut, Sizing, Tone, Ui, Window,
 };
 use rust_i18n::t;
-use std::{
-    io,
-    sync::{Arc, Mutex},
-};
+use std::io;
+#[cfg(test)]
+use std::sync::Arc;
 
 mod exit;
 use exit::{ExitAction, Shutdown, EXIT_DIALOG};
@@ -77,9 +73,9 @@ fn report_restore_listener(listener: io::Result<()>, startup_warnings: &mut Vec<
 pub(crate) fn run_workspace(
     settings: SettingsEditor,
     mut startup_warnings: Vec<String>,
-    runtime: Arc<RuntimeHandle>,
+    session: Session,
     start_restore_listener: impl FnOnce() -> io::Result<()>,
-    recovery_client: Arc<Mutex<RecoveryClient>>,
+
     report_effective_mode_unregister_error: fn(u32),
     report_unobserved_capture: fn(&InterruptTimingError),
 ) -> Result<(), cpui::Error> {
@@ -98,9 +94,8 @@ pub(crate) fn run_workspace(
         options,
         Workspace::new(
             settings,
-            runtime,
+            session,
             startup_warnings,
-            Some(recovery_client),
             report_effective_mode_unregister_error,
             report_unobserved_capture,
         ),
@@ -110,28 +105,23 @@ pub(crate) fn run_workspace(
 impl Workspace {
     fn new(
         settings: SettingsEditor,
-        runtime: Arc<RuntimeHandle>,
+        session: Session,
         warnings: Vec<String>,
-        recovery_client: Option<Arc<Mutex<RecoveryClient>>>,
+
         report_effective_mode_unregister_error: fn(u32),
         report_unobserved_capture: fn(&InterruptTimingError),
     ) -> Self {
-        let session_runtime = Arc::downgrade(&runtime);
+        let request_end = session.session_end_callback();
         Self {
             settings,
-            runtime,
+            session,
             pending_toasts: warnings
                 .into_iter()
                 .map(|warning| (Tone::Warning, warning))
                 .collect(),
             shortcut_toast: None,
-            recovery_client,
             shutdown: None,
-            lifecycle: lifecycle::Lifecycle::new(move || {
-                if let Some(runtime) = session_runtime.upgrade() {
-                    runtime.request_session_end();
-                }
-            }),
+            lifecycle: lifecycle::Lifecycle::new(request_end),
             reader: ReaderState::Parked,
             metrics_reader: ReaderState::Parked,
             dashboard: dashboard::Dashboard::default(),
@@ -148,7 +138,7 @@ impl Workspace {
             interrupt_timing: interrupt_timing::Editor::new(report_unobserved_capture),
             power_pages: power_pages::Editor::default(),
             priority: priority_pages::Editor::default(),
-            status: RuntimeStatusSnapshot::default(),
+            status: WorkspaceStatus::default(),
             auto_exclusion_generation: 0,
             auto_exclusion_waker_installed: false,
             auto_exclusion_error: None,
@@ -165,10 +155,10 @@ impl Workspace {
 
 struct Workspace {
     settings: SettingsEditor,
-    runtime: Arc<RuntimeHandle>,
+    session: Session,
     pending_toasts: Vec<(Tone, String)>,
     shortcut_toast: Option<(Tone, String)>,
-    recovery_client: Option<Arc<Mutex<RecoveryClient>>>,
+
     shutdown: Option<Shutdown>,
     lifecycle: lifecycle::Lifecycle,
     reader: ReaderState,
@@ -185,7 +175,7 @@ struct Workspace {
     interrupt_timing: interrupt_timing::Editor,
     power_pages: power_pages::Editor,
     priority: priority_pages::Editor,
-    status: RuntimeStatusSnapshot,
+    status: WorkspaceStatus,
     auto_exclusion_generation: u64,
     auto_exclusion_waker_installed: bool,
     auto_exclusion_error: Option<String>,
@@ -205,7 +195,7 @@ impl App for Workspace {
         }
         let window_events = self.refresh(ui);
         self.settings_pages.update(ui, &mut self.settings);
-        self.power_pages.update(ui, &self.status.power_plan_status);
+        self.power_pages.update(ui, &self.status.power.plan);
         self.interrupt_timing.poll(ui);
         self.watchdog.poll_actions(ui);
         self.processes.poll_action(ui);
@@ -227,7 +217,7 @@ impl App for Workspace {
     }
 
     fn update(&mut self, app: &mut AppControl<'_>) {
-        if self.runtime.session_ending() {
+        if self.session.session_ending() {
             app.quit();
             return;
         }
@@ -236,8 +226,7 @@ impl App for Workspace {
         }
         if !self.auto_exclusion_waker_installed {
             let waker = app.waker();
-            self.runtime
-                .set_auto_exclusion_wake(Arc::new(move || waker.wake()));
+            self.session.watch_exclusions(move || waker.wake());
             self.auto_exclusion_waker_installed = true;
         }
         self.settings_pages
@@ -524,7 +513,7 @@ impl Workspace {
         if crate::application::diagnostics::take_write_warning() {
             notifications::warning(ui, t!("status.diagnostic_log_unavailable"));
         }
-        if let Some(snapshot) = self.runtime.status_snapshot_since(self.status.generation) {
+        if let Some(snapshot) = self.session.status_since(self.status.generation) {
             self.record_runtime_status(snapshot);
         }
         let request = if self.page == Page::Dashboard {
@@ -544,10 +533,7 @@ impl Workspace {
                 generation: self.status.generation,
             }
         };
-        match self
-            .reader
-            .refresh(ui, request, Some(Arc::downgrade(&self.runtime)))
-        {
+        match self.reader.refresh(ui, request, Some(&self.session)) {
             Some(Reading::Dashboard(processes)) => self.processes.record(processes),
             Some(Reading::DashboardRows(snapshot)) => self.processes.record(Ok(snapshot)),
             Some(Reading::DashboardGpuMemory(memory)) => {
@@ -559,11 +545,11 @@ impl Workspace {
     }
 
     fn apply_auto_exclusions(&mut self) {
-        if let Some(patch) = self
-            .runtime
-            .take_auto_exclusion_patch_since(&mut self.auto_exclusion_generation)
+        if let Some(result) = self
+            .session
+            .apply_exclusions(&mut self.settings, &mut self.auto_exclusion_generation)
         {
-            match self.settings.apply_auto_exclusion_patch(&patch) {
+            match result {
                 Ok(changed) => {
                     self.auto_exclusion_error = None;
                     if changed {
@@ -571,7 +557,6 @@ impl Workspace {
                     }
                 }
                 Err(error) => {
-                    self.runtime.requeue_auto_exclusion_patch(patch);
                     let error = error.to_string();
                     if self.auto_exclusion_error.as_ref() != Some(&error) {
                         self.pending_toasts.push((Tone::Danger, error.clone()));
@@ -589,7 +574,7 @@ impl Workspace {
         self.power_pages.invalidate_catalog();
     }
 
-    fn record_runtime_status(&mut self, snapshot: RuntimeStatusSnapshot) {
+    fn record_runtime_status(&mut self, snapshot: WorkspaceStatus) {
         if snapshot.appearance_change_generation != self.status.appearance_change_generation {
             self.settings_pages.invalidate_appearance();
         }
@@ -598,8 +583,8 @@ impl Workspace {
                 self.pending_toasts.push((Tone::Danger, error.clone()));
             }
         }
-        let power_error = &snapshot.power_plan_status.adaptive_processor_power_error;
-        if power_error != &self.status.power_plan_status.adaptive_processor_power_error {
+        let power_error = &snapshot.power.plan.adaptive_processor_power_error;
+        if power_error != &self.status.power.plan.adaptive_processor_power_error {
             if let Some(error) = power_error {
                 use crate::application::feature_status::power_plan::adaptive_error_message;
 
@@ -866,10 +851,10 @@ impl Workspace {
                     .view(ui, self.settings_pages.contrast_theme_active);
                 let plan = self
                     .power_pages
-                    .current_plan_label(ui, &self.status.power_plan_status);
+                    .current_plan_label(ui, &self.status.power.plan);
                 if self
                     .dashboard
-                    .status_cards(ui, &plan, self.status.action_log_entries.last())
+                    .status_cards(ui, &plan, self.status.log.entries.last())
                 {
                     self.navigate(Page::ActionLog);
                     self.action_log.open_from_status(None);
@@ -877,8 +862,8 @@ impl Workspace {
                 }
                 if let Some(path) = self.processes.view(
                     ui,
-                    ProcessCommands::new(&self.runtime),
-                    suspended_instances(&self.status.feature_status),
+                    self.session.process_commands(),
+                    self.status.suspended_instances(),
                     &mut self.settings,
                 ) {
                     self.priority.open_at_launch(path);
@@ -887,7 +872,9 @@ impl Workspace {
                 }
             }
             Page::ActionLog => {
-                let action = self.action_log.view(ui, &self.status, &mut self.settings);
+                let action = self
+                    .action_log
+                    .view(ui, &self.status.log, &mut self.settings);
                 self.handle_log_action(ui, action);
             }
             Page::AdaptiveProcessorPower if self.adaptive_processor_power.presets_selected() => {
@@ -914,7 +901,7 @@ impl Workspace {
                                     ui,
                                     &self.settings,
                                     &self.status,
-                                    crate::backend::power_source::is_plugged_in(),
+                                    PowerProfileStatus::current_source(),
                                 )
                             });
                         if view_log {
@@ -954,8 +941,8 @@ impl Workspace {
                         ui,
                         self.page,
                         &mut self.settings,
-                        Some(&self.runtime),
-                        &self.status.feature_status,
+                        Some(self.session.watchdog()),
+                        self.status.watchdog(),
                     ),
                     Page::SettingsHome if self.page == Page::ExperimentalFeatures => {
                         settings_pages::experimental(
@@ -988,17 +975,12 @@ impl Workspace {
                                     ui,
                                     self.page,
                                     &mut self.settings,
-                                    &self.runtime,
-                                    &self.status,
+                                    self.session.manual_switch(),
+                                    &self.status.power,
                                 )
                             {
-                                let source = if crate::backend::power_source::is_plugged_in()
-                                    == Some(false)
-                                {
-                                    PowerSourceProfile::OnBattery
-                                } else {
-                                    PowerSourceProfile::PluggedIn
-                                };
+                                let source = PowerProfileStatus::current_source()
+                                    .unwrap_or(PowerSourceProfile::PluggedIn);
                                 self.settings.select_power_source(source);
                                 self.navigate(Page::AdaptiveProcessorPower);
                             }
@@ -1013,7 +995,7 @@ impl Workspace {
                             ui,
                             self.page,
                             &mut self.settings,
-                            &self.status.feature_status,
+                            self.status.timer_resolution(),
                         )
                     }
                     _ => {}
@@ -1239,11 +1221,13 @@ impl Workspace {
         let saved = self.settings.persisted();
         let (command, enabled) = if let Some(page) = action.page() {
             let (scope, config) = if page.supports_power_source_profiles() {
-                match power_source::is_plugged_in() {
-                    Some(true) => (FeatureScope::Profile(PowerSourceProfile::PluggedIn), saved),
-                    Some(false) => (
-                        FeatureScope::Profile(PowerSourceProfile::OnBattery),
-                        saved.battery_profile(),
+                match PowerProfileStatus::current_source() {
+                    Some(profile) => (
+                        FeatureScope::Profile(profile),
+                        match profile {
+                            PowerSourceProfile::PluggedIn => saved,
+                            PowerSourceProfile::OnBattery => saved.battery_profile(),
+                        },
                     ),
                     None => {
                         self.shortcut_toast = Some((
@@ -1425,8 +1409,7 @@ impl Workspace {
     }
 
     fn publish_settings(&mut self) {
-        self.runtime
-            .replace_settings(&self.settings.runtime_settings_snapshot());
+        self.session.publish(&mut self.settings);
         self.lifecycle.settings_changed();
     }
 
@@ -1575,7 +1558,7 @@ impl Workspace {
     fn handle_log_action(&mut self, ui: &mut Ui<'_>, action: Option<action_log::Action>) {
         match action {
             Some(action_log::Action::Clear) => {
-                self.runtime.clear_action_log();
+                self.session.clear_action_log();
                 notifications::success(ui, &t!("action_log.cleared"));
             }
             Some(action_log::Action::Export(entries)) => {
@@ -1595,7 +1578,10 @@ impl Workspace {
     }
 
     fn tuning_review(&mut self, ui: &mut Ui<'_>) {
-        if self.advanced_power_plan.review_dialog(ui, &self.status) {
+        if self
+            .advanced_power_plan
+            .review_dialog(ui, &self.status.power.plan)
+        {
             let exit = std::mem::take(&mut self.exit_after_tuning_review);
             self.finish_save(ui, exit, true);
         } else if !advanced_power_plan::review_open(ui)
@@ -1759,14 +1745,14 @@ mod tests {
                 .set_shortcut(ShortcutAction::KeepRunning, Some(chord.clone()), &[])
                 .unwrap();
         });
-        let runtime = Arc::new(RuntimeHandle::start(&editor.runtime_settings_snapshot()));
+        let runtime = Session::for_test(&mut editor);
         let mut test = Harness::with(
             Setup::new()
                 .size(560, 470)
                 .theme(cpui::Theme::dark())
                 .fonts(cpui::FontSet::default()),
             Fixture(
-                Workspace::new(editor, runtime, Vec::new(), None, |_| {}, |_| {}),
+                Workspace::new(editor, runtime, Vec::new(), |_| {}, |_| {}),
                 false,
                 false,
                 String::new(),
@@ -2018,15 +2004,8 @@ mod tests {
         let mut saved = Settings::default();
         saved.general.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
-        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-        let mut app = Fixture(Workspace::new(
-            settings,
-            runtime,
-            vec![],
-            None,
-            |_| {},
-            |_| {},
-        ));
+        let runtime = Session::for_test(&mut settings);
+        let mut app = Fixture(Workspace::new(settings, runtime, vec![], |_| {}, |_| {}));
         let update_label = t!("about.update_available");
         for (width, mut theme) in [(560.0, cpui::Theme::dark()), (1440.0, cpui::Theme::light())] {
             let mut window = cpui::Offscreen::new(width, 470.0, 1.0).expect("title bar surface");
@@ -2208,8 +2187,8 @@ mod tests {
             saved.general.enabled = false;
             saved.general.language = language;
             let mut settings = SettingsEditor::with_memory_storage(saved);
-            let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-            let workspace = Workspace::new(settings, runtime, Vec::new(), None, |_| {}, |_| {});
+            let runtime = Session::for_test(&mut settings);
+            let workspace = Workspace::new(settings, runtime, Vec::new(), |_| {}, |_| {});
             let mut test = Harness::new(Export(workspace, None));
             test.ctx.set_locale(crate::ui::locale(language));
 
@@ -2261,15 +2240,8 @@ mod tests {
             .split_once('\n')
             .expect("TOML error includes details");
 
-        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-        let workspace = Workspace::new(
-            settings,
-            runtime,
-            vec![warning.clone()],
-            None,
-            |_| {},
-            |_| {},
-        );
+        let runtime = Session::for_test(&mut settings);
+        let workspace = Workspace::new(settings, runtime, vec![warning.clone()], |_| {}, |_| {});
         let mut app = Visible(workspace, false);
         let mut theme = cpui::Theme::dark();
         theme.motion = 0.0;
@@ -2328,42 +2300,36 @@ mod tests {
 
     #[test]
     fn runtime_failures_show_once_and_survive_status_updates() {
-        use crate::control::power_plan::{AdaptiveProcessorPowerError, PowerPlanStatus};
+        use crate::power::decision::{AdaptiveProcessorPowerError, PowerPlanStatus};
 
         let mut saved = Settings::default();
         saved.general.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
-        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-        let mut workspace = Workspace::new(settings, runtime, Vec::new(), None, |_| {}, |_| {});
+        let runtime = Session::for_test(&mut settings);
+        let mut workspace = Workspace::new(settings, runtime, Vec::new(), |_| {}, |_| {});
         let error = "Background automation worker stopped";
         let cleanup_error = "Could not restore the previous plan";
-        let failure = RuntimeStatusSnapshot {
-            generation: 1,
-            worker_error: Some(error.into()),
-            power_plan_status: Arc::new(PowerPlanStatus {
-                adaptive_processor_power_error: Some(AdaptiveProcessorPowerError::CleanupRetry(
-                    cleanup_error.into(),
-                )),
-                ..Default::default()
-            }),
-            ..RuntimeStatusSnapshot::default()
-        };
-
-        workspace.record_runtime_status(failure.clone());
-        workspace.record_runtime_status(RuntimeStatusSnapshot {
-            generation: 2,
-            ..failure
+        let mut failure = WorkspaceStatus::default();
+        failure.generation = 1;
+        failure.worker_error = Some(error.into());
+        failure.power.plan = Arc::new(PowerPlanStatus {
+            adaptive_processor_power_error: Some(AdaptiveProcessorPowerError::CleanupRetry(
+                cleanup_error.into(),
+            )),
+            ..Default::default()
         });
+        workspace.record_runtime_status(failure.clone());
+        failure.generation = 2;
+        workspace.record_runtime_status(failure);
         assert_eq!(workspace.pending_toasts.len(), 2);
         assert_eq!(workspace.pending_toasts[0], (Tone::Danger, error.into()));
         assert_eq!(workspace.pending_toasts[1].0, Tone::Danger);
         assert!(workspace.pending_toasts[1].1.contains(cleanup_error));
         assert_eq!(workspace.status.worker_error.as_deref(), Some(error));
 
-        workspace.record_runtime_status(RuntimeStatusSnapshot {
-            generation: 3,
-            ..RuntimeStatusSnapshot::default()
-        });
+        let mut recovered = WorkspaceStatus::default();
+        recovered.generation = 3;
+        workspace.record_runtime_status(recovered);
         assert_eq!(workspace.pending_toasts.len(), 2);
         assert_eq!(workspace.status.generation, 3);
         assert!(workspace.status.worker_error.is_none());
@@ -2479,12 +2445,11 @@ mod tests {
         saved.resource_thresholds.enabled = true;
         saved.keep_running.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
-        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let runtime = Session::for_test(&mut settings);
         let mut app = Sidebar(Workspace::new(
             settings,
             runtime,
             Vec::new(),
-            None,
             |_| {},
             |_| {},
         ));
@@ -2559,12 +2524,11 @@ mod tests {
         saved.resource_thresholds.enabled = true;
         saved.keep_running.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
-        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let runtime = Session::for_test(&mut settings);
         let mut app = Links(Workspace::new(
             settings,
             runtime,
             Vec::new(),
-            None,
             |_| {},
             |_| {},
         ));
@@ -2671,9 +2635,9 @@ mod tests {
             let mut saved = Settings::default();
             saved.general.enabled = false;
             let mut settings = SettingsEditor::with_settings(saved);
-            let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+            let runtime = Session::for_test(&mut settings);
             let mut app = Notice(
-                Workspace::new(settings, runtime, vec![], None, |_| {}, |_| {}),
+                Workspace::new(settings, runtime, vec![], |_| {}, |_| {}),
                 true,
             );
             let mut theme = cpui::Theme::dark();
@@ -2830,12 +2794,11 @@ mod tests {
         saved.general.show_feature_status_on_cards = true;
         let mut settings = SettingsEditor::with_memory_storage(saved);
         settings.edit_global(|draft| draft.general.show_feature_status_on_cards = false);
-        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let runtime = Session::for_test(&mut settings);
         let mut app = ExitPrompt(Workspace::new(
             settings,
             runtime,
             Vec::new(),
-            None,
             |_| {},
             |_| {},
         ));
@@ -2904,12 +2867,11 @@ mod tests {
             if action != ExitAction::Exit {
                 settings.edit_global(|draft| draft.general.show_feature_status_on_cards = false);
             }
-            let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+            let runtime = Session::for_test(&mut settings);
             let mut app = ExitPrompt(Workspace::new(
                 settings,
                 runtime,
                 Vec::new(),
-                None,
                 |_| {},
                 |_| {},
             ));
@@ -3011,8 +2973,8 @@ mod tests {
         let mut saved = Settings::default();
         saved.general.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
-        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-        let mut workspace = Workspace::new(settings, runtime, Vec::new(), None, |_| {}, |_| {});
+        let runtime = Session::for_test(&mut settings);
+        let mut workspace = Workspace::new(settings, runtime, Vec::new(), |_| {}, |_| {});
         let (finished, done) = mpsc::channel();
         workspace.shutdown = Some(Shutdown::Restoring {
             done,
@@ -3043,8 +3005,8 @@ mod tests {
         saved.general.enabled = false;
         saved.general.language = language;
         let mut settings = SettingsEditor::with_settings(saved);
-        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
-        let mut workspace = Workspace::new(settings, runtime, Vec::new(), None, |_| {}, |_| {});
+        let runtime = Session::for_test(&mut settings);
+        let mut workspace = Workspace::new(settings, runtime, Vec::new(), |_| {}, |_| {});
         let (finished, done) = mpsc::channel();
         workspace.shutdown = Some(Shutdown::Restoring {
             done,
@@ -3111,10 +3073,10 @@ mod tests {
         let mut saved = Settings::default();
         saved.general.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
-        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let runtime = Session::for_test(&mut settings);
         settings.edit_global(|draft| draft.general.show_feature_status_on_cards = false);
         let tuning = advanced_power_plan::Editor::with_pending_fixture();
-        let mut workspace = Workspace::new(settings, runtime, Vec::new(), None, |_| {}, |_| {});
+        let mut workspace = Workspace::new(settings, runtime, Vec::new(), |_| {}, |_| {});
         workspace.reader = ReaderState::Unavailable;
         workspace.metrics_reader = ReaderState::Unavailable;
         workspace.advanced_power_plan = tuning;
@@ -3186,8 +3148,8 @@ mod tests {
             .map(|index| new_app_suspension_rule(format!(r"C:\Apps\Fixture{index}.exe").into()))
             .collect();
         let mut editor = SettingsEditor::with_settings(saved);
-        let runtime = Arc::new(RuntimeHandle::start(&editor.runtime_settings_snapshot()));
-        let mut workspace = Workspace::new(editor, runtime, Vec::new(), None, |_| {}, |_| {});
+        let runtime = Session::for_test(&mut editor);
+        let mut workspace = Workspace::new(editor, runtime, Vec::new(), |_| {}, |_| {});
         workspace.reader = ReaderState::Unavailable;
         workspace.metrics_reader = ReaderState::Unavailable;
         workspace.navigate(Page::AppSuspension);
@@ -3357,9 +3319,9 @@ mod tests {
         let mut saved = Settings::default();
         saved.general.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
-        let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+        let runtime = Session::for_test(&mut settings);
         let mut fixture = Header(
-            Workspace::new(settings, runtime, Vec::new(), None, |_| {}, |_| {}),
+            Workspace::new(settings, runtime, Vec::new(), |_| {}, |_| {}),
             false,
         );
         let profile_label = t!("power_source.editing_profile");
@@ -3484,12 +3446,11 @@ mod tests {
         let name = t!("adaptive_engine.preset_name");
         for width in [560.0, 1280.0] {
             let mut settings = SettingsEditor::with_settings(saved.clone());
-            let runtime = Arc::new(RuntimeHandle::start(&settings.runtime_settings_snapshot()));
+            let runtime = Session::for_test(&mut settings);
             let mut app = Content(Workspace::new(
                 settings,
                 runtime,
                 Vec::new(),
-                None,
                 |_| {},
                 |_| {},
             ));
@@ -3628,9 +3589,8 @@ mod tests {
         saved.advanced.show_advanced_controls = true;
         saved.keep_running.enabled = true;
         let mut editor = SettingsEditor::with_settings(saved);
-        let runtime = Arc::new(RuntimeHandle::start(&editor.runtime_settings_snapshot()));
-        let mut workspace =
-            Workspace::new(editor, runtime.clone(), Vec::new(), None, |_| {}, |_| {});
+        let runtime = Session::for_test(&mut editor);
+        let mut workspace = Workspace::new(editor, runtime.clone(), Vec::new(), |_| {}, |_| {});
         workspace.reader = ReaderState::Unavailable;
         workspace.metrics_reader = ReaderState::Unavailable;
         let latest_entry = ActionLogEntry {
@@ -3643,7 +3603,7 @@ mod tests {
             result: ActionLogResult::Applied,
             reason: "Applied fixture rule".into(),
         };
-        workspace.status.action_log_entries = Arc::from([
+        workspace.status.log.entries = Arc::from([
             ActionLogEntry {
                 sequence: 1,
                 reason: "Older fixture rule".into(),
@@ -3651,11 +3611,10 @@ mod tests {
             },
             latest_entry,
         ]);
-        let plan_status = Arc::make_mut(&mut workspace.status.power_plan_status);
+        let plan_status = Arc::make_mut(&mut workspace.status.power.plan);
         plan_status.current_guid = Some("adaptive-fixture".into());
         plan_status.target_guid = Some("adaptive-fixture".into());
-        plan_status.owner =
-            Some(crate::control::power_plan::PowerPlanOwner::AdaptiveProcessorPower);
+        plan_status.owner = Some(crate::power::decision::PowerPlanOwner::AdaptiveProcessorPower);
         workspace.processes.record(process_list::grouped_fixture());
         let mut content = Content(workspace);
         let column_bounds = |context: &cpui::Context, label: &str| {

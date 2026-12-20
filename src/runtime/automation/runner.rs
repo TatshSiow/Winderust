@@ -21,7 +21,7 @@ use crate::{
             IoPriorityApplyOutcome, IoPriorityClaim, IoPriorityPreservation,
             IoPriorityReleaseSummary,
         },
-        power_plan::{AdaptiveProcessorPowerError, RestraintCoreParking},
+        power_plan::RestraintCoreParking,
         priority_efficiency::{
             AdaptiveRestraintProcess, AdaptiveRestraintState, PriorityEfficiencyReleaseSummary,
             ProcessPropertyApplyOutcome,
@@ -30,6 +30,7 @@ use crate::{
     },
     features::cpu_control::cpu_limiter::{has_affinity_rules, has_duty_cycle_limits},
     foreground::{list_process_ids, process_count_label, ProcessInfo},
+    power::decision::AdaptiveProcessorPowerError,
 };
 use std::{collections::BTreeSet, path::PathBuf};
 

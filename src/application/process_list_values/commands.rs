@@ -8,7 +8,7 @@ use crate::{
     config::{ProcessGuardSettings, ProcessListSettings},
     foreground,
     process_values::ProcessInfo,
-    runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
+    runtime::automation::RuntimeHandle,
 };
 
 pub(crate) struct Selection {
@@ -177,10 +177,6 @@ impl<'a> Commands<'a> {
                 .into_process_list_result()
         }
     }
-}
-
-pub(crate) fn suspended_instances(status: &RuntimeFeatureStatus) -> &[(u32, u64)] {
-    &status.app_suspension.suspended_process_instances
 }
 
 fn stop(

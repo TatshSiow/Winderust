@@ -27,7 +27,9 @@ use crate::{
         process::{image_path, ProcessImagePathError},
         token_user_sid, TokenUserStorage,
     },
-    process_values::{executable_grouping_key, ProcessCpuSample},
+    process_values::{
+        executable_grouping_key, ProcessCandidateInfo, ProcessCandidateInstance, ProcessCpuSample,
+    },
     win_util::WinHandle,
 };
 
@@ -544,25 +546,7 @@ pub(crate) fn system_windows_directory() -> Result<PathBuf, u32> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProcessCandidateInstance {
-    pub pid: u32,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProcessCandidateInfo {
-    pub name: String,
-    pub image_path: PathBuf,
-    pub has_control_access: bool,
-    pub has_suspendable_instance: bool,
-    /// A Process Guard exception verified by its live or installed executable path.
-    pub guard_override: bool,
-    /// Verified live instances. Installed-only candidates can have none.
-    pub running: Vec<ProcessCandidateInstance>,
-}
-
-pub fn list_process_candidates(
+pub(crate) fn list_process_candidates(
     allow_guard_path: impl Fn(&str) -> bool,
 ) -> Result<Vec<ProcessCandidateInfo>, String> {
     let current_pid = std::process::id();

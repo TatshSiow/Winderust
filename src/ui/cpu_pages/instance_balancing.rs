@@ -3,10 +3,9 @@ use cpui::{Align, TableColumn, Ui};
 use rust_i18n::t;
 
 use crate::{
-    application::{process_rules::instance_balancing_status, SettingsEditor},
+    application::{workspace::WorkspaceStatus, SettingsEditor},
     config::executable_validation::validate_path,
     config::{ExecutableSelector, InstanceBalancingRule},
-    runtime::automation::InstanceBalancingSnapshot,
 };
 
 use super::super::{
@@ -26,7 +25,7 @@ impl Editor {
         &mut self,
         ui: &mut Ui<'_>,
         settings: &mut SettingsEditor,
-        status: &InstanceBalancingSnapshot,
+        status: &WorkspaceStatus,
     ) {
         let master_enabled =
             settings.persisted().general.enabled && settings.persisted().instance_balancing.enabled;
@@ -66,25 +65,17 @@ impl Editor {
             let rule = &rules[index];
             match column {
                 0 => TableSortKey::number(rule.enabled),
-                1 => TableSortKey::text(t!(instance_balancing_status(
-                    master_enabled && rule.enabled,
-                    status.rule_result(rule)
-                ))),
+                1 => TableSortKey::text(t!(status.balancing_rule(rule, master_enabled).label)),
                 2 => TableSortKey::target(&rule.selector),
                 _ => TableSortKey::Empty,
             }
         });
         app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
             let rule = &settings.global().instance_balancing.rules[index];
-            let result = status.rule_result(rule);
-            let enabled = master_enabled && rule.enabled;
-            let key = instance_balancing_status(enabled, result);
-            let detail = result
-                .filter(|_| enabled)
-                .map_or_else(String::new, |(_, detail)| detail.message(&[]));
+            let state = status.balancing_rule(rule, master_enabled);
             let mut checked = rule.enabled;
             row.cell(|ui| rule_enabled(ui, &mut checked));
-            row.cell(|ui| status_badge(ui, key, &detail));
+            row.cell(|ui| status_badge(ui, state.label, &state.detail()));
             row.cell(|ui| icons.target(ui, &rule.selector));
             let (edit, delete) = row.cell(rule_actions);
             if edit {

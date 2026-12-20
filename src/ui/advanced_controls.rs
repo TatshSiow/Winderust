@@ -11,7 +11,6 @@ use crate::{
     },
     config::PowerSourceProfile,
     metric_values::timer_resolution::{format_resolution_ms, TimerResolutionSnapshot},
-    runtime::automation::RuntimeFeatureStatus,
     ui::inputs::{restrict, InputFormat},
 };
 
@@ -42,10 +41,10 @@ impl Editor {
         ui: &mut Ui<'_>,
         page: Page,
         settings: &mut SettingsEditor,
-        status: &RuntimeFeatureStatus,
+        status: &TimerResolutionSnapshot,
     ) {
         match page {
-            Page::TimerResolution => self.timer_resolution(ui, settings, &status.timer_resolution),
+            Page::TimerResolution => self.timer_resolution(ui, settings, status),
             Page::Win32PrioritySeparation => self.priority.view(ui),
             _ => unreachable!("only Advanced Controls feature pages reach the editor"),
         }

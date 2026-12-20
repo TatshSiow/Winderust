@@ -12,7 +12,9 @@ use cpui::{Align, IconName, TableColumn, Ui, Waker};
 use rust_i18n::t;
 
 use crate::{
-    application::{diagnostics, navigation::Page, process_rules, SettingsEditor},
+    application::{
+        diagnostics, navigation::Page, process_rules, workspace::PowerStatus, SettingsEditor,
+    },
     config::{ByFocusSettings, ByRunningAppSettings, ExecutableSelector, ProcessGuardSettings},
     features::power_plan_control::by_running_app::{
         preview_matches, rule_name, ByRunningAppPreview, ByRunningAppPreviewMatch,
@@ -20,7 +22,6 @@ use crate::{
     power::decision::DecisionState,
     power::PowerPlan,
     rules::decision_engine::matching_by_focus_rules,
-    runtime::automation::RuntimeStatusSnapshot,
     ui::{
         job::{refresh_due, Job},
         notifications,
@@ -46,7 +47,7 @@ impl Editor {
         ui: &mut Ui<'_>,
         page: Page,
         settings: &mut SettingsEditor,
-        status: &RuntimeStatusSnapshot,
+        status: &PowerStatus,
     ) {
         let focus = page == Page::ByFocus;
         let (enable_key, enable_help) = if focus {

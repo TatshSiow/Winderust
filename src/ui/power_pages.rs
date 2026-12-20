@@ -1,8 +1,4 @@
-use std::{
-    borrow::Cow,
-    ops::RangeInclusive,
-    sync::mpsc::{Receiver, TryRecvError},
-};
+use std::{borrow::Cow, ops::RangeInclusive};
 
 use cpui::{Align, IconName, TableColumn, Tone, Ui};
 use rust_i18n::t;
@@ -13,19 +9,18 @@ use crate::{
         feature_status::power_plan::{
             automation_detail, current_plan_guid, current_plan_name,
             managed_by_adaptive_processor_power, power_rule_status, runtime_rule_index_in_draft,
-            PlanQuery,
+            ManualSwitch, PendingSwitch, PlanQuery,
         },
         navigation::Page,
+        workspace::PowerStatus,
         SettingsEditor,
     },
     config::{
         ByCpuLoadRule, ByFocusRule, ByRunningAppRule, ByTimeRule, PowerSourceProfile, Settings,
         CHECK_INTERVAL_MAX_MS, CHECK_INTERVAL_MIN_MS,
     },
-    control::power_plan::{ManualPowerPlanError, PowerPlanStatus},
-    power::decision::DecisionState,
+    power::decision::{DecisionState, PowerPlanStatus},
     power::{plan::ADAPTIVE_PLAN_NAME, PowerPlan},
-    runtime::automation::{RuntimeCommandError, RuntimeHandle, RuntimeStatusSnapshot},
 };
 
 use super::{
@@ -70,7 +65,7 @@ pub(super) struct Editor {
     loading_failed: bool,
     window_focused: bool,
     checked_active_guid: Option<String>,
-    switching: Option<Receiver<Result<(), RuntimeCommandError>>>,
+    switching: Option<PendingSwitch>,
     active_plan_error: Observed,
     automation_error: Observed,
     executable: PathField,
@@ -119,7 +114,7 @@ impl Editor {
                 self.invalidate_catalog();
             }
         }
-        if let Some(result) = self.switching.as_ref().and_then(receive_switch) {
+        if let Some(result) = self.switching.as_ref().and_then(PendingSwitch::try_result) {
             self.switching = None;
             match result {
                 Ok(()) => {
@@ -185,8 +180,8 @@ impl Editor {
         ui: &mut Ui<'_>,
         page: Page,
         settings: &mut SettingsEditor,
-        runtime: &RuntimeHandle,
-        status: &RuntimeStatusSnapshot,
+        manual_switch: ManualSwitch<'_>,
+        status: &PowerStatus,
     ) -> Option<Action> {
         if self.page != Some(page) {
             ui.close_dialog(PREVIEW);
@@ -202,7 +197,7 @@ impl Editor {
 
         if page == Page::PowerPlanControl {
             let invalid = self.invalid_setup();
-            let action = self.overview(ui, settings, runtime, status);
+            let action = self.overview(ui, settings, manual_switch, status);
             if self.invalid_setup() != invalid {
                 ui.request_repaint();
             }
@@ -251,10 +246,10 @@ impl Editor {
         &mut self,
         ui: &mut Ui<'_>,
         settings: &mut SettingsEditor,
-        runtime: &RuntimeHandle,
-        status: &RuntimeStatusSnapshot,
+        manual_switch: ManualSwitch<'_>,
+        status: &PowerStatus,
     ) -> Option<Action> {
-        let status = &status.power_plan_status;
+        let status = &status.plan;
         let active = current_plan_guid(status, &self.plans);
         let managed = managed_by_adaptive_processor_power(status, &self.plans);
         let read_error = status
@@ -349,9 +344,9 @@ impl Editor {
                 if let Some(guid) = selected.filter(|guid| {
                     changed && !active.is_some_and(|active| active.eq_ignore_ascii_case(guid))
                 }) {
-                    match runtime.request_power_plan_switch(guid) {
+                    match manual_switch.request(guid) {
                         Ok(result) => self.switching = Some(result),
-                        Err(error) => notifications::error(ui, switch_error(error)),
+                        Err(error) => notifications::error(ui, error),
                     }
                 }
                 if let Some((detail, false)) = automation {
@@ -480,7 +475,7 @@ struct RuleTableStatus<'a, T> {
 impl<'a, T> RuleTableStatus<'a, T> {
     fn new(
         settings: &'a mut SettingsEditor,
-        runtime: &'a RuntimeStatusSnapshot,
+        runtime: &'a PowerStatus,
         state: DecisionState,
         enabled: bool,
         rules: fn(&Settings) -> &[T],
@@ -490,15 +485,8 @@ impl<'a, T> RuleTableStatus<'a, T> {
         T: Eq,
     {
         let source = settings.selected_power_source();
-        let published = runtime
-            .power_plan_rule_context
-            .as_ref()
-            .filter(|context| context.source == source);
-        let published = published.map(|context| match source {
-            PowerSourceProfile::PluggedIn => context.settings.as_ref(),
-            PowerSourceProfile::OnBattery => context.settings.battery_profile(),
-        });
-        let status = &runtime.power_plan_status;
+        let published = runtime.published_profile(source);
+        let status = &runtime.plan;
         Self {
             source,
             state,
@@ -761,45 +749,6 @@ fn rule_editor<T: Clone + PartialEq>(
     if finished {
         *draft = None;
     }
-}
-
-fn receive_switch(
-    receiver: &Receiver<Result<(), RuntimeCommandError>>,
-) -> Option<Result<(), String>> {
-    match receiver.try_recv() {
-        Ok(result) => Some(result.map_err(switch_error)),
-        Err(TryRecvError::Empty) => None,
-        Err(TryRecvError::Disconnected) => {
-            Some(Err(switch_error(RuntimeCommandError::WorkerExited)))
-        }
-    }
-}
-
-fn switch_error(error: RuntimeCommandError) -> String {
-    let key = match error {
-        RuntimeCommandError::PowerPlanUnavailable => "common.selected_plan_unavailable",
-        RuntimeCommandError::PowerPlan(ManualPowerPlanError::ManagedByAdaptive) => {
-            "power_plan_control.switch_managed_active"
-        }
-        RuntimeCommandError::PowerPlan(ManualPowerPlanError::ManagedTarget) => {
-            "power_plan_control.switch_managed_target"
-        }
-        RuntimeCommandError::PowerPlan(ManualPowerPlanError::ActiveRecoveryPending(detail)) => {
-            diagnostics::error("power.manual_switch.recovery_pending", &detail);
-            "power_plan_control.switch_active_recovery_pending"
-        }
-        RuntimeCommandError::RuntimeStopped | RuntimeCommandError::WorkerExited => {
-            "power_plan_control.switch_runtime_unavailable"
-        }
-        RuntimeCommandError::QueueFull => "power_plan_control.switch_busy",
-        RuntimeCommandError::InvalidRequest(detail)
-        | RuntimeCommandError::CommandFailed(detail)
-        | RuntimeCommandError::PowerPlan(ManualPowerPlanError::SwitchFailed(detail)) => {
-            diagnostics::error("power.manual_switch.failed", &detail);
-            "power_plan_control.switch_failed"
-        }
-    };
-    t!(key).into_owned()
 }
 
 fn slider_value(

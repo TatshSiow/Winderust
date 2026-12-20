@@ -11,17 +11,15 @@ use cpui::{Bitmap, FileDialog, IconName, Key, Response, Sizing, Ui};
 use rust_i18n::t;
 
 use crate::{
-    application::process_rules::{exact_path_input, picked_path_input},
+    application::process_rules::{
+        exact_path_input, picked_path_input,
+        picker::{self, at_launch_targets_winderust, PreviewMatch},
+    },
     config::executable_validation::validate_path,
     config::{
         builtin_process_name, normalize_path_slashes, ExecutableSelector, ProcessGuardSettings,
     },
-    foreground::{
-        list_process_candidates, process_list::verified_process_executable_path,
-        same_executable_path, ProcessCandidateInfo,
-    },
-    process_values::executable_grouping_key,
-    runtime::observations::CycleObservations,
+    process_values::{executable_grouping_key, ProcessCandidateInfo},
     ui::{
         icons::executable_icon,
         inputs::{restrict, InputFormat},
@@ -39,14 +37,6 @@ const ADD_RULE_DIALOG: &str = "rule-add-target";
 const OPTION_HEIGHT: f32 = 40.0;
 const PREVIEW_ROW_HEIGHT: f32 = 44.0;
 const PREVIEW_INTERVAL: Duration = Duration::from_secs(3);
-
-fn at_launch_targets_winderust(path: &str) -> bool {
-    static EXECUTABLE: std::sync::LazyLock<Option<PathBuf>> =
-        std::sync::LazyLock::new(|| std::env::current_exe().ok());
-    EXECUTABLE
-        .as_ref()
-        .is_some_and(|own_path| same_executable_path(Path::new(path), own_path))
-}
 
 #[derive(Default)]
 pub(super) struct PathField {
@@ -390,10 +380,7 @@ impl PathField {
             .as_ref()
             .and_then(|result| result.as_ref().ok())
             .and_then(|candidates| {
-                candidates
-                    .iter()
-                    .map(|candidate| &candidate.info)
-                    .find(|info| same_executable_path(&info.image_path, Path::new(path)))
+                picker::find_candidate(path, candidates.iter().map(|candidate| &candidate.info))
             })
     }
 
@@ -408,13 +395,7 @@ impl PathField {
             .map(|candidate| (candidate.info.image_path.clone(), candidate.icon.clone()))
             .collect();
         if let Err(error) = self.job.start(ui, move || {
-            let mut candidates = list_process_candidates(|name| {
-                (exclusion && builtin_process_name(name).is_some()) || !guard.is_enabled(name)
-            })?;
-            candidates.sort_by_cached_key(|candidate| {
-                (candidate.name.to_lowercase(), candidate.image_path.clone())
-            });
-            Ok(candidates
+            Ok(picker::candidates(&guard, exclusion)?
                 .into_iter()
                 .map(|info| Candidate {
                     icon: icons
@@ -628,9 +609,7 @@ impl PathField {
 }
 
 struct Match {
-    pid: u32,
-    name: String,
-    path: PathBuf,
+    process: PreviewMatch,
     icon: Option<Bitmap>,
 }
 
@@ -672,7 +651,7 @@ impl MatchPreview {
                     .and_then(|result| result.as_ref().ok())
                     .map_or_else(HashMap::new, |rows| {
                         rows.iter()
-                            .map(|row| (row.path.clone(), row.icon.clone()))
+                            .map(|row| (row.process.path.clone(), row.icon.clone()))
                             .collect()
                     });
             if let Err(error) = self.job.start(ui, move || {
@@ -705,7 +684,7 @@ impl MatchPreview {
                     .h(height)
                     .bordered()
                     .rounded_md()
-                    .row_key(|index| matches[index].pid)
+                    .row_key(|index| matches[index].process.pid)
                     .show(|ui, index| {
                         let entry = &matches[index];
                         ui.column().w_fill().gap(0).px(8).children(|ui| {
@@ -715,10 +694,10 @@ impl MatchPreview {
                                 } else {
                                     ui.icon(IconName::FloatingWindow).size(20);
                                 }
-                                ui.text(t!("common.match_preview_pid", pid = entry.pid));
-                                ui.text(&entry.name).truncate();
+                                ui.text(t!("common.match_preview_pid", pid = entry.process.pid));
+                                ui.text(&entry.process.name).truncate();
                             });
-                            let path = entry.path.to_string_lossy();
+                            let path = entry.process.path.to_string_lossy();
                             ui.text(&path).text_sm().muted().truncate().tooltip(&path);
                         });
                     });
@@ -759,34 +738,15 @@ fn load_matches(
     selector: &ExecutableSelector,
     mut icons: HashMap<PathBuf, Option<Bitmap>>,
 ) -> PreviewResult {
-    let mut observations = CycleObservations::default();
-    let processes = observations.processes_for_path_matching(|process| {
-        selector.basename_may_match(&process.name, &executable_identity())
+    let mut matches = Vec::new();
+    picker::visit_matches(selector, |process| {
+        let icon = icons
+            .entry(process.path.clone())
+            .or_insert_with(|| executable_icon(&process.path))
+            .clone();
+        matches.push(Match { process, icon });
     })?;
-    let current_pid = std::process::id();
-    let mut matches: Vec<_> = processes
-        .iter()
-        .filter_map(|process| {
-            if process.id == current_pid || process.is_critical != Some(false) {
-                return None;
-            }
-            let path = verified_process_executable_path(process)?;
-            if !selector.matches_observed_path(&path, &process.name, &executable_identity()) {
-                return None;
-            }
-            let icon = icons
-                .entry(path.to_path_buf())
-                .or_insert_with(|| executable_icon(&path))
-                .clone();
-            Some(Match {
-                pid: process.id,
-                name: process.name.clone(),
-                path: path.into_owned(),
-                icon,
-            })
-        })
-        .collect();
-    matches.sort_unstable_by_key(|entry| entry.pid);
+    matches.sort_unstable_by_key(|entry| entry.process.pid);
     Ok(matches)
 }
 
@@ -866,7 +826,7 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
-    use crate::foreground::ProcessCandidateInstance;
+    use crate::process_values::ProcessCandidateInstance;
     use cpui::{
         accesskit::{Action, ActionData, ActionRequest, Node, NodeId, Role, TreeId},
         App, Context, Key, Offscreen, Theme,
@@ -1085,9 +1045,11 @@ mod tests {
         let path = PathBuf::from(r"C:\Apps\worker.exe");
         let target = ExecutableSelector::from(path.to_string_lossy().into_owned());
         let cached = Match {
-            pid: 42,
-            name: "worker.exe".into(),
-            path,
+            process: PreviewMatch {
+                pid: 42,
+                name: "worker.exe".into(),
+                path,
+            },
             icon: None,
         };
         let mut preview = ClosingPreview(

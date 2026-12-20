@@ -12,7 +12,8 @@ use crate::{
     power::{
         adaptive_power_profile_transition,
         decision::{
-            ByCpuLoadMatch, DecisionOutcome, DecisionState, ObservationHold, QualifiedPowerPlan,
+            ByCpuLoadMatch, DecisionOutcome, DecisionState, ManualPowerPlanError, ObservationHold,
+            PowerPlanOwner, PowerPlanStatus,
         },
         powercfg::{
             active_plan, apply_class1_core_parking_values, apply_processor_power_values,
@@ -28,24 +29,6 @@ use crate::{
 const ACTIVE_PLAN_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 const SWITCH_RETRY_INTERVAL: Duration = Duration::from_secs(15);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PowerPlanOwner {
-    OrdinaryAutomation,
-    AdaptiveProcessorPower,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum ManualPowerPlanError {
-    #[error("The active power plan is managed by Adaptive Processor Power.")]
-    ManagedByAdaptive,
-    #[error("The managed Adaptive plan cannot be selected manually.")]
-    ManagedTarget,
-    #[error("Windows verified the selected power plan, but recovery is unconfirmed: {0}")]
-    ActiveRecoveryPending(String),
-    #[error("{0}")]
-    SwitchFailed(String),
-}
-
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ActivePlanCheckError {
     #[error("{0}")]
@@ -60,31 +43,6 @@ impl From<ActivePlanCheckError> for String {
             ActivePlanCheckError::Read(error) | ActivePlanCheckError::Operation(error) => error,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum AdaptiveProcessorPowerError {
-    #[error("{0}")]
-    Operation(String),
-    #[error("Adaptive plan cleanup failed: {0}")]
-    CleanupRetry(String),
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct PowerPlanStatus {
-    pub(crate) active_plan_read_error: Option<String>,
-    pub(crate) adaptive_processor_power_error: Option<AdaptiveProcessorPowerError>,
-    pub(crate) adaptive_processor_power_waiting_for_source: bool,
-    pub(crate) apply_failed: bool,
-    pub(crate) restoring_previous: bool,
-    pub(crate) rule_index: Option<usize>,
-    pub(crate) owner: Option<PowerPlanOwner>,
-    pub(crate) current_guid: Option<String>,
-    pub(crate) target_guid: Option<String>,
-    pub(crate) decision_state: Option<DecisionState>,
-    pub(crate) reason: Option<String>,
-    pub(crate) cpu_load_match: Option<ByCpuLoadMatch>,
-    pub(crate) competing_modes: Vec<QualifiedPowerPlan>,
 }
 
 #[derive(Debug, Clone, Copy)]

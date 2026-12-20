@@ -37,7 +37,7 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
         process: ProcessIdentity::new(id, name.into(), format!("C:\\Apps\\{name}").into(), 1, None),
         state,
     };
-    let mut runtime = RuntimeStatusSnapshot {
+    let mut runtime = WorkspaceStatus {
         generation: 1,
         ..Default::default()
     };
@@ -61,18 +61,18 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
             ])),
             ..Default::default()
         };
-    let render = |settings: &Settings, runtime: &RuntimeStatusSnapshot, plugged_in| {
+    let render = |settings: &Settings, runtime: &WorkspaceStatus, source| {
         rendered_status(adaptive_engine_status(
             &SettingsEditor::with_settings(settings.clone()),
             runtime,
-            plugged_in,
+            source,
         ))
     };
-    let live = render(&settings, &runtime, Some(true));
-    let mismatched = render(&settings, &runtime, Some(false));
+    let live = render(&settings, &runtime, Some(PowerSourceProfile::PluggedIn));
+    let mismatched = render(&settings, &runtime, Some(PowerSourceProfile::OnBattery));
     let mut disabled = settings.clone();
     disabled.adaptive_engine.enabled = false;
-    let inactive = render(&disabled, &runtime, Some(true));
+    let inactive = render(&disabled, &runtime, Some(PowerSourceProfile::PluggedIn));
 
     let item_visible = |status: &[String], name: &str, key: &str| {
         status
@@ -120,7 +120,7 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
         Arc::make_mut(&mut runtime.feature_status)
             .adaptive_engine_process
             .restraint_idle_pause = Some(pause);
-        let live = render(&settings, &runtime, Some(true));
+        let live = render(&settings, &runtime, Some(PowerSourceProfile::PluggedIn));
         assert!(live.iter().any(|line| line == t!(key).as_ref()));
         assert!(item_visible(
             &live,
@@ -128,7 +128,7 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
             "adaptive_engine_process.restraint_restoration_pending",
         ));
         assert!(!live.iter().any(|line| line == "verified.exe (1)"));
-        let mismatched = render(&settings, &runtime, Some(false));
+        let mismatched = render(&settings, &runtime, Some(PowerSourceProfile::OnBattery));
         assert!(!mismatched.iter().any(|line| line == t!(key).as_ref()));
     }
 }
@@ -166,9 +166,12 @@ fn adaptive_engine_policy_status_follows_saved_live_source_and_preserves_cleanup
         ActionLogResult::Failed,
         "earlier process error",
     );
-    let mut runtime = RuntimeStatusSnapshot {
+    let mut runtime = WorkspaceStatus {
         generation: 1,
-        action_log_summaries: action_log.summaries().into(),
+        log: crate::application::workspace::LogStatus {
+            summaries: action_log.summaries().into(),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let features = std::sync::Arc::make_mut(&mut runtime.feature_status);
@@ -186,10 +189,10 @@ fn adaptive_engine_policy_status_follows_saved_live_source_and_preserves_cleanup
     };
     features.bottleneck_classifier.enabled = true;
     features.bottleneck_classifier.total_cpu_tenths = Some(420);
-    let render = |observed, runtime: &RuntimeStatusSnapshot| {
+    let render = |observed, runtime: &WorkspaceStatus| {
         rendered_status(adaptive_engine_status(&editor, runtime, observed))
     };
-    for observed in [Some(false), None] {
+    for observed in [Some(PowerSourceProfile::OnBattery), None] {
         let status = render(observed, &runtime);
         assert_eq!(value(&status, "common.adjusted_processes"), "4");
         assert_eq!(
@@ -199,7 +202,7 @@ fn adaptive_engine_policy_status_follows_saved_live_source_and_preserves_cleanup
         assert!(status.iter().any(|text| text == "reported process error"));
     }
 
-    let status = render(Some(true), &runtime);
+    let status = render(Some(PowerSourceProfile::PluggedIn), &runtime);
     assert_eq!(status[0], t!("common.inactive"));
     assert_eq!(
         value(&status, "adaptive_engine_process.dynamic_resource_zones"),
@@ -226,7 +229,7 @@ fn adaptive_engine_policy_status_follows_saved_live_source_and_preserves_cleanup
             last_error: Some("could not restore process allocation".into()),
             ..Default::default()
         };
-    let status = render(Some(true), &runtime);
+    let status = render(Some(PowerSourceProfile::PluggedIn), &runtime);
     assert_eq!(
         value(&status, "adaptive_engine_process.dynamic_resource_zones"),
         t!("adaptive_engine_process.zone_degraded")
@@ -234,7 +237,7 @@ fn adaptive_engine_policy_status_follows_saved_live_source_and_preserves_cleanup
     assert!(status
         .iter()
         .any(|text| text == "could not restore process allocation"));
-    let status = render(Some(false), &runtime);
+    let status = render(Some(PowerSourceProfile::OnBattery), &runtime);
     assert_eq!(status[0], t!("common.unknown"));
     assert_eq!(
         value(&status, "adaptive_engine_process.dynamic_resource_zones"),
@@ -269,13 +272,13 @@ fn adaptive_background_limit_status_follows_effective_restraint_scope() {
     settings
         .adaptive_engine_process
         .limit_background_processors_during_restraint = true;
-    let runtime = RuntimeStatusSnapshot::default();
+    let runtime = WorkspaceStatus::default();
     let label = t!("adaptive_engine_process.limit_background_processors");
     let shows_limit = |settings: &Settings| {
         rendered_status(adaptive_engine_status(
             &SettingsEditor::with_settings(settings.clone()),
             &runtime,
-            Some(true),
+            Some(PowerSourceProfile::PluggedIn),
         ))
         .iter()
         .any(|text| text == label.as_ref())
@@ -303,7 +306,7 @@ fn bottleneck_status_distinguishes_inactive_priming_and_unavailable_readings() {
     settings.general.enabled = true;
     settings.adaptive_engine.enabled = true;
     let status_text = |settings: &Settings, snapshot, key| {
-        let mut runtime = RuntimeStatusSnapshot {
+        let mut runtime = WorkspaceStatus {
             generation: 1,
             ..Default::default()
         };
@@ -311,7 +314,7 @@ fn bottleneck_status_distinguishes_inactive_priming_and_unavailable_readings() {
         let status = adaptive_engine_status(
             &SettingsEditor::with_settings(settings.clone()),
             &runtime,
-            Some(true),
+            Some(PowerSourceProfile::PluggedIn),
         );
         let title = t!("adaptive_engine.bottleneck_classifier");
         let mut values = rendered_status(status)
