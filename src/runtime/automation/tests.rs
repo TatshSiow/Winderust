@@ -545,7 +545,7 @@ fn power_plan_status_is_published_as_an_independent_runtime_segment() {
         apply_failed: false,
         restoring_previous: false,
         rule_index: Some(0),
-        owner: Some(crate::control::power_plan::PowerPlanOwner::OrdinaryAutomation),
+        owner: Some(crate::power::decision::PowerPlanOwner::OrdinaryAutomation),
         current_guid: Some("current".to_owned()),
         target_guid: Some("target".to_owned()),
         decision_state: Some(crate::power::decision::DecisionState::ByCpuLoad),

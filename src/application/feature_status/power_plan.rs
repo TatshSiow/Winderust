@@ -1,12 +1,22 @@
 use crate::{
+    application::diagnostics,
     backend::power_source,
-    control::power_plan::{AdaptiveProcessorPowerError, PowerPlanOwner, PowerPlanStatus},
     platform::windows::power_plan_catalog,
-    power::decision::DecisionState,
-    power::{plan::ADAPTIVE_PLAN_NAME, PowerPlan},
+    power::{
+        decision::{
+            AdaptiveProcessorPowerError, DecisionState, ManualPowerPlanError, PowerPlanOwner,
+            PowerPlanStatus,
+        },
+        plan::ADAPTIVE_PLAN_NAME,
+        PowerPlan,
+    },
+    runtime::automation::{RuntimeCommandError, RuntimeHandle},
 };
 use rust_i18n::t;
-use std::borrow::Cow;
+use std::{
+    borrow::Cow,
+    sync::mpsc::{Receiver, TryRecvError},
+};
 
 /// The current plan may be managed. Only user plans can be assigned to rules.
 pub(crate) enum PlanQuery {
@@ -24,6 +34,63 @@ impl PlanQuery {
     }
 }
 
+pub(crate) struct ManualSwitch<'a>(&'a RuntimeHandle);
+
+impl<'a> ManualSwitch<'a> {
+    pub(crate) fn new(runtime: &'a RuntimeHandle) -> Self {
+        Self(runtime)
+    }
+
+    pub(crate) fn request(self, guid: String) -> Result<PendingSwitch, String> {
+        self.0
+            .request_power_plan_switch(guid)
+            .map(PendingSwitch)
+            .map_err(switch_error)
+    }
+}
+
+/// The editor checks for completion on its existing frames without waiting.
+pub(crate) struct PendingSwitch(Receiver<Result<(), RuntimeCommandError>>);
+
+impl PendingSwitch {
+    pub(crate) fn try_result(&self) -> Option<Result<(), String>> {
+        match self.0.try_recv() {
+            Ok(result) => Some(result.map_err(switch_error)),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                Some(Err(switch_error(RuntimeCommandError::WorkerExited)))
+            }
+        }
+    }
+}
+
+fn switch_error(error: RuntimeCommandError) -> String {
+    let key = match error {
+        RuntimeCommandError::PowerPlanUnavailable => "common.selected_plan_unavailable",
+        RuntimeCommandError::PowerPlan(ManualPowerPlanError::ManagedByAdaptive) => {
+            "power_plan_control.switch_managed_active"
+        }
+        RuntimeCommandError::PowerPlan(ManualPowerPlanError::ManagedTarget) => {
+            "power_plan_control.switch_managed_target"
+        }
+        RuntimeCommandError::PowerPlan(ManualPowerPlanError::ActiveRecoveryPending(detail)) => {
+            diagnostics::error("power.manual_switch.recovery_pending", &detail);
+            "power_plan_control.switch_active_recovery_pending"
+        }
+        RuntimeCommandError::RuntimeStopped | RuntimeCommandError::WorkerExited => {
+            "power_plan_control.switch_runtime_unavailable"
+        }
+        RuntimeCommandError::QueueFull => "power_plan_control.switch_busy",
+        RuntimeCommandError::InvalidRequest(detail)
+        | RuntimeCommandError::CommandFailed(detail)
+        | RuntimeCommandError::PowerPlan(ManualPowerPlanError::SwitchFailed(detail)) => {
+            diagnostics::error("power.manual_switch.failed", &detail);
+            "power_plan_control.switch_failed"
+        }
+    };
+    t!(key).into_owned()
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PowerProfileStatus {
     pub(crate) plugged_in: Option<bool>,
@@ -31,6 +98,11 @@ pub(crate) struct PowerProfileStatus {
 }
 
 impl PowerProfileStatus {
+    /// Control decisions use the raw AC evidence, even on a battery-less host.
+    pub(crate) fn current_source() -> Option<bool> {
+        power_source::is_plugged_in()
+    }
+
     pub(crate) fn read() -> Self {
         let status = power_source::read();
         Self {
@@ -251,5 +323,61 @@ pub(crate) fn power_rule_status(
         "common.unknown"
     } else {
         "common.waiting"
+    }
+}
+
+#[test]
+fn manual_switch_reply_distinguishes_pending_success_and_worker_exit() {
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    let pending = PendingSwitch(receive);
+    assert_eq!(pending.try_result(), None);
+    send.send(Ok(())).unwrap();
+    assert_eq!(pending.try_result(), Some(Ok(())));
+    drop(send);
+    assert_eq!(
+        pending.try_result(),
+        Some(Err(
+            t!("power_plan_control.switch_runtime_unavailable").into_owned()
+        ))
+    );
+}
+
+#[test]
+fn manual_switch_preserves_specific_failure_messages() {
+    use ManualPowerPlanError::{
+        ActiveRecoveryPending, ManagedByAdaptive, ManagedTarget, SwitchFailed,
+    };
+    for (error, label) in [
+        (
+            RuntimeCommandError::PowerPlanUnavailable,
+            "common.selected_plan_unavailable",
+        ),
+        (
+            ManagedByAdaptive.into(),
+            "power_plan_control.switch_managed_active",
+        ),
+        (
+            ManagedTarget.into(),
+            "power_plan_control.switch_managed_target",
+        ),
+        (
+            ActiveRecoveryPending("journal".into()).into(),
+            "power_plan_control.switch_active_recovery_pending",
+        ),
+        (
+            RuntimeCommandError::QueueFull,
+            "power_plan_control.switch_busy",
+        ),
+        (
+            SwitchFailed("switch".into()).into(),
+            "power_plan_control.switch_failed",
+        ),
+    ] {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        send.send(Err(error)).unwrap();
+        assert_eq!(
+            PendingSwitch(receive).try_result(),
+            Some(Err(t!(label).into_owned()))
+        );
     }
 }

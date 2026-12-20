@@ -16,11 +16,10 @@ use crate::{
     },
     config::PowerSourceProfile,
     power::{
-        self, powercfg::EffectivePowerModeMonitor, AdvancedPowerPlanTuningValues,
-        EffectivePowerMode, PowerPlan, PowerPlanPersonality, ProcessorBoostMode,
-        ProcessorSchedulingPolicy,
+        self, decision::PowerPlanStatus, powercfg::EffectivePowerModeMonitor,
+        AdvancedPowerPlanTuningValues, EffectivePowerMode, PowerPlan, PowerPlanPersonality,
+        ProcessorBoostMode, ProcessorSchedulingPolicy,
     },
-    runtime::automation::RuntimeStatusSnapshot,
 };
 
 use super::{
@@ -523,11 +522,7 @@ impl Editor {
         self.show_result(ui);
     }
 
-    pub(super) fn review_dialog(
-        &mut self,
-        ui: &mut Ui<'_>,
-        status: &RuntimeStatusSnapshot,
-    ) -> bool {
+    pub(super) fn review_dialog(&mut self, ui: &mut Ui<'_>, status: &PowerPlanStatus) -> bool {
         let (review, activation_retry) = match (&self.model.review, &self.closing_review) {
             (Some(review), _) => (review, self.model.is_activation_retry(review)),
             (None, Some(closing)) => (&closing.review, closing.activation_retry),
@@ -846,16 +841,15 @@ fn plan_label(plan: &PowerPlan) -> String {
 fn target_status(
     target: Option<&PowerPlan>,
     plans: &[PowerPlan],
-    status: &RuntimeStatusSnapshot,
+    status: &PowerPlanStatus,
 ) -> Option<String> {
     let target = target?;
-    let current = &status.power_plan_status;
-    let active = current
+    let active = status
         .current_guid
         .as_deref()
         .and_then(|guid| plans.iter().find(|p| p.guid.eq_ignore_ascii_case(guid)))
         .or_else(|| plans.iter().find(|plan| plan.active));
-    if current.active_plan_read_error.is_some() {
+    if status.active_plan_read_error.is_some() {
         return Some(t!("processor_power.active_plan_unavailable").into_owned());
     }
     match active {
@@ -960,9 +954,7 @@ mod tests {
                         ui.open_dialog(PRESET);
                     }
                 }
-                assert!(!self
-                    .editor
-                    .review_dialog(ui, &RuntimeStatusSnapshot::default()));
+                assert!(!self.editor.review_dialog(ui, &PowerPlanStatus::default()));
                 self.editor.preset_dialog(ui, &mut self.settings);
             }
         }
@@ -1071,7 +1063,7 @@ mod tests {
                     assert!(self.0.review_save(ui).expect("open tuning review"));
                 }
                 self.0.refresh(ui);
-                self.0.review_dialog(ui, &RuntimeStatusSnapshot::default());
+                self.0.review_dialog(ui, &PowerPlanStatus::default());
             }
         }
 

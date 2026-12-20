@@ -22,7 +22,9 @@ pub mod settings;
 pub(crate) mod shutdown;
 pub(crate) mod sleep_prevention;
 pub(crate) mod timer_resolution_values;
+pub(crate) mod watchdog;
 pub(crate) mod win32_priority_separation;
+pub(crate) mod workspace;
 
 pub(crate) use advanced_power_plan_tuning::{
     AdvancedPowerPlanTuningApplyError, AdvancedPowerPlanTuningError, AdvancedPowerPlanTuningService,

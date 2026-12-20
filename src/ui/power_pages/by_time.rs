@@ -2,11 +2,10 @@ use cpui::{Time, Ui};
 use rust_i18n::t;
 
 use crate::{
-    application::SettingsEditor,
+    application::{workspace::PowerStatus, SettingsEditor},
     config::{ByTimeRule, RuleTime, WeekdaySetting},
     power::decision::DecisionState,
     power::PowerPlan,
-    runtime::automation::RuntimeStatusSnapshot,
     ui::widgets::{rule_editor_tabs, setting_row, settings_card, toggle_card},
 };
 
@@ -20,7 +19,7 @@ impl Editor {
         &mut self,
         ui: &mut Ui<'_>,
         settings: &mut SettingsEditor,
-        status: &RuntimeStatusSnapshot,
+        status: &PowerStatus,
     ) {
         let mut enabled = settings.by_time.enabled;
         toggle_card(

@@ -10,10 +10,10 @@ use crate::application::{
         action_log_process_label, action_log_result_label, action_log_time_label, group_entries,
         log_label, FEATURES,
     },
+    workspace::LogStatus,
     SettingsEditor,
 };
 use crate::config::ActionLogMode;
-use crate::runtime::automation::RuntimeStatusSnapshot;
 
 use super::{
     table::{table_empty_state, table_fill_width, TableRows, TableSortKey},
@@ -77,8 +77,8 @@ impl Editor {
         self.filter_revision = self.filter_revision.wrapping_add(1);
     }
 
-    fn toolbar(&mut self, ui: &mut Ui<'_>, status: &RuntimeStatusSnapshot) -> Option<Action> {
-        let entries = &status.action_log_entries;
+    fn toolbar(&mut self, ui: &mut Ui<'_>, status: &LogStatus) -> Option<Action> {
+        let entries = &status.entries;
         let filtered =
             self.levels.len() != ActionLogLevel::ALL.len() || self.features.len() != FEATURES.len();
         ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -104,7 +104,7 @@ impl Editor {
             if ui
                 .button(t!("action_log.clear"))
                 .outline()
-                .disabled(entries.is_empty() && status.action_log_summaries.is_empty())
+                .disabled(status.is_empty())
                 .clicked()
             {
                 ui.open_dialog(CLEAR_DIALOG);
@@ -173,12 +173,12 @@ impl Editor {
     pub(super) fn view(
         &mut self,
         ui: &mut Ui<'_>,
-        status: &RuntimeStatusSnapshot,
+        status: &LogStatus,
         settings: &mut SettingsEditor,
     ) -> Option<Action> {
         let action = self.toolbar(ui, status);
         self.settings_dialog(ui, settings);
-        self.table(ui, &status.action_log_entries);
+        self.table(ui, &status.entries);
         if ui
             .alert_dialog(CLEAR_DIALOG, t!("action_log.clear_confirmation_title"))
             .description(t!("action_log.clear_confirmation_body"))
@@ -352,7 +352,7 @@ mod tests {
 
     struct Log {
         editor: Editor,
-        status: RuntimeStatusSnapshot,
+        status: LogStatus,
         settings: SettingsEditor,
         action: Option<super::Action>,
     }
@@ -361,8 +361,8 @@ mod tests {
         fn new(entries: Arc<[ActionLogEntry]>) -> Self {
             Self {
                 editor: Editor::default(),
-                status: RuntimeStatusSnapshot {
-                    action_log_entries: entries,
+                status: LogStatus {
+                    entries,
                     ..Default::default()
                 },
                 settings: SettingsEditor::with_settings(crate::config::Settings::default()),
@@ -587,7 +587,7 @@ mod tests {
             &t!("action_log.export_csv"),
         );
         assert!(
-            matches!(log.action.take(), Some(super::Action::Export(ref entries)) if Arc::ptr_eq(entries, &log.status.action_log_entries))
+            matches!(log.action.take(), Some(super::Action::Export(ref entries)) if Arc::ptr_eq(entries, &log.status.entries))
         );
 
         activate(
@@ -654,11 +654,11 @@ mod tests {
         for (key, entries) in [
             (
                 "action_log.no_filter_matches",
-                Arc::clone(&log.status.action_log_entries),
+                Arc::clone(&log.status.entries),
             ),
             ("action_log.empty", Arc::from([])),
         ] {
-            log.status.action_log_entries = entries;
+            log.status.entries = entries;
             surface.invalidate();
             context.frame(&mut surface, &mut log);
             assert_eq!(bounds(&context, Role::Table, None), table);

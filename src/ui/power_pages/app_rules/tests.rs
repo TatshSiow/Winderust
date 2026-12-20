@@ -1,7 +1,7 @@
 use super::*;
 use crate::application::process_rules::executable_identity;
 use crate::config::{PowerSourceProfile, Settings};
-use crate::control::power_plan::PowerPlanStatus;
+use crate::power::decision::PowerPlanStatus;
 
 #[test]
 fn running_preview_requests_only_when_open_and_due() {
@@ -193,7 +193,7 @@ fn app_rule_tables_keep_plan_selection_and_priority() {
         App, Context, Offscreen, Theme,
     };
 
-    struct Rules(Editor, SettingsEditor, Page, RuntimeStatusSnapshot);
+    struct Rules(Editor, SettingsEditor, Page, PowerStatus);
 
     impl App for Rules {
         fn ui(&mut self, ui: &mut Ui<'_>) {
@@ -236,7 +236,7 @@ fn app_rule_tables_keep_plan_selection_and_priority() {
             editor,
             SettingsEditor::with_settings(initial),
             page,
-            RuntimeStatusSnapshot::default(),
+            PowerStatus::default(),
         );
         let mut theme = Theme::dark();
         theme.motion = 0.0;
@@ -319,8 +319,8 @@ fn app_rule_tables_keep_plan_selection_and_priority() {
             app.1.persisted().by_running_app.rules[1].power_plan_guid,
             None
         );
-        app.3.power_plan_status = Arc::new(PowerPlanStatus {
-            owner: Some(crate::control::power_plan::PowerPlanOwner::OrdinaryAutomation),
+        app.3.plan = Arc::new(PowerPlanStatus {
+            owner: Some(crate::power::decision::PowerPlanOwner::OrdinaryAutomation),
             decision_state: Some(if page == Page::ByFocus {
                 DecisionState::ByFocus
             } else {
@@ -331,10 +331,10 @@ fn app_rule_tables_keep_plan_selection_and_priority() {
             current_guid: Some("allowed".into()),
             ..Default::default()
         });
-        app.3.power_plan_rule_context = Some(crate::runtime::automation::PowerPlanRuleContext {
-            settings: Arc::new(app.1.global().clone()),
-            source: PowerSourceProfile::PluggedIn,
-        });
+        app.3.set_profile(
+            Arc::new(app.1.global().clone()),
+            PowerSourceProfile::PluggedIn,
+        );
         click(&mut context, Role::Button, &t!("common.move_rule_up"));
         context.frame(&mut surface, &mut app);
         context.frame(&mut surface, &mut app);

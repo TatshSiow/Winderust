@@ -31,12 +31,12 @@ pub(super) use workspace::run_workspace;
 
 use table::rule_table;
 
+use crate::application::dashboard_values::DashboardMetrics;
 use crate::application::process_list_values::PriorityRequest;
-use crate::backend::dashboard_metrics::DashboardMetrics;
+use crate::application::workspace::{Session, StatusSource};
 use crate::config::AppLanguage;
 use crate::metric_values::Sample;
 use crate::process_values::GpuMemorySample;
-use crate::runtime::automation::RuntimeHandle;
 use cpui::{Locale, Ui, Waker};
 use rust_i18n::t;
 use std::{
@@ -45,7 +45,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender, TryRecvError},
-        Arc, Weak,
+        Arc,
     },
     thread,
     time::{Duration, Instant},
@@ -119,7 +119,7 @@ struct Reader {
 }
 
 impl Reader {
-    fn start(runtime: Option<Weak<RuntimeHandle>>) -> io::Result<Self> {
+    fn start(runtime: Option<StatusSource>) -> io::Result<Self> {
         let (request, requests) = mpsc::channel::<(ReadRequest, Waker)>();
         let (readings, response) = mpsc::channel();
         let status_urgent = Arc::new(AtomicBool::new(false));
@@ -192,9 +192,9 @@ impl Reader {
                                 if crate::backend::tray::is_hidden_to_tray() {
                                     StatusPoll::Hidden
                                 } else if urgent.load(Ordering::Relaxed)
-                                    || runtime.as_ref().and_then(Weak::upgrade).is_none_or(
-                                        |runtime| runtime.status_generation() != generation,
-                                    )
+                                    || runtime
+                                        .as_ref()
+                                        .is_none_or(|source| source.changed(generation))
                                 {
                                     StatusPoll::Ready
                                 } else {
@@ -282,10 +282,10 @@ impl ReaderState {
         &mut self,
         ui: &mut Ui<'_>,
         request: ReadRequest,
-        runtime: Option<Weak<RuntimeHandle>>,
+        session: Option<&Session>,
     ) -> Option<Reading> {
         if matches!(self, Self::Parked) {
-            match Reader::start(runtime) {
+            match Reader::start(session.map(Session::status_source)) {
                 Ok(reader) => *self = Self::Active(reader),
                 Err(error) => {
                     crate::application::diagnostics::error("ui.readings.start_failed", &error);

@@ -17,11 +17,11 @@ use crate::{
     application::{
         cpu_placement_presets::{core_presets, saved_selection_error, selection_text},
         navigation::Page,
+        workspace::WorkspaceStatus,
         SettingsEditor,
     },
     config::{AdaptiveEnginePreset, CpuAllocationPreset, PowerSourceProfile},
     cpu_topology::{CpuSelection, CpuTopology, SavedSelectionError},
-    runtime::automation::RuntimeStatusSnapshot,
 };
 
 use super::{
@@ -173,24 +173,18 @@ impl Editor {
         ui: &mut Ui<'_>,
         page: Page,
         settings: &mut SettingsEditor,
-        status: &RuntimeStatusSnapshot,
+        status: &WorkspaceStatus,
     ) {
-        let features = &status.feature_status;
         let invalid = self.invalid_profiles(page);
         match page {
             Page::AdaptiveEngine => self.adaptive(ui, settings),
-            Page::CpuLimiter => self.limiter(ui, settings, &features.cpu_limiter),
+            Page::CpuLimiter => self.limiter(ui, settings, status.limiter()),
             Page::CpuSetsSoft | Page::ProcessorAffinityHard => {
                 let hard = page == Page::ProcessorAffinityHard;
-                let status = if hard {
-                    &features.processor_affinity_hard
-                } else {
-                    &features.cpu_sets_soft
-                };
-                self.allocation(ui, settings, hard, status);
+                self.allocation(ui, settings, hard, status.allocation_exclusions(hard));
             }
             Page::InstanceBalancing => {
-                self.instance_balancing(ui, settings, &features.instance_balancing);
+                self.instance_balancing(ui, settings, status);
             }
             _ => {}
         }
@@ -203,28 +197,15 @@ impl Editor {
         &mut self,
         ui: &mut Ui<'_>,
         page: Page,
-        status: &RuntimeStatusSnapshot,
+        status: &WorkspaceStatus,
     ) {
-        let features = &status.feature_status;
-        let (observer, key, error) = match page {
-            Page::AdaptiveEngine => (
-                &mut self.adaptive_error,
-                "adaptive-engine-runtime",
-                &features.adaptive_engine_process.last_error,
-            ),
-            Page::CpuLimiter => (
-                &mut self.limiter_error,
-                "cpu-limiter-runtime",
-                &features.cpu_limiter.last_error,
-            ),
-            Page::InstanceBalancing => (
-                &mut self.instance_error,
-                "instance-balancing-runtime",
-                &features.instance_balancing.last_error,
-            ),
+        let (observer, key) = match page {
+            Page::AdaptiveEngine => (&mut self.adaptive_error, "adaptive-engine-runtime"),
+            Page::CpuLimiter => (&mut self.limiter_error, "cpu-limiter-runtime"),
+            Page::InstanceBalancing => (&mut self.instance_error, "instance-balancing-runtime"),
             _ => return,
         };
-        observer.update(ui, key, error.as_deref(), Tone::Danger);
+        observer.update(ui, key, status.cpu_error(page), Tone::Danger);
     }
 
     fn load_topology(&mut self, ui: &mut Ui<'_>) {

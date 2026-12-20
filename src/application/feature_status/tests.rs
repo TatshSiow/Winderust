@@ -37,7 +37,7 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
         process: ProcessIdentity::new(id, name.into(), format!("C:\\Apps\\{name}").into(), 1, None),
         state,
     };
-    let mut runtime = RuntimeStatusSnapshot {
+    let mut runtime = WorkspaceStatus {
         generation: 1,
         ..Default::default()
     };
@@ -61,7 +61,7 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
             ])),
             ..Default::default()
         };
-    let render = |settings: &Settings, runtime: &RuntimeStatusSnapshot, plugged_in| {
+    let render = |settings: &Settings, runtime: &WorkspaceStatus, plugged_in| {
         rendered_status(adaptive_engine_status(
             &SettingsEditor::with_settings(settings.clone()),
             runtime,
@@ -166,9 +166,12 @@ fn adaptive_engine_policy_status_follows_saved_live_source_and_preserves_cleanup
         ActionLogResult::Failed,
         "earlier process error",
     );
-    let mut runtime = RuntimeStatusSnapshot {
+    let mut runtime = WorkspaceStatus {
         generation: 1,
-        action_log_summaries: action_log.summaries().into(),
+        log: crate::application::workspace::LogStatus {
+            summaries: action_log.summaries().into(),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let features = std::sync::Arc::make_mut(&mut runtime.feature_status);
@@ -186,7 +189,7 @@ fn adaptive_engine_policy_status_follows_saved_live_source_and_preserves_cleanup
     };
     features.bottleneck_classifier.enabled = true;
     features.bottleneck_classifier.total_cpu_tenths = Some(420);
-    let render = |observed, runtime: &RuntimeStatusSnapshot| {
+    let render = |observed, runtime: &WorkspaceStatus| {
         rendered_status(adaptive_engine_status(&editor, runtime, observed))
     };
     for observed in [Some(false), None] {
@@ -269,7 +272,7 @@ fn adaptive_background_limit_status_follows_effective_restraint_scope() {
     settings
         .adaptive_engine_process
         .limit_background_processors_during_restraint = true;
-    let runtime = RuntimeStatusSnapshot::default();
+    let runtime = WorkspaceStatus::default();
     let label = t!("adaptive_engine_process.limit_background_processors");
     let shows_limit = |settings: &Settings| {
         rendered_status(adaptive_engine_status(
@@ -303,7 +306,7 @@ fn bottleneck_status_distinguishes_inactive_priming_and_unavailable_readings() {
     settings.general.enabled = true;
     settings.adaptive_engine.enabled = true;
     let status_text = |settings: &Settings, snapshot, key| {
-        let mut runtime = RuntimeStatusSnapshot {
+        let mut runtime = WorkspaceStatus {
             generation: 1,
             ..Default::default()
         };

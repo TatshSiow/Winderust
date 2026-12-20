@@ -13,9 +13,9 @@ use crate::{
     },
     backend::{crash_recovery, interrupt_timing::InterruptTimingCapture, privilege},
     config::{AdaptiveEngineExclusionRule, PowerSourceProfile, Settings},
-    control::power_plan::PowerPlanOwner,
     metric_values::interrupt_timing::CaptureUpdate,
-    power, report_suspension_cleanup_error, report_unobserved_capture,
+    power::{self, decision::PowerPlanOwner},
+    report_suspension_cleanup_error, report_unobserved_capture,
     runtime::{
         automation::{RuntimeHandle, RuntimeStatusSnapshot},
         pressure_trace::PressureTrace,

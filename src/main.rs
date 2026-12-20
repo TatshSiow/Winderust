@@ -60,6 +60,14 @@ fn runtime_startup(
     }
 }
 
+impl application::shutdown::FinishRecovery for std::sync::Mutex<crash_recovery::RecoveryClient> {
+    fn finish(&self) -> Result<(), String> {
+        self.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .finish()
+    }
+}
+
 fn report_recovery(event: crash_recovery::RecoveryDiagnostic<'_>) {
     use crash_recovery::RecoveryDiagnostic::*;
     match event {
@@ -240,12 +248,12 @@ fn main() {
         &runtime_settings,
     )));
 
+    let session = application::workspace::Session::new(runtime, recovery_client);
     let workspace_error = ui::run_workspace(
         settings,
         startup_warnings,
-        runtime.clone(),
+        session.clone(),
         || restore_event.and_then(SingleInstanceRestoreEvent::listen),
-        recovery_client.clone(),
         report_effective_mode_unregister_error,
         report_unobserved_capture,
     )
@@ -253,9 +261,7 @@ fn main() {
     if let Some(error) = &workspace_error {
         backend::diagnostics::error("ui.workspace.failed", error);
     }
-    if let Err(error) =
-        application::shutdown::shutdown_runtime_and_recovery(&runtime, Some(&recovery_client))
-    {
+    if let Err(error) = session.shutdown() {
         backend::diagnostics::error("recovery.watchdog.shutdown_failed", &error);
     }
     backend::diagnostics::event("application.exit.completed", "Application exit completed.");

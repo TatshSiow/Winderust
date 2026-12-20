@@ -1,17 +1,15 @@
 use std::{
     collections::{btree_map::Entry, BTreeMap},
     ptr::NonNull,
-    time::{Instant, SystemTime},
+    time::Instant,
 };
 
 use crate::{
-    backend::power_source,
-    cpu::CpuUsageMonitor,
     foreground::list_process_ids,
-    metric_values::{IoUsageSnapshot, MemoryUsageSnapshot, Sample, SampleTimestamp},
+    metric_values::{IoUsageSnapshot, MemoryUsageSnapshot},
     runtime::observations::dashboard_samples::{
-        charging_status, io_usage_from_rates, memory_usage_from_pages, CounterDeltas,
-        DashboardHistory, IoHistory, NetworkCounterSample, ProcessIoBaseline,
+        io_usage_from_rates, memory_usage_from_pages, CounterDeltas, IoHistory,
+        NetworkCounterSample, ProcessIoBaseline,
     },
     win_util::WinHandle,
 };
@@ -34,37 +32,6 @@ use windows_sys::Win32::{
         },
     },
 };
-
-#[derive(Default)]
-pub(crate) struct DashboardMetrics {
-    cpu: CpuUsageMonitor,
-    disk: DiskUsageMonitor,
-    history: DashboardHistory,
-}
-
-impl DashboardMetrics {
-    pub(crate) fn sample(&mut self) -> Sample {
-        let now = Instant::now();
-        if self.history.resumed_after_gap(now) {
-            self.cpu = CpuUsageMonitor::default();
-            self.disk = DiskUsageMonitor::default();
-        }
-        Sample {
-            captured_at: Some(SampleTimestamp {
-                instant: now,
-                wall: SystemTime::now(),
-            }),
-            charging_status: {
-                let status = power_source::read();
-                charging_status(status.plugged_in, status.charging)
-            },
-            cpu: self.cpu.sample(),
-            memory: sample_memory_usage(),
-            io: self.disk.sample(),
-            network: self.history.network(read_system_network_counters()),
-        }
-    }
-}
 
 #[derive(Default)]
 pub struct IoUsageMonitor {
@@ -269,7 +236,7 @@ impl IoProcess {
     }
 }
 
-fn read_system_network_counters() -> Option<NetworkCounterSample> {
+pub(crate) fn read_system_network_counters() -> Option<NetworkCounterSample> {
     let mut table = std::ptr::null_mut::<MIB_IF_TABLE2>();
     // SAFETY: table is a writable out-pointer that is either left null or populated with a
     // Windows allocation released with FreeMibTable.

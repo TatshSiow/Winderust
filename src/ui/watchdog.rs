@@ -2,7 +2,7 @@ mod resource_thresholds;
 mod suspension;
 
 use crate::application::process_rules::executable_identity;
-use std::{collections::BTreeMap, ops::RangeInclusive, path::Path, sync::mpsc};
+use std::{collections::BTreeMap, ops::RangeInclusive, path::Path};
 
 use cpui::{Align, IconName, TableColumn, Tone, Ui};
 use rust_i18n::t;
@@ -28,21 +28,19 @@ use crate::{
         navigation::Page,
         process_rules,
         sleep_prevention::{local_end_time, TemporaryRequests},
+        watchdog::{KeepRunningStatus, WatchdogCommands, WatchdogStatus},
         SettingsEditor,
     },
     config::executable_validation::validate_path,
     config::{
-        ExecutableSelector, InstanceLimitsRule, KeepRunningRule, MemoryTrimSettings,
-        ProcessExclusionRule, SleepPreventionRule,
+        ExecutableIdentity, ExecutableSelector, InstanceLimitsRule, KeepRunningRule,
+        MemoryTrimSettings, ProcessExclusionRule, SleepPreventionRule,
     },
-    features::watchdog::keep_running::KeepRunningState,
-    foreground::same_executable_path,
     memory_trim_values::{MemoryTrimSnapshot, MemoryTrimStatus},
     memory_units::capacity_label,
     process_values::sleep_prevention::{
         SleepPreventionSnapshot, TemporarySleepPrevention, TemporarySleepPreventionDuration,
     },
-    runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
 };
 
 const KEEP_RUNNING_DIALOG: &str = "cpui-keep-running-rule";
@@ -261,24 +259,29 @@ impl Editor {
         ui: &mut Ui<'_>,
         page: Page,
         settings: &mut SettingsEditor,
-        runtime: Option<&RuntimeHandle>,
-        status: &RuntimeFeatureStatus,
+        commands: Option<WatchdogCommands<'_>>,
+        status: WatchdogStatus<'_>,
     ) {
         let invalid = self.invalid_tabs(page);
         let tab = tab_index(page).map_or(Tab::Setup, |index| self.tabs[index]);
         match page {
             Page::ResourceThresholds => self.thresholds.view(ui, tab, settings),
-            Page::MemoryTrim => self.memory_trim(ui, tab, settings, runtime),
-            Page::KeepRunning => self.keep_running(ui, settings, runtime, status),
+            Page::MemoryTrim => self.memory_trim(ui, tab, settings, commands.as_ref()),
+            Page::KeepRunning => {
+                self.keep_running(ui, settings, commands.as_ref(), status.keep_running)
+            }
             Page::SleepPrevention => self.sleep_prevention(
                 ui,
                 tab,
                 settings,
-                runtime.map(TemporaryRequests::new),
-                &status.sleep_prevention,
+                commands.map(WatchdogCommands::temporary_requests),
+                status.sleep_prevention,
             ),
             Page::InstanceLimits => self.instance_limits(ui, settings),
-            Page::AppSuspension => self.suspension.view(ui, tab, settings, runtime, status),
+            Page::AppSuspension => {
+                self.suspension
+                    .view(ui, tab, settings, commands.as_ref(), status.app_suspension)
+            }
             _ => unreachable!("only Watchdog feature pages reach the editor"),
         }
         if self.invalid_tabs(page) != invalid {
@@ -291,7 +294,7 @@ impl Editor {
         ui: &mut Ui<'_>,
         tab: Tab,
         settings: &mut SettingsEditor,
-        runtime: Option<&RuntimeHandle>,
+        commands: Option<&WatchdogCommands<'_>>,
     ) {
         if tab == Tab::Setup {
             let setup = || MemoryTrimSettings {
@@ -309,15 +312,13 @@ impl Editor {
                             "memory_trim.trim_now"
                         }))
                         .outline()
-                        .disabled(runtime.is_none() || pending)
+                        .disabled(commands.is_none() || pending)
                         .clicked()
                     {
-                        if let Some(runtime) = runtime {
-                            let (sender, receiver) = mpsc::sync_channel(1);
-                            if let Err(error) = runtime
-                                .request_memory_trim_now(sender)
-                                .map_err(|error| error.to_string())
-                                .and_then(|_| self.trim_request.wait(ui, receiver))
+                        if let Some(commands) = commands {
+                            if let Err(error) = commands
+                                .trim_now()
+                                .and_then(|reply| self.trim_request.wait(ui, reply))
                             {
                                 notifications::error(ui, error);
                             }
@@ -658,8 +659,8 @@ impl Editor {
         &mut self,
         ui: &mut Ui<'_>,
         settings: &mut SettingsEditor,
-        runtime: Option<&RuntimeHandle>,
-        status: &RuntimeFeatureStatus,
+        commands: Option<&WatchdogCommands<'_>>,
+        status: KeepRunningStatus<'_>,
     ) {
         let dialog = KEEP_RUNNING_DIALOG;
         let mut enabled = settings.global().keep_running.enabled;
@@ -676,7 +677,7 @@ impl Editor {
         self.keep_running_error.update(
             ui,
             "keep-running-status-error",
-            status.keep_running.last_error.as_deref(),
+            status.last_error(),
             Tone::Danger,
         );
         settings_heading(ui, &t!("common.rules"));
@@ -707,35 +708,19 @@ impl Editor {
             TableColumn::new(&arguments).sortable().w(184),
             TableColumn::new(&actions).w(110).align(Align::End),
         ];
-        let runtime_status = &status.keep_running;
-        let status_for = |rule: &KeepRunningRule| {
-            let entry = runtime_status.rule_status(rule);
-            let state = if !enabled || !rule.enabled {
-                Some(KeepRunningState::Disabled)
-            } else {
-                entry.map(|status| status.state)
-            };
-            (entry, state)
-        };
         let rows = rows.sorted(ui, |index, column| {
             let rule = &rules[index];
             match column {
                 0 => TableSortKey::number(rule.enabled),
                 1 => TableSortKey::number(rule.notify),
-                2 => TableSortKey::text(t!(status_for(rule)
-                    .1
-                    .map_or("common.unknown", KeepRunningState::label_key))),
+                2 => TableSortKey::text(t!(status.row(enabled, rule).label_key)),
                 3 => TableSortKey::target(&rule.selector),
                 4 => TableSortKey::text(&rule.arguments),
                 _ => TableSortKey::Empty,
             }
         });
         let pending = settings.has_unsaved_changes();
-        let row_height = if runtime_status.rules.is_empty() {
-            50
-        } else {
-            84
-        };
+        let row_height = if status.has_rule_details() { 84 } else { 50 };
         app_rule_table(ui, &columns, rows, row_height, |row, index, icons| {
             let rule = &settings.global().keep_running.rules[index];
             let mut checked = rule.enabled;
@@ -750,20 +735,20 @@ impl Editor {
                 });
             }
             let rule = &settings.global().keep_running.rules[index];
-            let (rule_status, state) = status_for(rule);
+            let rule_status = status.row(enabled, rule);
             row.cell(|ui| {
                 ui.column().w_fill().gap(2).children(|ui| {
-                    let label = t!(state.map_or("common.unknown", KeepRunningState::label_key));
+                    let label = t!(rule_status.label_key);
                     ui.text(&label).text_sm().truncate().tooltip(&label);
-                    if let Some(rule_status) = rule_status {
-                        ui.text(t!("keep_running.attempts", count = rule_status.attempts))
+                    if let Some(attempts) = rule_status.attempts {
+                        ui.text(t!("keep_running.attempts", count = attempts))
                             .text_sm()
                             .muted();
                         if let Some(seconds) = rule_status.next_retry_seconds {
                             let retry = t!("keep_running.next_retry", seconds = seconds);
                             ui.text(&retry).text_sm().muted().truncate().tooltip(&retry);
                         }
-                        if let Some(error) = &rule_status.last_error {
+                        if let Some(error) = rule_status.last_error {
                             ui.text(error).text_sm().muted().truncate().tooltip(error);
                         }
                     }
@@ -812,7 +797,7 @@ impl Editor {
             });
             row.cell(|ui| {
                 ui.row().w_fill().gap(4).justify_end().children(|ui| {
-                    if matches!(state, Some(KeepRunningState::Paused(_))) {
+                    if rule_status.paused {
                         let resume = t!("keep_running.resume");
                         let help = if pending {
                             t!("keep_running.save_before_resume")
@@ -827,13 +812,11 @@ impl Editor {
                             .small()
                             .aria_label(&resume)
                             .tooltip(&help)
-                            .disabled(runtime.is_none() || pending)
+                            .disabled(commands.is_none() || pending)
                             .clicked()
                         {
-                            if let Some(runtime) = runtime {
-                                if let Err(error) = runtime.request_keep_running_resume(
-                                    rule.launch_executable().to_owned(),
-                                ) {
+                            if let Some(commands) = commands {
+                                if let Err(error) = commands.resume_keep_running(rule) {
                                     notifications::error(ui, error);
                                 } else {
                                     notifications::report(
@@ -944,7 +927,7 @@ impl Editor {
                             && !index
                                 .and_then(|index| rules.get(index))
                                 .is_some_and(|previous| {
-                                    same_executable_path(
+                                    executable_identity().same_path(
                                         Path::new(previous.launch_executable()),
                                         Path::new(path),
                                     )
@@ -961,7 +944,7 @@ impl Editor {
                             && !file_name(path).eq_ignore_ascii_case("winderust.exe")
                             && !rules.iter().enumerate().any(|(other, candidate)| {
                                 Some(other) != *index
-                                    && same_executable_path(
+                                    && executable_identity().same_path(
                                         Path::new(candidate.launch_executable()),
                                         Path::new(path),
                                     )
@@ -1302,8 +1285,9 @@ fn trim_error(snapshot: &MemoryTrimSnapshot) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::watchdog::WatchdogFixture;
     use crate::config::{ResourceThresholdsRule, Settings};
-    use crate::features::watchdog::keep_running::{KeepRunningRuleSnapshot, PauseReason};
+    use std::sync::mpsc;
 
     #[test]
     fn sleep_prevention_status_reports_live_windows_requests() {
@@ -1529,7 +1513,7 @@ mod tests {
                     self.2,
                     &mut self.1,
                     None,
-                    &RuntimeFeatureStatus::default(),
+                    WatchdogFixture::default().status(),
                 );
             }
         }
@@ -1782,8 +1766,12 @@ mod tests {
 
         impl cpui::App for Rules {
             fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.0
-                    .keep_running(ui, &mut self.1, None, &RuntimeFeatureStatus::default());
+                self.0.keep_running(
+                    ui,
+                    &mut self.1,
+                    None,
+                    WatchdogFixture::default().status().keep_running,
+                );
             }
         }
 
@@ -1872,7 +1860,7 @@ mod tests {
         struct Content {
             editor: Editor,
             settings: SettingsEditor,
-            status: RuntimeFeatureStatus,
+            status: WatchdogFixture,
             page: Page,
         }
         impl cpui::App for Content {
@@ -1880,8 +1868,13 @@ mod tests {
                 ui.column().w_fill().h_fill().p(16).gap(12).children(|ui| {
                     self.editor.tabs(ui, self.page, TabLayout::Compact);
                     ui.scroll().w_fill().h_fill().gap(12).children(|ui| {
-                        self.editor
-                            .view(ui, self.page, &mut self.settings, None, &self.status);
+                        self.editor.view(
+                            ui,
+                            self.page,
+                            &mut self.settings,
+                            None,
+                            self.status.status(),
+                        );
                     });
                 });
             }
@@ -1894,15 +1887,7 @@ mod tests {
         keep_rule.arguments = arguments_value.into();
         settings.keep_running.enabled = true;
         settings.keep_running.rules.push(keep_rule.clone());
-        let mut status = RuntimeFeatureStatus::default();
-        status.keep_running.enabled = true;
-        status.keep_running.rules.push(KeepRunningRuleSnapshot {
-            rule: keep_rule.into(),
-            state: KeepRunningState::Paused(PauseReason::RetryBudgetExhausted),
-            attempts: 3,
-            next_retry_seconds: None,
-            last_error: Some("Rule stopped after three attempts".into()),
-        });
+        let status = WatchdogFixture::paused(keep_rule);
         settings
             .memory_trim
             .exclusions

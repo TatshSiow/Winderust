@@ -1,12 +1,11 @@
 //! Exit confirmation and asynchronous shutdown feedback for the workspace.
 
 use super::Workspace;
-use crate::application::shutdown::shutdown_runtime_and_recovery;
 use crate::ui::{notifications, widgets::dialog_footer};
 use cpui::{ButtonVariant, Ui};
 use rust_i18n::t;
 use std::{
-    sync::{mpsc, Arc},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -166,15 +165,14 @@ impl Workspace {
             "application.exit.requested",
             "Exit requested; restoring managed state.",
         );
-        let runtime = Arc::clone(&self.runtime);
-        let recovery = self.recovery_client.clone();
+        let session = self.session.clone();
         let capture = self.interrupt_timing.take_capture();
         let (finished, done) = mpsc::channel();
         let wake = ui.waker();
         match std::thread::Builder::new()
             .name("winderust-shutdown".into())
             .spawn(move || {
-                let restoration = shutdown_runtime_and_recovery(&runtime, recovery.as_deref());
+                let restoration = session.shutdown();
                 let capture = capture.map_or(Ok(()), |capture| {
                     capture.finish().map_err(|error| error.to_string())
                 });

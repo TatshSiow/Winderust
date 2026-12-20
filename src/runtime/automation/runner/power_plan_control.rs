@@ -3,9 +3,8 @@
 use super::*;
 use crate::runtime::observations::ExecutableObservations;
 use crate::{
-    control::power_plan::PowerPlanOwner,
     features::power_plan_control::current_by_time_decision,
-    power::decision::DecisionState,
+    power::decision::{DecisionState, PowerPlanOwner},
     rules::{
         decide,
         decision_engine::waits_for_by_time,

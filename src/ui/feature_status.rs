@@ -1,10 +1,10 @@
 use super::widgets::{settings_card, settings_section};
 use crate::{
+    application::workspace::WorkspaceStatus,
     application::{
         feature_status::{self, StatusRow},
         SettingsEditor,
     },
-    runtime::automation::RuntimeStatusSnapshot,
 };
 use cpui::{Tone, Ui};
 use rust_i18n::t;
@@ -12,7 +12,7 @@ use rust_i18n::t;
 pub(super) fn view(
     ui: &mut Ui<'_>,
     editor: &SettingsEditor,
-    runtime: &RuntimeStatusSnapshot,
+    runtime: &WorkspaceStatus,
     plugged_in: Option<bool>,
 ) -> bool {
     let status = feature_status::adaptive_engine_status(editor, runtime, plugged_in);
