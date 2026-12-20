@@ -588,7 +588,9 @@ fn install_recovery_fixture(helper: RecoveryRuntime) -> Result<RecoveryClient, S
     }
     WATCHDOG_PROCESS_ID.store(helper.child.id(), Ordering::Relaxed);
     *recovery = Some(helper);
-    Ok(RecoveryClient { active: true })
+    Ok(RecoveryClient {
+        completion: Completion::Pending,
+    })
 }
 
 impl CleanExit {

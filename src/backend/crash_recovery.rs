@@ -668,33 +668,66 @@ fn recover_with_retry_using<'a>(
 }
 
 pub(crate) struct RecoveryClient {
-    active: bool,
+    completion: Completion,
+}
+
+enum Completion {
+    Pending,
+    #[cfg(test)]
+    Simulated(Box<dyn FnOnce() -> Result<(), String> + Send>),
+    Interrupted,
+    Finished(Result<(), String>),
 }
 
 impl RecoveryClient {
+    #[cfg(test)]
+    pub(crate) fn with_test_wait(
+        wait: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) -> Self {
+        Self {
+            completion: Completion::Simulated(Box::new(wait)),
+        }
+    }
+
     pub(crate) fn start(report: Report) -> Self {
-        match initialize_inner(report) {
-            Ok(()) => Self { active: true },
+        let completion = match initialize_inner(report) {
+            Ok(()) => Completion::Pending,
             Err(error) => {
                 let message = format!("Crash recovery protection is unavailable: {error}");
                 report(RecoveryDiagnostic::StartupFailed(&message));
                 let _ = STARTUP_ERROR.set(message);
-                Self { active: false }
+                Completion::Finished(Ok(()))
             }
-        }
+        };
+        Self { completion }
     }
 
     pub(crate) fn finish(&mut self) -> Result<(), String> {
-        if !self.active {
-            return Ok(());
-        }
-
-        let runtime = RUNTIME
-            .lock()
-            .map_err(|_| "Crash recovery state is poisoned.".to_owned())?
-            .take();
-        self.active = false;
-        runtime.map_or(Ok(()), finish_recovery_runtime)
+        // The exit worker and Host fallback share the client mutex. Once the
+        // helper is detached, a second caller cannot infer success from an empty slot.
+        let outcome = match std::mem::replace(&mut self.completion, Completion::Interrupted) {
+            Completion::Pending => {
+                let runtime = RUNTIME
+                    .lock()
+                    .map_err(|_| "Crash recovery state is poisoned.".to_owned())
+                    .map(|mut slot| slot.take());
+                runtime
+                    .and_then(|helper| {
+                        helper.ok_or_else(|| {
+                            "Crash recovery helper is missing. Recovery is unconfirmed.".to_owned()
+                        })
+                    })
+                    .and_then(finish_recovery_runtime)
+            }
+            #[cfg(test)]
+            Completion::Simulated(wait) => wait(),
+            Completion::Interrupted => {
+                Err("Crash recovery shutdown was interrupted; recovery is unconfirmed.".to_owned())
+            }
+            Completion::Finished(result) => result,
+        };
+        self.completion = Completion::Finished(outcome.clone());
+        outcome
     }
 }
 
