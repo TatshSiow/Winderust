@@ -673,18 +673,23 @@ fn suspension_clicked(ui: &mut Ui<'_>, resume: bool, allowed: bool) -> bool {
     });
     let pressed = ui.input().pressed;
     let down = ui.input().down;
+    let release_first = pressed && ui.input().released && down;
     let (previous, cancelled) = ui.local_mut(
         "suspension",
         || (button, false),
         |(last, cancelled)| {
             // CPUI may keep pointer capture through a frame without the original offer.
+            let discard_release = *cancelled && release_first;
             if pressed {
                 *cancelled = false;
             }
             if down && !button.pressed() {
                 *cancelled = true;
             }
-            (std::mem::replace(last, button), *cancelled)
+            (
+                std::mem::replace(last, button),
+                discard_release || *cancelled,
+            )
         },
     );
     // Recover keyboard focus only when CPUI confirms the old button still owns
@@ -1160,6 +1165,35 @@ mod tests {
                     dialog.app.suspended = !suspended;
                     dialog.draw();
                     assert_eq!(dialog.release(), None);
+                }
+            });
+        }
+
+        #[test]
+        fn coalesced_details_release_cannot_revive_a_cancelled_press() {
+            crate::ui::test_both_languages(|_| {
+                for suspended in [false, true] {
+                    let mut dialog = Dialog::open(suspended);
+                    dialog.press();
+                    dialog.app.suspended = !suspended;
+                    dialog.draw();
+                    dialog.app.suspended = suspended;
+                    dialog.draw();
+
+                    dialog.context.input.pressed = true;
+                    dialog.context.input.released = true;
+                    dialog.context.input.down = true;
+                    dialog.draw();
+                    assert_eq!(dialog.app.action.take(), None);
+                    assert_eq!(dialog.release(), Some(Action::Suspend(!suspended)));
+                    dialog.draw();
+                    assert_eq!(dialog.app.action.take(), None);
+
+                    dialog.context.input.pressed = true;
+                    dialog.context.input.released = true;
+                    dialog.context.input.down = false;
+                    dialog.draw();
+                    assert_eq!(dialog.app.action.take(), Some(Action::Suspend(!suspended)));
                 }
             });
         }
