@@ -553,6 +553,7 @@ impl SharedAutomationState {
         let mut state = self.lock_state();
         // A callback already copied by the tray can outlive its registration.
         state.tray_power = None;
+        state.pending_auto_exclusions_retry_at = None;
         if !state.stop_requested {
             state.stop_requested = true;
             for command in state.process_control_commands.drain(..) {
@@ -1084,6 +1085,14 @@ impl RuntimeHandle {
         self.shared
             .pending_auto_exclusions_generation
             .fetch_add(1, Ordering::Release);
+        if state.worker_accepting_work {
+            // Recompute the wait without invalidating any policy observations.
+            self.shared.changed.notify_one();
+        } else {
+            drop(state);
+            // The last automation may have retired before persistence failed.
+            let _ = self.sync_worker(None);
+        }
     }
 
     pub fn request_app_suspension_path_action(
@@ -1428,7 +1437,10 @@ impl RuntimeHandle {
             if state.stop_requested {
                 return Err(RuntimeCommandError::RuntimeStopped);
             }
-            if !start_requested && !automation_worker_required(&state.settings) {
+            if !start_requested
+                && state.pending_auto_exclusions_retry_at.is_none()
+                && !automation_worker_required(&state.settings)
+            {
                 return Ok(());
             }
             state.worker_accepting_work = true;
@@ -1645,6 +1657,17 @@ fn run_background_automation(
     mut sample_bottleneck: impl FnMut(&mut RuntimeCore) -> BottleneckSnapshot,
 ) -> Result<(), String> {
     let _exit_guard = AutomationWorkerExitGuard { shared: &shared };
+    // A retry-only wake needs no native resources, catalog or policy work.
+    let retry_only = {
+        let state = shared.lock_state();
+        (state.pending_auto_exclusions_retry_at.is_some()
+            && state.process_control_commands.is_empty()
+            && !automation_worker_required(&state.settings))
+        .then_some(state.change_generation)
+    };
+    if retry_only.is_some_and(|generation| commit_worker_exit(&shared, generation)) {
+        return Ok(());
+    }
     let mut runner = RuntimeCore::for_worker(&shared)?;
     let mut scheduler = RefreshScheduler::new(Instant::now());
     let mut running_app_refresh = RunningAppRefresh::default();
@@ -2664,15 +2687,6 @@ fn next_cpu_allocation_reconciliation_retry_interval(current: Duration) -> Durat
 fn worker_exit_is_still_idle(shared: &SharedAutomationState, observed_generation: u64) -> bool {
     let state = shared.lock_state();
     state.stop_requested || state.change_generation == observed_generation
-}
-
-fn commit_worker_exit(shared: &SharedAutomationState, observed_generation: u64) -> bool {
-    let mut state = shared.lock_state();
-    if !state.stop_requested && state.change_generation != observed_generation {
-        return false;
-    }
-    state.worker_accepting_work = false;
-    true
 }
 
 // Periodic waits were measured before publishing status. Retry and power
