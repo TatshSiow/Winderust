@@ -189,6 +189,36 @@ fn desktop_and_application_cannot_open_native_process_or_thread_handles() {
 }
 
 #[test]
+fn smoke_driver_cannot_borrow_the_fixture_writer_boundary() {
+    let index = Index::parse(&Files::from([
+        ("src/main.rs".into(), String::new()),
+        ("build.rs".into(), String::new()),
+        (
+            "tests/recovery_smoke.rs".into(),
+            r#"
+            mod fixture_control {
+                fn cleanup() { let _ = windows_sys::Win32::System::Threading::TerminateProcess; }
+            }
+            fn driver() { let _ = windows_sys::Win32::System::Threading::TerminateProcess; }
+            mod fixture_control_extra {
+                fn seed() { let _ = windows_sys::Win32::System::Threading::SetProcessDefaultCpuSets; }
+            }
+            "#.into(),
+        ),
+    ]));
+    let errors = Graph::scan(&index).regressions(&Graph::default());
+    for name in ["driver", "seed"] {
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("host") && e.contains(name)),
+            "{errors:?}"
+        );
+    }
+    assert!(!errors.iter().any(|e| e.contains("cleanup")), "{errors:?}");
+}
+
+#[test]
 fn recovery_mutations_are_private_to_control() {
     let scan = graph(
         r#"

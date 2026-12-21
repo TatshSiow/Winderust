@@ -296,6 +296,11 @@ and limits of source analysis.
   [scenario driver](../src/recovery_smoke_driver.rs) dispatches verified fixture requests
   and coordinates the Runtime command and App shutdown sequence. [Fixture operations](../src/backend/crash_recovery/smoke.rs)
   stay in Control, including target verification, helper operations and process placement.
+  The [subprocess tests](../tests/recovery_smoke.rs) choose failure order, manage their own
+  parent process through the standard child API and verify the result.
+  Their [test-only Control adapter](../tests/fixture_control/mod.rs) seeds CPU Sets on its own
+  disposable child and checks the helper's path and creation time before retaining a termination
+  handle. Neither operation accepts a caller-supplied process handle.
 - `src/backend/crash_recovery.rs` owns the watchdog lifecycle and native restoration.
   The active mode creates one client. The production controllers share its protected state.
   Host supplies a diagnostic callback at startup and owns logger initialization and flushing.

@@ -356,12 +356,17 @@ Assert-NoUnexpectedWriter `
 Assert-NoUnexpectedWriter `
     -Mechanism 'CPU Sets (Soft)' `
     -ApiPattern 'SetProcessDefaultCpuSets' `
-    -AllowedLocationPattern '^(?:src\\(?:backend\\crash_recovery|platform\\windows\\cpu_allocation)|tests\\recovery_smoke)\.rs:'
+    -AllowedLocationPattern '^(?:src\\(?:backend\\crash_recovery|platform\\windows\\cpu_allocation)|tests\\fixture_control\\mod)\.rs:'
+
+Assert-NoSourceMatch `
+    -Boundary 'recovery scenario driver cannot borrow raw Windows handles or native setters' `
+    -Pattern 'unsafe\s*\{|OpenProcess|TerminateProcess|SetProcessDefaultCpuSets|AsRawHandle' `
+    -Paths @('tests/recovery_smoke.rs')
 
 Assert-SourceMatchCount `
     -Boundary 'recovery fixture seeds its own child CPU Set' `
     -Pattern 'SetProcessDefaultCpuSets\s*\(' `
-    -Paths @('tests/recovery_smoke.rs') `
+    -Paths @('tests/fixture_control/mod.rs') `
     -ExpectedCount 1
 
 Assert-SourceMatchCount `
@@ -588,12 +593,12 @@ Assert-NoUnexpectedWriter `
 Assert-NoUnexpectedWriter `
     -Mechanism 'process termination' `
     -ApiPattern 'TerminateProcess' `
-    -AllowedLocationPattern '^(?:src\\platform\\windows\\(?:process_termination|keep_running)|tests\\recovery_smoke)\.rs:'
+    -AllowedLocationPattern '^(?:src\\platform\\windows\\(?:process_termination|keep_running)|tests\\fixture_control\\mod)\.rs:'
 
 Assert-SourceMatchCount `
     -Boundary 'recovery fixture terminates its owned helper during cleanup or drop' `
     -Pattern 'TerminateProcess\s*\(' `
-    -Paths @('tests/recovery_smoke.rs') `
+    -Paths @('tests/fixture_control/mod.rs') `
     -ExpectedCount 2
 
 Assert-SourceMatchCount `
