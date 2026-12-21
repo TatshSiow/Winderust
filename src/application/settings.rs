@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use super::process_list_values::PriorityRequest;
 use crate::config::startup::StartupRegistrationError;
+use crate::config::storage::SaveError;
 pub(crate) use crate::config::SettingsRevision;
 use crate::config::{self, normalize_path_slashes, PowerSourceProfile, Settings};
 use crate::foreground::same_executable_path;
@@ -150,11 +151,22 @@ pub(crate) enum SettingsCoordinatorError {
     )]
     RecoveryRequired,
     #[error("{0}")]
-    Save(String),
+    Save(SaveError),
     #[error("{0}")]
     Export(String),
     #[error("{0}")]
     Import(String),
+}
+
+impl SettingsCoordinatorError {
+    pub(super) fn retryable_exclusion_save(&self) -> bool {
+        // Validation also reports unavailable executable identity as text.
+        // Only a typed repair requirement should park a pending exclusion.
+        matches!(
+            self,
+            Self::Save(SaveError::Write(_) | SaveError::Validation(_))
+        )
+    }
 }
 
 impl SettingsCoordinator {
@@ -277,7 +289,7 @@ impl SettingsCoordinator {
         let mut candidate = draft.value.clone();
         candidate
             .validate(&WindowsIdentity)
-            .map_err(SettingsCoordinatorError::Save)?;
+            .map_err(|error| SettingsCoordinatorError::Save(SaveError::Validation(error)))?;
         candidate.sync_shared_settings_to_battery();
         self.storage
             .save(&candidate)
@@ -841,7 +853,7 @@ pub fn runtime_settings_for(current: &Settings, persisted: &Settings) -> Setting
 
 trait SettingsStorage: Send + Sync {
     fn load(&self) -> Result<Settings, String>;
-    fn save(&self, settings: &Settings) -> Result<(), String>;
+    fn save(&self, settings: &Settings) -> Result<(), SaveError>;
     fn import(&self, path: &Path) -> Result<Settings, String>;
     fn export(&self, path: &Path, settings: &Settings) -> Result<(), String>;
 }
@@ -854,7 +866,7 @@ impl SettingsStorage for ConfigStorage {
         config::storage::load()
     }
 
-    fn save(&self, settings: &Settings) -> Result<(), String> {
+    fn save(&self, settings: &Settings) -> Result<(), SaveError> {
         config::storage::save(settings)
     }
 
