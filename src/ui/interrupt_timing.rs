@@ -217,14 +217,32 @@ impl Editor {
         }
     }
 
-    pub(super) fn take_capture(&mut self) -> Option<InterruptTimingCapture> {
-        let mut capture = self.capture.take()?;
+    pub(super) fn take_capture(
+        &mut self,
+        spawn: impl FnOnce(Option<Receiver<InterruptTimingCapture>>) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        if self.capture.is_none() {
+            return spawn(None);
+        }
+        // Keep the sole result receiver in the editor until the exit worker exists.
+        let (tx, rx) = mpsc::channel();
+        spawn(Some(rx))?;
+        let Some(mut capture) = self.capture.take() else {
+            return Err(std::io::Error::other("Missing Interrupt Timing capture."));
+        };
         capture.cancel();
-        Some(capture)
+        if let Err(mpsc::SendError(capture)) = tx.send(capture) {
+            self.capture = Some(capture);
+            self.cancelling = true;
+            return Err(std::io::Error::other(
+                "Shutdown worker did not accept capture.",
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn finish(&mut self) -> Result<(), String> {
-        self.take_capture().map_or(Ok(()), |capture| {
+        self.capture.take().map_or(Ok(()), |capture| {
             capture.finish().map_err(|error| error.to_string())
         })
     }
@@ -550,7 +568,31 @@ mod tests {
 
     #[test]
     fn capture_warns_before_results_and_keeps_the_previous_report_on_cleanup() {
-        let (capture, result) = InterruptTimingCapture::expired_for_test();
+        let [(capture, result), (other, queued)] =
+            [(); 2].map(|_| InterruptTimingCapture::expired_for_test());
+        let mut shutdown = Editor {
+            capture: Some(other),
+            ..Editor::default()
+        };
+        queued
+            .send(Err(InterruptTimingError::Cleanup(
+                "failed lease cleanup".into(),
+            )))
+            .unwrap();
+        let fail = |editor: &mut Editor| {
+            let error = editor
+                .take_capture(|_| Err(std::io::Error::other("spawn denied")))
+                .unwrap_err();
+            assert_eq!(error.to_string(), "spawn denied");
+            assert!(editor.capture.is_some(), "spawn failure lost the capture");
+        };
+        fail(&mut shutdown);
+        assert!(shutdown
+            .finish()
+            .unwrap_err()
+            .contains("failed lease cleanup"));
+        assert!(shutdown.finish().is_ok());
+
         let mut editor = Editor {
             capture: Some(capture),
             report: Some(report(true)),
@@ -614,6 +656,7 @@ mod tests {
         }));
         assert!(editor.capture.is_some());
 
+        fail(&mut editor);
         result
             .send(Err(InterruptTimingError::Cancelled))
             .expect("finish fake capture");
