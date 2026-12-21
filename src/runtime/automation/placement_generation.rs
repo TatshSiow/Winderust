@@ -10,12 +10,12 @@ use crate::{
         },
         process::{ControlOwner, ProcessControlError, ProcessControlTarget},
     },
-    cpu_allocation::{
+    cpu_topology::CpuTopology,
+    features::cpu_control::cpu_allocation::{
         generation::{Generation, Retained, Role, ZoneHistory},
         CpuAllocationGeneration, CpuAllocationMode, CpuAllocationSnapshot, CpuAllocationTarget,
         ZoneAllocationFailure,
     },
-    cpu_topology::CpuTopology,
     features::record_process_mutation_failure,
     process_values::ProcessTargetKey,
     rules::{

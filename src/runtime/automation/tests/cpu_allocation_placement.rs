@@ -12,8 +12,8 @@ use crate::{
         },
         process::ControlOwner,
     },
-    cpu_allocation::{CpuAllocationMode, CpuAllocationTarget},
     cpu_topology::{test_selection, test_topology, CpuSelection},
+    features::cpu_control::cpu_allocation::{CpuAllocationMode, CpuAllocationTarget},
     process_values::ProcessInfo,
     runtime::observations::{CycleObservations, ObservationSources},
 };
@@ -660,7 +660,7 @@ fn empty_static_pass_keeps_scan_count_without_topology_or_path_reads() {
         );
         assert_eq!(
             status,
-            crate::cpu_allocation::CpuAllocationSnapshot {
+            crate::features::cpu_control::cpu_allocation::CpuAllocationSnapshot {
                 enabled: true,
                 scanned_processes: 1,
                 ..Default::default()

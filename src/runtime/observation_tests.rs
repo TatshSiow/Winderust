@@ -406,8 +406,8 @@ fn adaptive_service_protection_reads_only_during_pressure_and_pauses_on_failure(
 #[test]
 fn idle_restraint_still_scans_for_independently_enabled_placement() {
     use crate::{
-        adaptive_engine_process::RestraintIdlePause,
         config::AdaptiveEngineProcessSettings,
+        features::cpu_control::adaptive_engine_process::RestraintIdlePause,
         runtime::automation::adaptive_engine::{
             AdaptiveEngineProcessManager, AdaptiveEngineProcessUpdate,
         },

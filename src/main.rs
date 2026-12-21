@@ -35,7 +35,6 @@ use backend::{
     audio_activity, crash_recovery, dashboard_metrics, power_source, privilege, process_icon,
     self_power, tray, win_util, windows_events,
 };
-use features::cpu_control::{adaptive_engine_process, cpu_allocation};
 
 rust_i18n::i18n!("locales", fallback = "en");
 

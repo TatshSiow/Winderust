@@ -1,8 +1,8 @@
 use super::SettingsEditor;
 use crate::{
-    adaptive_engine_process::{RestraintIdlePause, ZoneStatus},
     application::workspace::WorkspaceStatus,
     config::{PowerSourceProfile, Settings},
+    features::cpu_control::adaptive_engine_process::{RestraintIdlePause, ZoneStatus},
     metric_values::BottleneckState,
     process_values::AdaptiveRestraintState,
     runtime::automation::adaptive_engine::AdaptiveEngineProcessSnapshot,

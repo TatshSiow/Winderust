@@ -7,7 +7,7 @@ use crate::{
         cpu_allocation::{CpuAllocationCoordinator, CpuAllocationPlatform},
         process::ControlOwner,
     },
-    cpu_allocation::{
+    features::cpu_control::cpu_allocation::{
         selection::{select, Selection},
         CpuAllocationMode, CpuAllocationSnapshot,
     },
