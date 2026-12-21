@@ -7,7 +7,7 @@ use std::{
     process::{Child, ChildStdin, Command, ExitStatus, Stdio},
     sync::{
         atomic::Ordering::Relaxed,
-        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
+        mpsc::{self, Receiver, Sender, TryRecvError},
     },
     thread,
     time::{Duration, Instant},
@@ -21,7 +21,7 @@ mod lease;
 mod worker;
 
 use crate::metric_values::interrupt_timing::{
-    CaptureUpdate, InterruptTimingError, InterruptTimingReport, Outcome,
+    worker_error, InterruptTimingError, Outcome, CANCEL_LIMIT, CLEANUP_GRACE,
 };
 use lease::LeaseGuard;
 
@@ -31,8 +31,6 @@ const START: u8 = 1;
 const STARTUP_RECORD_LEN: usize = 17;
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 const CAPTURE_LIMIT: Duration = Duration::from_secs(12);
-const CANCEL_LIMIT: Duration = Duration::from_secs(4);
-const CLEANUP_GRACE: Duration = Duration::from_secs(1);
 const WORKER_POLL: Duration = Duration::from_millis(20);
 const EXIT_CONFIRMATION_POLL: Duration = Duration::from_millis(50);
 
@@ -50,14 +48,6 @@ mod worker_pid {
 pub(crate) use worker_pid::is_worker_process;
 use worker_pid::{STARTING, WORKER_PROCESS_ID};
 
-#[derive(Debug)]
-pub(crate) struct InterruptTimingCapture {
-    cancel_signal: Option<Sender<()>>,
-    outcome: Option<Receiver<Outcome>>,
-    deadline: Instant,
-    cleanup_pending: bool,
-}
-
 fn deliver_result(
     sender: Sender<Outcome>,
     result: Outcome,
@@ -68,100 +58,23 @@ fn deliver_result(
     }
 }
 
-impl InterruptTimingCapture {
-    pub(crate) fn start(
-        report_unobserved: fn(&InterruptTimingError),
-    ) -> Result<Self, InterruptTimingError> {
-        let reservation = WorkerReservation::acquire()?;
-        let identity = CaptureIdentity::new()?;
-        let deadline = Instant::now() + CAPTURE_LIMIT;
-        let (cancel_signal, cancelled) = mpsc::channel();
-        let (sender, outcome) = mpsc::channel();
-        thread::Builder::new()
-            .name("interrupt-timing-worker-reaper".into())
-            .spawn(move || {
-                let result = supervise_worker(identity, &cancelled, deadline);
-                drop(reservation);
-                deliver_result(sender, result, report_unobserved);
-            })
-            .map_err(worker_error)?;
-        Ok(Self {
-            cancel_signal: Some(cancel_signal),
-            outcome: Some(outcome),
-            deadline: deadline + CLEANUP_GRACE,
-            cleanup_pending: false,
+pub(crate) fn start_capture(
+    cancelled: Receiver<()>,
+    sender: Sender<Outcome>,
+    report_unobserved: fn(&InterruptTimingError),
+) -> Result<Instant, InterruptTimingError> {
+    let reservation = WorkerReservation::acquire()?;
+    let identity = CaptureIdentity::new()?;
+    let deadline = Instant::now() + CAPTURE_LIMIT;
+    thread::Builder::new()
+        .name("interrupt-timing-worker-reaper".into())
+        .spawn(move || {
+            let result = supervise_worker(identity, &cancelled, deadline);
+            drop(reservation);
+            deliver_result(sender, result, report_unobserved);
         })
-    }
-
-    pub(crate) fn cancel(&mut self) {
-        if self.cancel_signal.take().is_some() {
-            self.deadline = self
-                .deadline
-                .min(Instant::now() + CANCEL_LIMIT + CLEANUP_GRACE);
-        }
-    }
-
-    pub(crate) fn poll(&mut self) -> Option<CaptureUpdate> {
-        let result = match self.outcome.as_ref()?.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => {
-                if self.cleanup_pending || Instant::now() < self.deadline {
-                    return None;
-                }
-                self.cleanup_pending = true;
-                self.cancel();
-                return Some(CaptureUpdate::CleanupPending(pending_timeout()));
-            }
-            Err(error) => Err(worker_error(error)),
-        };
-        self.outcome.take();
-        self.cancel();
-        Some(CaptureUpdate::Finished(result))
-    }
-
-    pub(crate) fn finish(self) -> Result<(), InterruptTimingError> {
-        self.finish_with_grace(Duration::ZERO).map(|_| ())
-    }
-
-    #[cfg(feature = "runtime-benchmark")]
-    pub(crate) fn finish_with_report(
-        self,
-    ) -> Result<Option<InterruptTimingReport>, InterruptTimingError> {
-        // Give the reaper a bounded chance to confirm cleanup after a capture timeout.
-        self.finish_with_grace(CLEANUP_GRACE)
-    }
-
-    fn finish_with_grace(
-        mut self,
-        grace: Duration,
-    ) -> Result<Option<InterruptTimingReport>, InterruptTimingError> {
-        self.cancel();
-        let Some(outcome) = self.outcome.take() else {
-            return Ok(None);
-        };
-        let deadline = self.deadline + grace;
-        match outcome.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(Ok(report)) => Ok(Some(report)),
-            Ok(Err(InterruptTimingError::Cancelled)) => Ok(None),
-            Ok(Err(error)) => Err(error),
-            Err(RecvTimeoutError::Timeout) => Err(pending_timeout()),
-            Err(error) => Err(worker_error(error)),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn expired_for_test() -> (Self, Sender<Outcome>) {
-        let (sender, outcome) = mpsc::channel();
-        (
-            Self {
-                cancel_signal: None,
-                outcome: Some(outcome),
-                deadline: Instant::now(),
-                cleanup_pending: false,
-            },
-            sender,
-        )
-    }
+        .map_err(worker_error)?;
+    Ok(deadline)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -411,16 +324,8 @@ fn decode_worker_outcome(status: ExitStatus, output: WorkerOutput) -> Outcome {
     Err(worker_error(format!("invalid report ({status})")))
 }
 
-fn pending_timeout() -> InterruptTimingError {
-    InterruptTimingError::TimedOut("Waiting for helper exit and capture cleanup.".into())
-}
-
 fn helper_timeout() -> InterruptTimingError {
     InterruptTimingError::TimedOut("The helper did not finish within its time limit.".into())
-}
-
-fn worker_error(error: impl std::fmt::Display) -> InterruptTimingError {
-    InterruptTimingError::Worker(format!("Interrupt timing worker: {error}"))
 }
 
 #[cfg(test)]

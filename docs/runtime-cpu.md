@@ -181,10 +181,12 @@
 
 ## Interrupt Timing
 
-[Control](../src/platform/windows/interrupt_timing.rs) owns the capture, helper and cleanup. It forwards an
-undeliverable capture failure to the reporter supplied by Host. [Model](../src/metric_values/interrupt_timing.rs)
-holds the report and errors. The [Application exporter](../src/application/interrupt_timing.rs) writes a
-completed report for the user or the benchmark. Export never starts or stops a trace.
+[Host](../src/main.rs) supplies the same start operation to Desktop and the benchmark.
+[Application](../src/application/interrupt_timing.rs) owns the pending result and cancellation signal,
+reports cleanup progress and exports completed reports. It reads the local date only when choosing a
+filename. [Control](../src/platform/windows/interrupt_timing.rs) reserves the capture slot, supervises
+the helper and owns native trace cleanup. Host receives failures when the result receiver is gone.
+[Model](../src/metric_values/interrupt_timing.rs) holds the report, errors and shared timeout values.
 
 - Run diagnostic in the Diagnostics section of Settings → Experimental starts a five-second, in-memory trace even
   when Adaptive Engine is off. It changes no settings or scheduling rules. The result shows up to five rows by

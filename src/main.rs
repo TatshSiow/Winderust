@@ -95,6 +95,15 @@ fn report_active_plan_read_error(error: &str) {
     backend::diagnostics::error("power.managed_plan.recovery_failed", error);
 }
 
+fn start_interrupt_timing() -> Result<
+    application::interrupt_timing::InterruptTimingCapture,
+    metric_values::interrupt_timing::InterruptTimingError,
+> {
+    application::interrupt_timing::InterruptTimingCapture::start(|cancel, outcome| {
+        backend::interrupt_timing::start_capture(cancel, outcome, report_unobserved_capture)
+    })
+}
+
 fn report_unobserved_capture(error: &metric_values::interrupt_timing::InterruptTimingError) {
     backend::diagnostics::error(
         "interrupt_timing.capture.result_unobserved",
@@ -264,7 +273,7 @@ fn main() {
             ),
             report_effective_mode_unregister_error,
         ),
-        report_unobserved_capture,
+        start_interrupt_timing,
     )
     .err();
     if let Some(error) = &workspace_error {

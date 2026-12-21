@@ -1,5 +1,118 @@
-use crate::metric_values::interrupt_timing::InterruptTimingReport;
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
+    time::{Duration, Instant},
+};
+
+use crate::metric_values::interrupt_timing::{
+    worker_error, CaptureUpdate, InterruptTimingError, InterruptTimingReport, Outcome,
+    CANCEL_LIMIT, CLEANUP_GRACE,
+};
+use crate::platform::windows::local_clock::local_date_today;
+
+pub(crate) type StartCapture = fn() -> Result<InterruptTimingCapture, InterruptTimingError>;
+
+#[derive(Debug)]
+pub(crate) struct InterruptTimingCapture {
+    cancel_signal: Option<Sender<()>>,
+    outcome: Option<Receiver<Outcome>>,
+    deadline: Instant,
+    cleanup_pending: bool,
+}
+
+impl InterruptTimingCapture {
+    pub(crate) fn start(
+        launch: impl FnOnce(Receiver<()>, Sender<Outcome>) -> Result<Instant, InterruptTimingError>,
+    ) -> Result<Self, InterruptTimingError> {
+        let (cancel_signal, cancelled) = mpsc::channel();
+        let (sender, outcome) = mpsc::channel();
+        let deadline = launch(cancelled, sender)?;
+        Ok(Self {
+            cancel_signal: Some(cancel_signal),
+            outcome: Some(outcome),
+            deadline: deadline + CLEANUP_GRACE,
+            cleanup_pending: false,
+        })
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        if self.cancel_signal.take().is_some() {
+            self.deadline = self
+                .deadline
+                .min(Instant::now() + CANCEL_LIMIT + CLEANUP_GRACE);
+        }
+    }
+
+    pub(crate) fn poll(&mut self) -> Option<CaptureUpdate> {
+        let result = match self.outcome.as_ref()?.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => {
+                if self.cleanup_pending || Instant::now() < self.deadline {
+                    return None;
+                }
+                self.cleanup_pending = true;
+                self.cancel();
+                return Some(CaptureUpdate::CleanupPending(pending_timeout()));
+            }
+            Err(error) => Err(worker_error(error)),
+        };
+        self.outcome.take();
+        self.cancel();
+        Some(CaptureUpdate::Finished(result))
+    }
+
+    pub(crate) fn finish(self) -> Result<(), InterruptTimingError> {
+        self.finish_with_grace(Duration::ZERO).map(|_| ())
+    }
+
+    #[cfg(feature = "runtime-benchmark")]
+    pub(crate) fn finish_with_report(
+        self,
+    ) -> Result<Option<InterruptTimingReport>, InterruptTimingError> {
+        // Give the reaper a bounded chance to confirm cleanup after a capture timeout.
+        self.finish_with_grace(CLEANUP_GRACE)
+    }
+
+    fn finish_with_grace(
+        mut self,
+        grace: Duration,
+    ) -> Result<Option<InterruptTimingReport>, InterruptTimingError> {
+        self.cancel();
+        let Some(outcome) = self.outcome.take() else {
+            return Ok(None);
+        };
+        let deadline = self.deadline + grace;
+        match outcome.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Ok(report)) => Ok(Some(report)),
+            Ok(Err(InterruptTimingError::Cancelled)) => Ok(None),
+            Ok(Err(error)) => Err(error),
+            Err(RecvTimeoutError::Timeout) => Err(pending_timeout()),
+            Err(error) => Err(worker_error(error)),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn expired_for_test() -> (Self, Sender<Outcome>) {
+        let (sender, outcome) = mpsc::channel();
+        (
+            Self {
+                cancel_signal: None,
+                outcome: Some(outcome),
+                deadline: Instant::now(),
+                cleanup_pending: false,
+            },
+            sender,
+        )
+    }
+}
+
+fn pending_timeout() -> InterruptTimingError {
+    InterruptTimingError::TimedOut("Waiting for helper exit and capture cleanup.".into())
+}
+
+pub(crate) fn export_filename() -> String {
+    format!("winderust_interrupt_timing_{}.json", local_date_today())
+}
 
 pub(crate) fn export_report(path: &Path, report: &InterruptTimingReport) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(report).map_err(|error| error.to_string())?;
@@ -11,6 +124,48 @@ pub(crate) fn export_report(path: &Path, report: &InterruptTimingReport) -> Resu
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn cancellation_does_not_finish_a_capture_before_the_worker_replies() {
+        let (tx, rx) = mpsc::channel();
+        let mut capture = InterruptTimingCapture::start(|cancel, outcome| {
+            tx.send((cancel, outcome)).unwrap();
+            Ok(Instant::now() + Duration::from_secs(60))
+        })
+        .unwrap();
+        let (cancel, outcome) = rx.recv().unwrap();
+        capture.cancel();
+        assert!(matches!(cancel.try_recv(), Err(TryRecvError::Disconnected)));
+        let deadline = capture.deadline;
+        capture.cancel();
+        assert_eq!(deadline, capture.deadline);
+        assert!(capture.poll().is_none());
+        capture.deadline = Instant::now();
+        assert!(matches!(
+            capture.poll(),
+            Some(CaptureUpdate::CleanupPending(_))
+        ));
+        assert!(capture.poll().is_none());
+        outcome
+            .send(Err(InterruptTimingError::Cleanup("unreleased".into())))
+            .unwrap();
+        assert!(matches!(
+            capture.poll(),
+            Some(CaptureUpdate::Finished(Err(InterruptTimingError::Cleanup(
+                _
+            ))))
+        ));
+        assert!(capture.poll().is_none());
+    }
+
+    #[test]
+    fn a_disconnected_worker_is_not_confirmed_cleanup() {
+        let capture = InterruptTimingCapture::start(|_, _| Ok(Instant::now())).unwrap();
+        assert!(matches!(
+            capture.finish(),
+            Err(InterruptTimingError::Worker(_))
+        ));
+    }
 
     #[test]
     fn report_export_preserves_warnings_driver_rows_and_cpu_availability() {

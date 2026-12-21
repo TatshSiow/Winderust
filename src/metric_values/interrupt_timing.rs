@@ -1,6 +1,15 @@
 //! Shared capture result and wire format. No trace, worker or output handles.
 use serde::{Deserialize, Serialize};
 
+use std::time::Duration;
+
+pub(crate) const CANCEL_LIMIT: Duration = Duration::from_secs(4);
+pub(crate) const CLEANUP_GRACE: Duration = Duration::from_secs(1);
+
+pub(crate) fn worker_error(error: impl std::fmt::Display) -> InterruptTimingError {
+    InterruptTimingError::Worker(format!("Interrupt timing worker: {error}"))
+}
+
 pub(crate) const CAPTURE_SECONDS: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
