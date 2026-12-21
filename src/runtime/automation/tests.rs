@@ -2728,6 +2728,184 @@ fn pending_auto_exclusion_patch_rebases_when_persisted_settings_advance() {
     assert_eq!(patch.process_priority, vec![r"C:\Apps\worker.exe"]);
 }
 
+#[cfg(not(miri))]
+#[test]
+fn parked_auto_exclusion_retry_wakes_once_without_another_event() {
+    let automation = idle_runtime();
+    let (wake, updates) = std::sync::mpsc::channel();
+    automation.set_auto_exclusion_wake(Arc::new(move || {
+        let _ = wake.send(Instant::now());
+    }));
+    let path = r"C:\Apps\worker.exe";
+    update_process_priority_status(
+        &automation.shared,
+        ProcessPrioritySnapshot {
+            auto_excluded_processes: vec![path.into()],
+            ..Default::default()
+        },
+    );
+    updates.try_recv().expect("new patch");
+    let mut generation = 0;
+    let patch = automation
+        .take_auto_exclusion_patch_since(&mut generation)
+        .unwrap();
+    let failed_at = Instant::now();
+    automation.requeue_auto_exclusion_patch(patch);
+    assert!(automation
+        .take_auto_exclusion_patch_since(&mut generation)
+        .is_none());
+
+    // A parked workspace only gets another update when the registered callback fires.
+    let woke_at = updates
+        .recv_timeout(AUTO_EXCLUSION_PATCH_RETRY_INTERVAL + Duration::from_secs(5))
+        .expect("persistence retry never woke the parked workspace");
+    assert!(woke_at >= failed_at + AUTO_EXCLUSION_PATCH_RETRY_INTERVAL);
+    let retry = automation
+        .take_auto_exclusion_patch_since(&mut generation)
+        .unwrap();
+    assert_eq!(retry.process_priority, [path]);
+    let (state, _) = automation
+        .shared
+        .changed
+        .wait_timeout_while(
+            automation.shared.lock_state(),
+            Duration::from_secs(5),
+            |state| state.worker_accepting_work,
+        )
+        .unwrap();
+    assert!(!state.worker_accepting_work);
+    assert!(state.idle_action_log.is_some());
+    drop(state);
+    assert!(automation
+        .take_auto_exclusion_patch_since(&mut generation)
+        .is_none());
+    automation.shutdown().unwrap();
+    assert!(updates.try_recv().is_err());
+}
+
+#[cfg(not(miri))]
+#[test]
+fn dormant_auto_exclusion_retry_needs_no_pass_for_tray_or_log_changes() {
+    let automation = Arc::new(idle_runtime());
+    let parked = Arc::downgrade(&automation);
+    automation.set_auto_exclusion_wake(Arc::new(move || {
+        // Simulate both callbacks during delivery, with the intake lock released.
+        let runtime = parked.upgrade().unwrap();
+        notify_tray_visibility_changed(&runtime.shared, true);
+        runtime.clear_action_log();
+    }));
+    {
+        let mut state = automation.shared.lock_state();
+        state.tray_power = None;
+        state.worker_accepting_work = true;
+        state.pending_auto_exclusions_retry_at = Some(Instant::now());
+    }
+    run_background_automation(
+        Arc::clone(&automation.shared),
+        || panic!("a retry-only worker queried power"),
+        || panic!("a retry-only worker sampled the tray"),
+        |_| panic!("a retry-only worker sampled the classifier"),
+    )
+    .unwrap();
+    let state = automation.shared.lock_state();
+    assert!(state.pending_events.tray_visibility_changed);
+    assert!(!state.worker_accepting_work);
+    assert!(state.idle_action_log.is_some());
+}
+
+#[test]
+fn dormant_auto_exclusion_retry_yields_to_settings_and_commands() {
+    for settings_changed in [false, true] {
+        let shared = shared_automation_state(Settings::default());
+        let observed = {
+            let mut state = shared.lock_state();
+            state.worker_accepting_work = true;
+            state.pending_auto_exclusions_retry_at =
+                Some(Instant::now() + AUTO_EXCLUSION_PATCH_RETRY_INTERVAL);
+            if settings_changed {
+                state.pending_events.settings_changed = true;
+            } else {
+                state
+                    .process_control_commands
+                    .push_back(ProcessControlCommand::MemoryTrim {
+                        result: sync_channel(1).0,
+                    });
+            }
+            let observed = state.change_generation;
+            state.change_generation = observed.wrapping_add(1);
+            observed
+        };
+        assert!(!commit_worker_exit(&shared, observed));
+        assert!(shared.lock_state().worker_accepting_work);
+    }
+}
+
+#[cfg(not(miri))]
+#[test]
+fn active_auto_exclusion_retry_wakes_only_the_workspace_and_cancels_on_shutdown() {
+    let automation = idle_runtime();
+    let (wake, updates) = std::sync::mpsc::channel();
+    automation.set_auto_exclusion_wake(Arc::new(move || {
+        let _ = wake.send(());
+    }));
+    let suppress = |path: &str| {
+        update_process_priority_status(
+            &automation.shared,
+            ProcessPrioritySnapshot {
+                auto_excluded_processes: vec![path.into()],
+                ..Default::default()
+            },
+        )
+    };
+    let first = r"C:\Apps\worker.exe";
+    let second = r"C:\Apps\another.exe";
+    suppress(first);
+    updates.try_recv().unwrap();
+    let mut generation = 0;
+    let patch = automation
+        .take_auto_exclusion_patch_since(&mut generation)
+        .unwrap();
+
+    // Simulate an active event-driven automation with no ordinary pass due.
+    let shared = Arc::clone(&automation.shared);
+    let observed = {
+        let mut state = shared.lock_state();
+        state.worker_accepting_work = true;
+        state.change_generation
+    };
+    let (exited, done) = sync_channel(1);
+    *lock_unpoisoned(&automation.thread) = Some(thread::spawn(move || {
+        let _guard = AutomationWorkerExitGuard { shared: &shared };
+        let stopped = wait_for_wake(&shared, None, observed);
+        exited.send(stopped).unwrap();
+        Ok(())
+    }));
+    automation.requeue_auto_exclusion_patch(patch);
+    suppress(second);
+    assert!(updates.try_recv().is_err());
+    {
+        let mut state = automation.shared.lock_state();
+        assert_eq!(state.change_generation, observed);
+        state.pending_auto_exclusions_retry_at = Some(Instant::now());
+        automation.shared.changed.notify_one();
+    }
+    updates.recv_timeout(Duration::from_secs(5)).unwrap();
+    let retry = automation
+        .take_auto_exclusion_patch_since(&mut generation)
+        .unwrap();
+    assert_eq!(retry.process_priority, [first, second]);
+    assert!(done.try_recv().is_err());
+    automation.requeue_auto_exclusion_patch(retry);
+    automation.shutdown().unwrap();
+    assert!(done.try_recv().unwrap());
+    assert!(automation
+        .shared
+        .lock_state()
+        .pending_auto_exclusions_retry_at
+        .is_none());
+    assert!(updates.try_recv().is_err());
+}
+
 #[test]
 fn failed_auto_exclusion_delivery_is_requeued_with_bounded_retry() {
     let base = runtime_settings_with_runtime_and_persisted_revisions(

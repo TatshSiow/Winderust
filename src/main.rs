@@ -394,6 +394,86 @@ mod tests {
     mod power_plan_tuning;
 
     #[test]
+    fn recovery_client_finish_repeats_the_exact_worker_outcome_on_fallback() {
+        use application::shutdown::FinishRecovery;
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Mutex,
+        };
+
+        for outcome in [
+            Ok(()),
+            Err("Crash recovery helper shutdown timed out; recovery is unconfirmed. The helper has been left running with its recovery journal."),
+            Err("Failed to wait for crash recovery helper: simulated I/O failure"),
+            Err("Crash recovery helper exited unexpectedly with status code 11."),
+        ] {
+            let waits = Arc::new(AtomicUsize::new(0));
+            let calls = Arc::clone(&waits);
+            let client = Mutex::new(crash_recovery::RecoveryClient::with_test_wait(move || {
+                calls.fetch_add(1, Ordering::Relaxed);
+                outcome.map_err(String::from)
+            }));
+            let expected = outcome.map_err(String::from);
+            let worker = std::thread::scope(|scope| scope.spawn(|| client.finish()).join().unwrap());
+            assert_eq!(worker, expected);
+            assert_eq!(client.finish(), worker, "Host fallback lost the worker result");
+            assert_eq!(client.finish(), worker);
+            drop(client);
+            assert_eq!(waits.load(Ordering::Relaxed), 1);
+        }
+    }
+
+    #[test]
+    fn recovery_client_finish_preserves_an_interrupted_wait() {
+        use application::shutdown::FinishRecovery;
+        use std::sync::Mutex;
+        let client = Mutex::new(crash_recovery::RecoveryClient::with_test_wait(|| {
+            panic!("interrupted wait")
+        }));
+        std::thread::scope(|scope| {
+            assert!(scope.spawn(|| client.finish()).join().is_err());
+            let fallback = client.finish().unwrap_err();
+            assert!(fallback.contains("unconfirmed"));
+            assert_eq!(
+                scope.spawn(|| client.finish()).join().unwrap(),
+                Err(fallback)
+            );
+        });
+    }
+
+    #[test]
+    fn recovery_client_finish_serializes_concurrent_worker_and_fallback() {
+        use application::shutdown::FinishRecovery;
+        use std::sync::{mpsc, Mutex};
+        use std::time::Duration;
+
+        let (began, waiting) = mpsc::channel();
+        let (resume, gated) = mpsc::channel();
+        let client = Mutex::new(crash_recovery::RecoveryClient::with_test_wait(move || {
+            began.send(()).unwrap();
+            gated.recv_timeout(Duration::from_secs(5)).unwrap();
+            Err("recovery is unconfirmed".into())
+        }));
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| client.finish());
+            waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(client.try_lock().is_err());
+            let (started, ready) = mpsc::channel();
+            let shared = &client;
+            let fallback = scope.spawn(move || {
+                started.send(()).unwrap();
+                shared.finish()
+            });
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            resume.send(()).unwrap();
+            let expected = Err(String::from("recovery is unconfirmed"));
+            assert_eq!(worker.join().unwrap(), expected);
+            assert_eq!(fallback.join().unwrap(), expected);
+        });
+        assert_eq!(client.finish(), Err("recovery is unconfirmed".into()));
+    }
+
+    #[test]
     fn translations_support_language_switching_and_interpolation() {
         const CHILD: &str = "WINDERUST_TEST_LOCALE_CHILD";
         if std::env::var_os(CHILD).is_none() {

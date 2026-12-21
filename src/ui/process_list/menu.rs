@@ -205,6 +205,9 @@ impl Menu {
             .collect();
         // CPUI can retain pointer capture even if the pressed row disappears
         // for a frame. Restoring the same offer must not revive that press.
+        // A release and a fresh press ending down deliver the old release first.
+        let release_first = ui.input().pressed && ui.input().released && ui.input().down;
+        let discard_release = self.cancelled_press && release_first;
         if ui.input().pressed {
             self.cancelled_press = false;
         }
@@ -253,7 +256,7 @@ impl Menu {
 
         for (level, entries) in responses.iter().enumerate() {
             for (response, item) in entries.iter().zip(panels[level]) {
-                if self.cancelled_press && response.released() {
+                if (discard_release || self.cancelled_press) && response.released() {
                     continue;
                 }
                 let expand = ui.key_pressed_on(response, Key::Right);
@@ -1140,6 +1143,38 @@ mod tests {
         (context.input.pressed, context.input.down) = (true, true);
         context.frame(&mut surface, &mut app);
         (context, surface, app)
+    }
+
+    #[test]
+    fn coalesced_root_release_cannot_revive_a_cancelled_press() {
+        crate::ui::test_both_languages(|_| {
+            for suspend in [false, true] {
+                let (mut context, mut surface, mut app) = hold_suspend(suspend);
+                app.root[1] = offer_suspend(suspend, false);
+                context.frame(&mut surface, &mut app);
+                app.root[1] = offer_suspend(suspend, true);
+                context.frame(&mut surface, &mut app);
+
+                // The first release belongs to the cancelled press. The new press is still down.
+                context.input.pressed = true;
+                context.input.released = true;
+                context.input.down = true;
+                context.frame(&mut surface, &mut app);
+                assert_eq!(app.action.take(), None);
+                context.input.released = true;
+                context.input.down = false;
+                context.frame(&mut surface, &mut app);
+                assert_eq!(app.action.take(), Some(Action::Suspend(suspend)));
+                context.frame(&mut surface, &mut app);
+                assert_eq!(app.action.take(), None);
+
+                context.input.pressed = true;
+                context.input.released = true;
+                context.input.down = false;
+                context.frame(&mut surface, &mut app);
+                assert_eq!(app.action.take(), Some(Action::Suspend(suspend)));
+            }
+        });
     }
 
     #[test]

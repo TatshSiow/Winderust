@@ -542,12 +542,18 @@ pub(super) fn update_status_with_auto_exclusions<T: PartialEq>(
         *status_field(Arc::make_mut(&mut state.status.feature_status)) = status;
         bump_status_generation(shared, &mut state);
     }
+    // Coalesce newly suppressed paths into an outstanding save retry.
+    let notify = pending_changed && state.pending_auto_exclusions_retry_at.is_none();
     drop(state);
-    if pending_changed {
-        let wake = lock_unpoisoned(&shared.auto_exclusion_wake).clone();
-        if let Some(wake) = wake {
-            wake();
-        }
+    if notify {
+        wake_auto_exclusions(shared);
+    }
+}
+
+pub(super) fn wake_auto_exclusions(shared: &SharedAutomationState) {
+    let wake = lock_unpoisoned(&shared.auto_exclusion_wake).clone();
+    if let Some(wake) = wake {
+        wake();
     }
 }
 
