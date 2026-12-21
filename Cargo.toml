@@ -85,7 +85,7 @@ windows-sys = { version = "0.101.0", features = [
 winreg = { version = "0.56.0", features = ["transactions"] }
 
 [dev-dependencies]
-cpui-test = "=0.3.0"
+cpui-test = "=0.4.0"
 
 [lints]
 workspace = true
