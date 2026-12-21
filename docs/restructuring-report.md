@@ -6,6 +6,13 @@ The approved M8 integration retired all tracked dependency findings. Keep one Wi
 executable with nine logical owners. A clean inventory establishes the dependency checkpoint.
 Behavioral, recovery and performance certification remain separate release decisions.
 
+**Hold release promotion.** [Integrated dev at bf2c6cb2fe](https://github.com/TatshSiow/Winderust/commit/bf2c6cb2fec4fcec7fb2b730328bb9b7494775ec)
+includes the session exit correction and recovery tests. Of 24 scenarios, 21 pass at
+their stated scope. L1 has separate review evidence, L2 lacks real sign-out evidence
+and R2 requires a decision on loss of both recovery owners. See the
+[acceptance register](restructuring-acceptance.md). Keep CPUI and cpui-test on 0.3.0
+for the performance comparison.
+
 | Checkpoint | Distinct | Locations | Forbidden directions | Mutually reachable pairs | Retired |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | [Approved source](../scripts/architecture/reviewed-base.txt) | 3,072 | 3,497 | 32 | 36 | 0% |
@@ -40,7 +47,7 @@ Preserve the original approved source and progress denominator.
 
 ## Integration and behavioral evidence
 
-Each PR was refreshed against its predecessor. Both 15-test recovery subprocess suites,
+Each PR was refreshed against its predecessor. Both recovery subprocess suites,
 the three session and visibility traces, package and ownership checks passed in each run.
 The comparison used separate Cargo targets for the independent and combined builds.
 
@@ -51,6 +58,16 @@ The comparison used separate Cargo targets for the independent and combined buil
 | [#128](https://github.com/TatshSiow/Winderust/pull/128) | [8d1e462811](https://github.com/TatshSiow/Winderust/commit/8d1e46281193c0e210dad01c3ef65e1b5feacd0a) | 2046 | 2060 | 31 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/50731363606) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/50731363606/artifacts/17408778439) |
 | [#129](https://github.com/TatshSiow/Winderust/pull/129) | [59a790266d](https://github.com/TatshSiow/Winderust/commit/59a790266dbd49a3b461fc15279b24b0dffaebb1) | 2048 | 2062 | 31 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/50732852018) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/50732852018/artifacts/17408499911) |
 | [#130](https://github.com/TatshSiow/Winderust/pull/130) | [f38dac22ef](https://github.com/TatshSiow/Winderust/commit/f38dac22ef961bc287bccca9f6e698221a09e055) | 2050 | 2064 | 32 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/50735831203) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/50735831203/artifacts/17410992045) |
+| [#131](https://github.com/TatshSiow/Winderust/pull/131) | [76b493829a](https://github.com/TatshSiow/Winderust/commit/76b493829a2437b1a6d7f3c4f65abdfe1418a435) | 2051 | 2065 | 32 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/50760857782) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/50760857782/artifacts/17421565570) |
+| [#132](https://github.com/TatshSiow/Winderust/pull/132) | [bf2c6cb2fe](https://github.com/TatshSiow/Winderust/commit/bf2c6cb2fec4fcec7fb2b730328bb9b7494775ec) | 2053 | 2067 | 32 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/50764344745) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/50764344745/artifacts/17423030825) |
+
+The recovery suites ran 15 cases each through #131 and 16 each from #132. The
+[refreshed #136 check](https://github.com/TatshSiow/Winderust/actions/runs/50766402531)
+and [branch run](https://github.com/TatshSiow/Winderust/actions/runs/50766390980) used
+`450c1c3ac6` on #132. All 33 checker tests passed with the permanent zero gate.
+Both runs matched the 21 local inventory tables for the current, integrated and
+original sources. The check found zero forbidden edges, cycles or duplicate tracked
+owners. The production sources and lockfile matched #132.
 
 The reviewed #130 head and integrated dev share Git tree `2d732ff2c398b1847d776649bde784bf916b30fa`.
 All seven inventory tables matched the local run for each of the current, previous and
@@ -106,9 +123,28 @@ checks in place.
   affinity `0x1` in the surviving child. The priority case retained Idle. This deliberately
   removes both opportunities for recovery. It does not simulate exact simultaneous timing.
 
-### Elevated Windows evidence
+### Recovery after owner loss
 
-The disposable native probes used the integrated source with test-only instrumentation.
+On #132, standalone and all-feature subprocess runs used `--show-output`. Each
+reported three CPU Set and three affinity readbacks, with no unsupported messages.
+A green test total alone can hide unsupported native operations. The separate
+[#139 fixture](https://github.com/TatshSiow/Winderust/pull/139) labels each operation
+and exit combination. Both [hosted runs](https://github.com/TatshSiow/Winderust/actions/runs/50766828841)
+verified all 16 combinations. A single-processor control exercised both a completely
+skipped operation and a mixed result within one test. Strict mode rejected both.
+
+When both owners die, the in-memory journal and original values disappear with them.
+Leave surviving processes untouched on the next launch. Even if PID, creation time
+and executable match, a value equal to the old request may reflect an intervening
+external change. A safe redesign would need a protected durable record of the original
+value, intended write and acknowledgement state, one recovery owner, stale-record
+rejection and independent live authorization. Refuse replay when ownership or later
+changes cannot be established. This decision adds no service or permanent watchdog.
+Existing managed-plan cleanup retains its own identification and safety rules.
+
+### Elevated Windows evidence at #130
+
+The disposable native probes used `f38dac22ef` with test-only instrumentation.
 The capture fixture directed the supervisor to the unmodified release executable. Probe
 results describe this Windows 11 machine only.
 
@@ -184,6 +220,21 @@ The recovery helper accumulated 1.13–10.29 million cycles per period. It recor
 of CPU in one candidate tray period on each supply and zero measured milliseconds elsewhere.
 Trace that activity before drawing conclusions about idle cost.
 
+An isolated non-elevated helper from the #132 test branch (`ab06d380fc` with
+test-only support markers) received no commands. Its production pipe loop ran for
+560 seconds after initialization. The test omitted the diagnostics writer and plan
+cleanup. On AC, the four successive intervals of 155.0, 169.5, 168.5 and 67.0 seconds
+accumulated 2.54, 4.35, 1.63 and 0 million cycles. Only the second interval advanced
+the CPU clock, by 15.625 ms. Eight transient threads accounted for all 8,512,624
+cycles. Two appeared near process age 300 seconds and exited near 402 seconds. The
+two persistent threads showed no additional cycles or observed switch delta. The
+process ended with two threads and 203 handles, down from six and 204.
+
+Other builds were running. The switch snapshots missed one intermediate sample
+and cannot count every short-lived thread. The helper blocks on pipe input while
+idle. Check thread creation stacks and retirement in a production trace before
+attributing the work to a specific library, Windows or a periodic timer.
+
 Visible private memory grew by 1.72–3.16 MiB over each period. All visible endpoints gained
 two to four handles. After integration, private memory ended at 18.10–18.33 MiB, working set at 43.49–43.62 MiB
 and handles at 436–439. The last memory sample was at or near the maximum. Follow up with longer
@@ -213,6 +264,21 @@ The [earlier settings comparison](https://github.com/TatshSiow/Winderust/pull/13
 Three pairs with the highest maximum child elapsed time contained 41 of the slowest 192 candidate tuning windows and 61 of the slowest 192 registry windows. Excluding those pairs on both sides for sensitivity alone leaves +12.45% tuning, +1.28% registry and +1.94% cycles. All headline estimates include every pair. Cycles rose in 169 pairs, exceeding 5% in 11.
 
 Tuning remains the main concern. Its P99 increase was +6.00% in series one and +23.57% in series two. Skipping the first ten windows per launch still leaves +17.03%. Measure per-stage elapsed time, thread cycles and scheduling in separate attribution runs with uninstrumented controls. Retain the 5% threshold. These synthetic results leave cause, production performance and energy open.
+
+The stored binaries came from `f77de2fce1618c44557bac632e1a0478ea0a91ce` and
+`4d894e05e33e855c43fd472711822fc4482d809a`. After removing the timing functions,
+all 561 and 568 source blobs respectively matched those revisions. These are
+earlier test builds. Each window repeats three fake-store cases 500 times.
+Native power-plan and registry calls are outside that workload.
+
+Tuning P50 rose 2.32% and P95 rose 4.39%. At the original P99 cutoff of 2,968.5 µs
+per window, 192 of 19,200 reference windows exceeded it across 92 launches. The
+candidate had 301 across 104. Dividing each window by its launch median left
+pooled P99 up 13.58% (paired bootstrap interval +3.26% to +23.81%). The median
+paired change in each launch's P99-to-median ratio was +0.62%. Slow windows
+cluster across launches and within them. Normalization alone cannot explain
+the tail. Separate setup and assertions from service calls, reverse suite order
+and include repeat builds of identical source to check sensitivity to code layout.
 
 The intervals use 5,000 whole-pair bootstrap draws stratified by series, half and launch
 order. Four-pair blocks preserving order give +8.47% to +31.89% for tuning. The two series
@@ -275,9 +341,9 @@ those columns can give a different sign from the median of the paired changes.
 
 ## What still blocks certification
 
-- Review the independent session-exit correction and the recovery fault tests. Repeat the
-  affected rows after integration. A missing acknowledgement blocks further writes. If the
-  parent and recovery helper both die, a surviving process can retain modified state.
+- Review the active worker tests in [#138](https://github.com/TatshSiow/Winderust/pull/138)
+  and the strict support checks in [#139](https://github.com/TatshSiow/Winderust/pull/139).
+  Repeat affected rows after integration and review the dual-owner loss limitation.
 - Confirm elevated cancellation during a real session end and fault handling for failed
   stop, failed lease clear, mismatch, restart and competing capture. Keep unconfirmed
   cleanup explicit. Use an isolated Windows test session.
