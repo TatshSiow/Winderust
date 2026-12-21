@@ -192,6 +192,57 @@ const VISIBLE_AUTOMATION_REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 // Local UTC-offset transitions can change By Time applicability without a clock notification.
 const SCHEDULE_RULE_MAX_SLEEP: Duration = Duration::from_secs(60);
 const AUTO_EXCLUSION_PATCH_RETRY_INTERVAL: Duration = Duration::from_secs(5);
+const MAX_EXCLUSION_RETRY_INTERVAL: Duration = Duration::from_secs(300);
+
+pub(crate) enum ExclusionSave {
+    Applied,
+    Retry,
+    AwaitSettings,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ExclusionRetry {
+    #[default]
+    Ready,
+    Scheduled {
+        at: Instant,
+        delay: Duration,
+    },
+    // The parked worker waits for the result without a timer or another policy pass.
+    Delivering(Duration),
+    AwaitSettings,
+}
+
+impl ExclusionRetry {
+    fn deadline(self) -> Option<Instant> {
+        match self {
+            Self::Scheduled { at, .. } => Some(at),
+            _ => None,
+        }
+    }
+
+    fn keeps_worker(self) -> bool {
+        matches!(self, Self::Scheduled { .. } | Self::Delivering(_))
+    }
+
+    fn deliver(&mut self) {
+        if let Self::Scheduled { delay, .. } = *self {
+            *self = Self::Delivering(delay);
+        }
+    }
+
+    fn schedule(&mut self) {
+        let delay = match *self {
+            Self::Delivering(previous) => (previous * 2).min(MAX_EXCLUSION_RETRY_INTERVAL),
+            _ => AUTO_EXCLUSION_PATCH_RETRY_INTERVAL,
+        };
+        *self = Self::Scheduled {
+            at: Instant::now() + delay,
+            delay,
+        };
+    }
+}
+
 const PROCESS_CONTROL_COMMAND_QUEUE_CAPACITY: usize = 32;
 
 type Notify = fn(&str, &str, bool) -> Result<(), String>;
@@ -554,7 +605,7 @@ impl SharedAutomationState {
         let mut state = self.lock_state();
         // A callback already copied by the tray can outlive its registration.
         state.tray_power = None;
-        state.pending_auto_exclusions_retry_at = None;
+        state.exclusion_retry = ExclusionRetry::Ready;
         if !state.stop_requested {
             state.stop_requested = true;
             for command in state.process_control_commands.drain(..) {
@@ -598,7 +649,7 @@ struct AutomationWorkerState {
 
     pending_auto_exclusions: AutoExclusionPatch,
     pending_auto_exclusions_revision: Option<SettingsRevision>,
-    pending_auto_exclusions_retry_at: Option<Instant>,
+    exclusion_retry: ExclusionRetry,
     process_control_commands: VecDeque<ProcessControlCommand>,
     idle_action_log: Option<ActionLog>,
     action_log_clear_requested: bool,
@@ -776,7 +827,7 @@ impl RuntimeHandle {
 
                 pending_auto_exclusions: AutoExclusionPatch::default(),
                 pending_auto_exclusions_revision: None,
-                pending_auto_exclusions_retry_at: None,
+                exclusion_retry: Default::default(),
                 process_control_commands: VecDeque::new(),
                 idle_action_log: Some(ActionLog::default()),
                 action_log_clear_requested: false,
@@ -844,6 +895,7 @@ impl RuntimeHandle {
     }
 
     pub fn replace_settings(&self, settings: &RuntimeSettingsSnapshot) {
+        let mut wake_exclusions = false;
         let settings_changed = {
             let mut state = self.shared.lock_state();
             if state.stop_requested {
@@ -854,6 +906,13 @@ impl RuntimeHandle {
                 if state.pending_auto_exclusions_revision.is_some() {
                     state.pending_auto_exclusions_revision = Some(settings.persisted_revision);
                     state.pending_auto_exclusions.base_revision = settings.persisted_revision;
+                    if state.exclusion_retry == ExclusionRetry::AwaitSettings {
+                        state.exclusion_retry = ExclusionRetry::Ready;
+                        self.shared
+                            .pending_auto_exclusions_generation
+                            .fetch_add(1, Ordering::Release);
+                        wake_exclusions = true;
+                    }
                 }
             }
             if state.runtime_revision == settings.runtime_revision {
@@ -901,6 +960,9 @@ impl RuntimeHandle {
             }
         };
 
+        if wake_exclusions {
+            wake_auto_exclusions(&self.shared);
+        }
         if settings_changed {
             if let Some(watcher) = lock_unpoisoned(&self.self_power).as_ref() {
                 // Session end can close intake while a save waits for the owner slot.
@@ -1058,8 +1120,13 @@ impl RuntimeHandle {
         if state.stop_requested || generation == *observed_generation {
             return None;
         }
+        if state.exclusion_retry == ExclusionRetry::AwaitSettings {
+            *observed_generation = generation;
+            return None;
+        }
         if state
-            .pending_auto_exclusions_retry_at
+            .exclusion_retry
+            .deadline()
             .is_some_and(|retry_at| Instant::now() < retry_at)
         {
             return None;
@@ -1067,13 +1134,29 @@ impl RuntimeHandle {
 
         *observed_generation = generation;
         state.pending_auto_exclusions_revision = None;
-        state.pending_auto_exclusions_retry_at = None;
+        state.exclusion_retry.deliver();
         Some(std::mem::take(&mut state.pending_auto_exclusions))
     }
 
-    pub fn requeue_auto_exclusion_patch(&self, patch: AutoExclusionPatch) {
+    pub(crate) fn finish_auto_exclusion_patch(
+        &self,
+        patch: AutoExclusionPatch,
+        result: ExclusionSave,
+    ) {
         let mut state = self.shared.lock_state();
         if state.stop_requested {
+            return;
+        }
+        if matches!(result, ExclusionSave::Applied) {
+            if state.exclusion_retry.keeps_worker() {
+                state.exclusion_retry = ExclusionRetry::Ready;
+                self.shared.changed.notify_one();
+                let queued_during_save = state.pending_auto_exclusions_revision.is_some();
+                drop(state);
+                if queued_during_save {
+                    wake_auto_exclusions(&self.shared);
+                }
+            }
             return;
         }
 
@@ -1081,8 +1164,15 @@ impl RuntimeHandle {
         let persisted_revision = state.persisted_revision;
         state.pending_auto_exclusions.base_revision = persisted_revision;
         state.pending_auto_exclusions_revision = Some(persisted_revision);
-        state.pending_auto_exclusions_retry_at =
-            Some(Instant::now() + AUTO_EXCLUSION_PATCH_RETRY_INTERVAL);
+        if matches!(result, ExclusionSave::AwaitSettings) {
+            let release_waiter = state.exclusion_retry.keeps_worker();
+            state.exclusion_retry = ExclusionRetry::AwaitSettings;
+            if release_waiter {
+                self.shared.changed.notify_one();
+            }
+            return;
+        }
+        state.exclusion_retry.schedule();
         self.shared
             .pending_auto_exclusions_generation
             .fetch_add(1, Ordering::Release);
@@ -1439,7 +1529,7 @@ impl RuntimeHandle {
                 return Err(RuntimeCommandError::RuntimeStopped);
             }
             if !start_requested
-                && state.pending_auto_exclusions_retry_at.is_none()
+                && !state.exclusion_retry.keeps_worker()
                 && !automation_worker_required(&state.settings)
             {
                 return Ok(());
@@ -1661,7 +1751,7 @@ fn run_background_automation(
     // A retry-only wake needs no native resources, catalog or policy work.
     let retry_only = {
         let state = shared.lock_state();
-        (state.pending_auto_exclusions_retry_at.is_some()
+        (state.exclusion_retry.keeps_worker()
             && state.process_control_commands.is_empty()
             && !automation_worker_required(&state.settings))
         .then_some(state.change_generation)
@@ -2798,7 +2888,7 @@ mod keep_running_intake_tests {
                 status: RuntimeStatusSnapshot::default(),
                 pending_auto_exclusions: AutoExclusionPatch::default(),
                 pending_auto_exclusions_revision: None,
-                pending_auto_exclusions_retry_at: None,
+                exclusion_retry: Default::default(),
                 process_control_commands: VecDeque::new(),
                 idle_action_log: Some(ActionLog::default()),
                 action_log_clear_requested: false,

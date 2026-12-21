@@ -95,7 +95,7 @@ fn shared(settings: &Arc<Settings>) -> Arc<SharedAutomationState> {
             status: RuntimeStatusSnapshot::default(),
             pending_auto_exclusions: AutoExclusionPatch::default(),
             pending_auto_exclusions_revision: None,
-            pending_auto_exclusions_retry_at: None,
+            exclusion_retry: Default::default(),
             process_control_commands: VecDeque::new(),
             idle_action_log: Some(Default::default()),
             action_log_clear_requested: false,

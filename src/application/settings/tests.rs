@@ -18,6 +18,32 @@ impl SettingsEditor {
         editor_with_fixtures(storage, FakeStartupRegistration::new(Ok(()))).0
     }
 
+    #[cfg(not(miri))]
+    pub(crate) fn assert_exclusions_saved(&self, path: &Path) {
+        let saved = config::storage::load_from_path(path).unwrap();
+        assert_eq!(
+            saved.process_priority.exclusions,
+            self.persisted().process_priority.exclusions
+        );
+    }
+
+    #[cfg(not(miri))]
+    pub(crate) fn with_exclusion_storage(
+        path: PathBuf,
+        read_error: bool,
+        write_error: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self::load_from(
+            Box::new(FileStorage {
+                path,
+                read_error,
+                write_error,
+            }),
+            Box::new(FakeStartupRegistration::new(Ok(()))),
+        )
+        .0
+    }
+
     pub(crate) fn with_launch_priority_error(settings: Settings, message: &str) -> Self {
         let mut editor = Self::with_memory_storage(settings);
         editor.launch_priority_error = Some(message.into());
@@ -186,10 +212,10 @@ impl SettingsStorage for FakeStorage {
         Ok(self.load.clone())
     }
 
-    fn save(&self, settings: &Settings) -> Result<(), String> {
+    fn save(&self, settings: &Settings) -> Result<(), SaveError> {
         let mut saved = self.saved.lock().expect("saved lock");
         saved.push(settings.clone());
-        self.save_result.clone()
+        self.save_result.clone().map_err(SaveError::Write)
     }
 
     fn import(&self, _path: &Path) -> Result<Settings, String> {
@@ -517,11 +543,11 @@ impl SettingsStorage for FileStorage {
             config::storage::load_from_path(&self.path)
         }
     }
-    fn save(&self, settings: &Settings) -> Result<(), String> {
+    fn save(&self, settings: &Settings) -> Result<(), SaveError> {
         if self.write_error.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err("Access denied".into());
+            return Err(SaveError::Write("Access denied".into()));
         }
-        config::storage::export_toml_to(&self.path, settings)
+        config::storage::export_toml_to(&self.path, settings).map_err(SaveError::Write)
     }
     fn import(&self, path: &Path) -> Result<Settings, String> {
         config::storage::import_toml_from(path)
@@ -949,6 +975,16 @@ fn patch_merge_keeps_unrelated_changes() {
         .iter()
         .any(|rule| rule.selector.exact_path() == Some(expected_path)));
     assert_eq!(draft.base_revision, coordinator.persisted_revision());
+}
+
+#[test]
+fn parked_exclusion_save_retries_ambiguous_validation_without_parsing_messages() {
+    use SettingsCoordinatorError::{RecoveryRequired, Save};
+    let message = "verification unavailable";
+    assert!(Save(SaveError::Validation(message.into())).retryable_exclusion_save());
+    assert!(Save(SaveError::Write(message.into())).retryable_exclusion_save());
+    assert!(!Save(SaveError::Serialization(message.into())).retryable_exclusion_save());
+    assert!(!RecoveryRequired.retryable_exclusion_save());
 }
 
 #[test]

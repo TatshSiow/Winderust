@@ -16,6 +16,8 @@ pub(crate) enum Win32PrioritySeparationError {
     CurrentUnavailable,
     #[error("No Win32 Priority Separation backup is available.")]
     BackupUnavailable,
+    #[error("The Win32 Priority Separation backup changed after review.")]
+    BackupChanged,
     #[error("Failed to write the Win32 Priority Separation backup: {0}")]
     WriteBackup(RegistryError),
     #[error("Failed to write Win32 Priority Separation: {0}")]
@@ -94,13 +96,20 @@ impl Win32PrioritySeparationService {
         Ok(Win32PrioritySeparationApplyOutcome { value, backup })
     }
 
-    pub(crate) fn restore_backup(&self) -> Result<u32, Win32PrioritySeparationError> {
+    pub(crate) fn restore_backup(
+        &self,
+        reviewed: u32,
+    ) -> Result<u32, Win32PrioritySeparationError> {
         let backup = self
             .store
             .read_backup()
             .map_err(Win32PrioritySeparationError::ReadBackup)?
             .ok_or(Win32PrioritySeparationError::BackupUnavailable)?;
-        self.set_current(backup)
+        // The editor displays the complete DWORD, including bits outside its controls.
+        if backup != reviewed {
+            return Err(Win32PrioritySeparationError::BackupChanged);
+        }
+        self.set_current(reviewed)
     }
 
     fn set_current(&self, value: u32) -> Result<u32, Win32PrioritySeparationError> {
@@ -227,8 +236,15 @@ mod tests {
         }
     }
 
+    impl Win32PrioritySeparationService {
+        pub(crate) fn fake(current: u32, backup: u32) -> (Self, FakeStore) {
+            let store = FakeStore::new(Some(current), Some(backup));
+            (Self::with_store(store.clone()), store)
+        }
+    }
+
     #[derive(Clone)]
-    struct FakeStore {
+    pub(crate) struct FakeStore {
         state: Arc<Mutex<FakeStoreState>>,
     }
 
@@ -258,6 +274,14 @@ mod tests {
                     backup_writes: Vec::new(),
                 })),
             }
+        }
+
+        pub(crate) fn replace_backup(&self, value: u32) {
+            self.state.lock().unwrap().backup = Ok(Some(value));
+        }
+
+        pub(crate) fn current_writes(&self) -> Vec<u32> {
+            self.snapshot().current_writes
         }
 
         fn snapshot(&self) -> FakeStoreState {
@@ -413,6 +437,26 @@ mod tests {
     }
 
     #[test]
+    fn restore_requires_the_exact_reviewed_backup_to_still_be_readable() {
+        let (service, store) = Win32PrioritySeparationService::fake(0x2a, 0x26);
+        let reviewed = service.snapshot().backup.unwrap().unwrap();
+        store.replace_backup(0x1000_0026);
+        assert_eq!(
+            service.restore_backup(reviewed),
+            Err(Win32PrioritySeparationError::BackupChanged)
+        );
+        let denied = RegistryError::OpenForRead("denied".into());
+        store.state.lock().unwrap().backup = Err(denied.clone());
+        assert_eq!(
+            service.restore_backup(reviewed),
+            Err(Win32PrioritySeparationError::ReadBackup(denied))
+        );
+        let state = store.snapshot();
+        assert!(state.current_writes.is_empty());
+        assert!(state.backup_writes.is_empty());
+    }
+
+    #[test]
     fn restore_verifies_the_exact_unmodified_backup_value() {
         const RAW_BACKUP: u32 = 0x1000_0026;
         let store = FakeStore::new(Some(0x2a), Some(RAW_BACKUP));
@@ -424,7 +468,7 @@ mod tests {
         let service = Win32PrioritySeparationService::with_store(store.clone());
 
         assert_eq!(
-            service.restore_backup(),
+            service.restore_backup(RAW_BACKUP),
             Err(Win32PrioritySeparationError::VerifyCurrent(
                 RegistryReadbackError::Mismatch {
                     expected: RAW_BACKUP,
@@ -432,7 +476,7 @@ mod tests {
                 }
             ))
         );
-        assert_eq!(service.restore_backup(), Ok(RAW_BACKUP));
+        assert_eq!(service.restore_backup(RAW_BACKUP), Ok(RAW_BACKUP));
         let state = store.snapshot();
         assert_eq!(state.current_writes, vec![RAW_BACKUP, RAW_BACKUP]);
         assert!(state.backup_writes.is_empty());
@@ -444,7 +488,7 @@ mod tests {
         let service = Win32PrioritySeparationService::with_store(store.clone());
 
         assert_eq!(
-            service.restore_backup(),
+            service.restore_backup(0x26),
             Err(Win32PrioritySeparationError::BackupUnavailable)
         );
         assert!(store.snapshot().current_writes.is_empty());

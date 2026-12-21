@@ -260,6 +260,11 @@ evidence lives in [Windows API reference](windows-api-reference.md); UI presenta
 - Auto-exclusion fallback is shared through `PendingAutoExclusions` in `src/runtime/automation.rs`.
 - On newly suppressed process failures, features emit `auto_excluded_processes`. The workspace passes the pending
   patch to `SettingsEditor` to persist it in each feature's existing exclusion or rule list.
+- A failed write or uncertain validation retries after five seconds, then doubles the delay up to five minutes.
+  A failed settings load, stale patch or serialization error waits for the next persisted settings revision.
+  New paths join the pending batch. The existing automation worker wakes the parked workspace once per
+  deadline and waits for the save result without another policy pass. Success resets the delay. Shutdown
+  cancels the wait. No timer runs while repair is required.
 - Rule-only fallbacks use disabled rules: CPU Sets (Soft), Processor Affinity (Hard), CPU Limiter, App Suspension.
 - Exclusion-list features append enabled exact path rules. Adaptive Engine keeps user-created executable-name rules
   separate from these automatic exclusions.

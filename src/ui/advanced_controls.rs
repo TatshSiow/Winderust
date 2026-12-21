@@ -239,12 +239,19 @@ impl PrioritySeparation {
         error: &Win32PrioritySeparationError,
     ) -> Result<String, String> {
         let mut errors = self.read_values();
-        errors.insert(0, t!(key, error = error).into_owned());
+        let message = match error {
+            Win32PrioritySeparationError::BackupChanged => {
+                t!("settings.win32_priority_separation_backup_changed")
+            }
+            _ => t!(key, error = error),
+        };
+        errors.insert(0, message.into_owned());
         Err(errors.join("\n"))
     }
 
     fn view(&mut self, ui: &mut Ui<'_>) {
         let mut result = (!self.loaded).then(|| self.refresh());
+        let shown_backup = self.backup;
         ui.text(t!("settings.win32_priority_separation_saved_values"))
             .font_semibold();
         settings_card(ui).children(|ui| {
@@ -259,7 +266,7 @@ impl PrioritySeparation {
             value_row(
                 ui,
                 "settings.win32_priority_separation_backup",
-                &self.backup.map(format_value).unwrap_or_else(|| {
+                &shown_backup.map(format_value).unwrap_or_else(|| {
                     t!("settings.win32_priority_separation_no_backup").into_owned()
                 }),
             );
@@ -311,12 +318,13 @@ impl PrioritySeparation {
             {
                 result = Some(self.save_backup());
             }
-            if ui
-                .button(t!("settings.restore_backup"))
-                .disabled(self.backup.is_none())
-                .clicked()
-            {
-                result = Some(self.restore_backup());
+            let restore = ui.key(("restore-backup", shown_backup), |ui| {
+                ui.button(t!("settings.restore_backup"))
+                    .disabled(shown_backup.is_none())
+                    .clicked()
+            });
+            if let Some(reviewed) = shown_backup.filter(|_| restore) {
+                result = Some(self.restore_backup(reviewed));
             }
             if ui
                 .button(t!("settings.apply"))
@@ -351,8 +359,8 @@ impl PrioritySeparation {
         }
     }
 
-    fn restore_backup(&mut self) -> Result<String, String> {
-        match self.service.restore_backup() {
+    fn restore_backup(&mut self, reviewed: u32) -> Result<String, String> {
+        match self.service.restore_backup(reviewed) {
             Ok(value) => {
                 self.current = Some(value);
                 self.value = normalize(value);
@@ -405,6 +413,58 @@ mod tests {
         accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
         App, Context, Key, Offscreen, Theme,
     };
+
+    #[test]
+    fn restore_changed_backup_requires_a_fresh_review() {
+        struct Page(PrioritySeparation);
+        impl App for Page {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.column().fill().children(|ui| self.0.view(ui));
+            }
+        }
+
+        crate::ui::test_both_languages(|_| {
+            const SHOWN: u32 = 0x26;
+            const REPLACEMENT: u32 = 0x1000_0026;
+            let (service, registry) = Win32PrioritySeparationService::fake(0x2a, SHOWN);
+            let mut page = Page(Editor::new(service).priority);
+            let mut context = Context::new(Theme::dark());
+            let mut surface = Offscreen::new(900.0, 760.0, 1.0).expect("priority settings surface");
+            let restore = |context: &mut Context| {
+                let label = t!("settings.restore_backup");
+                let id = context
+                    .accessibility()
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == Role::Button && node.label() == Some(&label))
+                    .map(|(id, _)| *id)
+                    .expect("accessible Restore backup button");
+                assert!(context.accessibility_action(ActionRequest {
+                    action: Action::Click,
+                    target_tree: TreeId::ROOT,
+                    target_node: id,
+                    data: None,
+                }));
+            };
+            context.frame(&mut surface, &mut page);
+            assert_eq!(page.0.backup, Some(SHOWN));
+            page.0.value = 0x18;
+            registry.replace_backup(REPLACEMENT);
+            restore(&mut context);
+            context.frame(&mut surface, &mut page);
+            assert_eq!(registry.current_writes(), Vec::<u32>::new());
+            assert_eq!(page.0.current, Some(0x2a));
+            assert_eq!(page.0.backup, Some(REPLACEMENT));
+            assert_eq!(page.0.value, 0x18);
+
+            context.frame(&mut surface, &mut page);
+            assert!(registry.current_writes().is_empty());
+            restore(&mut context);
+            context.frame(&mut surface, &mut page);
+            assert_eq!(registry.current_writes(), [REPLACEMENT]);
+            assert_eq!(page.0.current, Some(REPLACEMENT));
+        });
+    }
 
     #[test]
     fn compact_timer_quick_edit_stages_only_confirmed_requests() {

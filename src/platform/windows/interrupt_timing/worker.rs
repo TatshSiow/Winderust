@@ -187,9 +187,16 @@ impl Properties {
 pub(super) fn stop_owned(
     name: &str,
 ) -> Result<Option<EVENT_TRACE_PROPERTIES>, InterruptTimingError> {
+    stop_owned_with(name, Properties::control)
+}
+
+fn stop_owned_with(
+    name: &str,
+    mut control: impl FnMut(&mut Properties, &[u16], EVENT_TRACE_CONTROL) -> u32,
+) -> Result<Option<EVENT_TRACE_PROPERTIES>, InterruptTimingError> {
     let name = name.encode_utf16().chain([0]).collect::<Vec<_>>();
     let mut current = Properties::new();
-    match current.control(&name, EVENT_TRACE_CONTROL_QUERY) {
+    match control(&mut current, &name, EVENT_TRACE_CONTROL_QUERY) {
         ERROR_WMI_INSTANCE_NOT_FOUND => return Ok(None),
         ERROR_SUCCESS if current.matches_identity(&name) => {}
         ERROR_SUCCESS => {
@@ -206,7 +213,7 @@ pub(super) fn stop_owned(
 
     let mut statistics = Properties::new();
     // The exact capture name is not reused, even if Windows recycles a logger handle.
-    match statistics.control(&name, EVENT_TRACE_CONTROL_STOP) {
+    match control(&mut statistics, &name, EVENT_TRACE_CONTROL_STOP) {
         ERROR_SUCCESS => Ok(Some(statistics.trace)),
         ERROR_MORE_DATA | ERROR_WMI_INSTANCE_NOT_FOUND => Ok(None),
         code => Err(capture_error(format!(
@@ -317,5 +324,59 @@ mod tests {
         properties.trace.Wnode.Guid = SESSION_GUID;
         assert!(properties.matches_identity(&exact));
         assert!(!properties.matches_identity(&other));
+    }
+
+    #[test]
+    fn cleanup_does_not_issue_a_stop_for_missing_unreadable_or_changed_sessions() {
+        for query in [
+            ERROR_WMI_INSTANCE_NOT_FOUND,
+            ERROR_ACCESS_DENIED,
+            ERROR_SUCCESS,
+        ] {
+            let result = stop_owned_with("capture", |current, name, operation| {
+                assert_eq!(operation, EVENT_TRACE_CONTROL_QUERY);
+                // A query can return the requested name but a different logger GUID.
+                current.logger_name[..name.len()].copy_from_slice(name);
+                query
+            });
+            if query == ERROR_WMI_INSTANCE_NOT_FOUND {
+                assert!(matches!(result, Ok(None)));
+            } else {
+                assert!(matches!(result, Err(InterruptTimingError::Capture(_))));
+            }
+        }
+    }
+
+    #[test]
+    fn cleanup_queries_then_stops_only_the_exact_verified_session() {
+        let name = "capture";
+        let expected = name.encode_utf16().chain([0]).collect::<Vec<_>>();
+        for stop in [
+            ERROR_SUCCESS,
+            ERROR_ACCESS_DENIED,
+            ERROR_WMI_INSTANCE_NOT_FOUND,
+            ERROR_MORE_DATA,
+        ] {
+            let mut calls = Vec::new();
+            let result = stop_owned_with(name, |properties, actual, operation| {
+                assert_eq!(actual, expected.as_slice());
+                calls.push(operation);
+                if operation == EVENT_TRACE_CONTROL_QUERY {
+                    properties.logger_name[..actual.len()].copy_from_slice(actual);
+                    properties.trace.Wnode.Guid = SESSION_GUID;
+                    ERROR_SUCCESS
+                } else {
+                    stop
+                }
+            });
+            assert_eq!(calls, [EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_CONTROL_STOP]);
+            match stop {
+                ERROR_SUCCESS => assert!(matches!(result, Ok(Some(_)))),
+                ERROR_ACCESS_DENIED => {
+                    assert!(matches!(result, Err(InterruptTimingError::Capture(_))))
+                }
+                _ => assert!(matches!(result, Ok(None))),
+            }
+        }
     }
 }

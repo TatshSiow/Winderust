@@ -242,10 +242,12 @@ Implementation entry points:
 
 Winderust reads and writes the machine-wide `Win32PrioritySeparation` DWORD under the Windows PriorityControl key
 and stores the original value as a Winderust-owned per-user backup before the first change. Apply keeps an existing
-backup and verifies a new one before changing the machine value. Apply and Restore Backup verify the written DWORD
-with a fresh read. Restore compares the complete backed-up value, including bits outside the editor's supported
-fields. Missing values, access or type errors, and mismatched readback remain distinct. After a failed
-verification, the editor refreshes current and backup values and keeps the user's pending selection for review.
+backup and verifies a new one before changing the machine value. Restore Backup rereads the backup and compares
+the complete DWORD with the value shown, including bits outside the editor's supported fields. If it changed,
+the editor refreshes both values and requires a new Restore action before writing. Apply and Restore Backup
+verify the written DWORD with a fresh read. Missing values, access or type errors, and mismatched readback remain
+distinct. After a failed verification, the editor refreshes current and backup values and keeps the user's
+pending selection for review.
 
 | API / Contract | Used for | Reference |
 | --- | --- | --- |
