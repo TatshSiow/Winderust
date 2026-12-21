@@ -133,7 +133,9 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
 #[test]
 fn adaptive_engine_policy_status_follows_saved_live_source_and_preserves_cleanup_failures() {
     use crate::action_log::{ActionLog, ActionLogFeature, ActionLogResult};
-    use crate::adaptive_engine_process::{DynamicResourceZoneSnapshot, ZoneStatus};
+    use crate::features::cpu_control::adaptive_engine_process::{
+        DynamicResourceZoneSnapshot, ZoneStatus,
+    };
 
     fn value<'a>(status: &'a [String], key: &str) -> &'a str {
         let label = t!(key);

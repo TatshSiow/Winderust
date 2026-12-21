@@ -1,5 +1,12 @@
 use super::*;
 
+#[test]
+fn hybrid_topology_classifies_min_and_max_efficiency_classes() {
+    assert_eq!(processor_kind(0, 0, 1), LogicalProcessorKind::Efficiency);
+    assert_eq!(processor_kind(1, 0, 1), LogicalProcessorKind::Performance);
+    assert_eq!(processor_kind(2, 0, 3), LogicalProcessorKind::Standard);
+}
+
 fn id(group: u16, number: u8) -> ProcessorId {
     ProcessorId { group, number }
 }

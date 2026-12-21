@@ -12,6 +12,7 @@ use super::{
     rule_picker, search, settings_pages, watchdog,
 };
 use super::{ReadRequest, ReaderState, Reading};
+use crate::application::interrupt_timing::StartCapture;
 use crate::application::navigation::{
     feature_page_enabled, feature_toggle, section_enabled_feature_count, workspace_sections,
     workspace_shortcut_defaults, History, Page,
@@ -24,7 +25,6 @@ use crate::application::{
 };
 use crate::backend::tray::{FeatureScope, MenuAction};
 use crate::config::{AppThemeMode, KeyboardShortcut, PowerSourceProfile, Settings, ShortcutAction};
-use crate::metric_values::interrupt_timing::InterruptTimingError;
 use cpui::accesskit::Role;
 use cpui::{
     App, AppControl, Appearance, Color, CursorIcon, FileDialog, FileDialogOutcome, Font, IconName,
@@ -100,7 +100,7 @@ pub(crate) fn run_workspace(
     start_restore_listener: impl FnOnce() -> io::Result<()>,
 
     advanced: AdvancedEditors,
-    report_unobserved_capture: fn(&InterruptTimingError),
+    start_capture: StartCapture,
 ) -> Result<(), cpui::Error> {
     let general = &settings.persisted().general;
     let title = t!("app.name", locale = general.language.locale()).into_owned();
@@ -115,13 +115,7 @@ pub(crate) fn run_workspace(
     report_restore_listener(start_restore_listener(), &mut startup_warnings);
     cpui::run(
         options,
-        Workspace::new(
-            settings,
-            session,
-            startup_warnings,
-            advanced,
-            report_unobserved_capture,
-        ),
+        Workspace::new(settings, session, startup_warnings, advanced, start_capture),
     )
 }
 
@@ -132,7 +126,7 @@ impl Workspace {
         warnings: Vec<String>,
 
         advanced: AdvancedEditors,
-        report_unobserved_capture: fn(&InterruptTimingError),
+        start_capture: StartCapture,
     ) -> Self {
         let request_end = session.session_end_callback();
         Self {
@@ -156,7 +150,7 @@ impl Workspace {
             advanced_power_plan: advanced.power_plan,
             adaptive_processor_power: adaptive_processor_power::Editor::default(),
             cpu: cpu_pages::Editor::default(),
-            interrupt_timing: interrupt_timing::Editor::new(report_unobserved_capture),
+            interrupt_timing: interrupt_timing::Editor::new(start_capture),
             power_pages: power_pages::Editor::default(),
             priority: priority_pages::Editor::default(),
             status: WorkspaceStatus::default(),
@@ -1778,7 +1772,7 @@ mod tests {
                     runtime,
                     Vec::new(),
                     AdvancedEditors::for_test(),
-                    |_| {},
+                    interrupt_timing::unexpected_capture,
                 ),
                 false,
                 false,
@@ -2037,7 +2031,7 @@ mod tests {
             runtime,
             vec![],
             AdvancedEditors::for_test(),
-            |_| {},
+            interrupt_timing::unexpected_capture,
         ));
         let update_label = t!("about.update_available");
         for (width, mut theme) in [(560.0, cpui::Theme::dark()), (1440.0, cpui::Theme::light())] {
@@ -2226,7 +2220,7 @@ mod tests {
                 runtime,
                 Vec::new(),
                 AdvancedEditors::for_test(),
-                |_| {},
+                interrupt_timing::unexpected_capture,
             );
             let mut test = Harness::new(Export(workspace, None));
             test.ctx.set_locale(crate::ui::locale(language));
@@ -2285,7 +2279,7 @@ mod tests {
             runtime,
             vec![warning.clone()],
             AdvancedEditors::for_test(),
-            |_| {},
+            interrupt_timing::unexpected_capture,
         );
         let mut app = Visible(workspace, false);
         let mut theme = cpui::Theme::dark();
@@ -2356,7 +2350,7 @@ mod tests {
             runtime,
             Vec::new(),
             AdvancedEditors::for_test(),
-            |_| {},
+            interrupt_timing::unexpected_capture,
         );
         let error = "Background automation worker stopped";
         let cleanup_error = "Could not restore the previous plan";
@@ -2502,7 +2496,7 @@ mod tests {
             runtime,
             Vec::new(),
             AdvancedEditors::for_test(),
-            |_| {},
+            interrupt_timing::unexpected_capture,
         ));
         for (contrast, accent, ink) in [
             (false, 0x66ddaa, 0x66ddaa),
@@ -2581,7 +2575,7 @@ mod tests {
             runtime,
             Vec::new(),
             AdvancedEditors::for_test(),
-            |_| {},
+            interrupt_timing::unexpected_capture,
         ));
         app.0.reader = ReaderState::Unavailable;
         app.0.metrics_reader = ReaderState::Unavailable;
@@ -2693,7 +2687,7 @@ mod tests {
                     runtime,
                     vec![],
                     AdvancedEditors::for_test(),
-                    |_| {},
+                    interrupt_timing::unexpected_capture,
                 ),
                 true,
             );
@@ -2857,7 +2851,7 @@ mod tests {
             runtime,
             Vec::new(),
             AdvancedEditors::for_test(),
-            |_| {},
+            interrupt_timing::unexpected_capture,
         ));
         app.0.request_exit = true;
         let mut theme = cpui::Theme::dark();
@@ -2930,7 +2924,7 @@ mod tests {
                 runtime,
                 Vec::new(),
                 AdvancedEditors::for_test(),
-                |_| {},
+                interrupt_timing::unexpected_capture,
             ));
             app.0.request_exit = true;
             let mut theme = cpui::Theme::dark();
@@ -3036,7 +3030,7 @@ mod tests {
             runtime,
             Vec::new(),
             AdvancedEditors::for_test(),
-            |_| {},
+            interrupt_timing::unexpected_capture,
         );
         let (finished, done) = mpsc::channel();
         workspace.shutdown = Some(Shutdown::Restoring {
@@ -3074,7 +3068,7 @@ mod tests {
             runtime,
             Vec::new(),
             AdvancedEditors::for_test(),
-            |_| {},
+            interrupt_timing::unexpected_capture,
         );
         let (finished, done) = mpsc::channel();
         workspace.shutdown = Some(Shutdown::Restoring {
@@ -3150,7 +3144,7 @@ mod tests {
             runtime,
             Vec::new(),
             AdvancedEditors::for_test(),
-            |_| {},
+            interrupt_timing::unexpected_capture,
         );
         workspace.reader = ReaderState::Unavailable;
         workspace.metrics_reader = ReaderState::Unavailable;
@@ -3229,7 +3223,7 @@ mod tests {
             runtime,
             Vec::new(),
             AdvancedEditors::for_test(),
-            |_| {},
+            interrupt_timing::unexpected_capture,
         );
         workspace.reader = ReaderState::Unavailable;
         workspace.metrics_reader = ReaderState::Unavailable;
@@ -3407,7 +3401,7 @@ mod tests {
                 runtime,
                 Vec::new(),
                 AdvancedEditors::for_test(),
-                |_| {},
+                interrupt_timing::unexpected_capture,
             ),
             false,
         );
@@ -3539,7 +3533,7 @@ mod tests {
                 runtime,
                 Vec::new(),
                 AdvancedEditors::for_test(),
-                |_| {},
+                interrupt_timing::unexpected_capture,
             ));
             app.0.navigate(Page::AdaptiveEngine);
             let mut surface = cpui::Offscreen::new(width, 470.0, 1.0).expect("CPU presets surface");
@@ -3682,7 +3676,7 @@ mod tests {
             runtime.clone(),
             Vec::new(),
             AdvancedEditors::for_test(),
-            |_| {},
+            interrupt_timing::unexpected_capture,
         );
         workspace.reader = ReaderState::Unavailable;
         workspace.metrics_reader = ReaderState::Unavailable;

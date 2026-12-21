@@ -45,7 +45,6 @@ use crate::{
         tray_messages::{self, is_stopping as tray_is_stopping, TrayOwner, TrayStop},
     },
     config::{PowerSourceProfile, ShortcutAction},
-    win_util::wide_null,
 };
 
 mod system_wide_shortcuts;
@@ -306,9 +305,9 @@ pub struct TrayIcon {
 
 impl TrayIcon {
     pub fn install() -> Result<Self, String> {
-        let name = wide_null("TaskbarCreated");
+        let name = windows_sys::w!("TaskbarCreated");
         // SAFETY: name is null-terminated and valid throughout registration.
-        let message = unsafe { RegisterWindowMessageW(name.as_ptr()) };
+        let message = unsafe { RegisterWindowMessageW(name) };
         if message == 0 {
             return Err("Failed to register the taskbar recreation message.".into());
         }
@@ -652,13 +651,13 @@ fn tray_window_thread(
 }
 
 fn create_tray_window() -> Result<HWND, String> {
-    let class_name = wide_null("WinderustTray");
+    let class_name = windows_sys::w!("WinderustTray");
     // SAFETY: a null name requests the current process module without transferring ownership.
     let module = unsafe { GetModuleHandleW(null()) };
     let class = WNDCLASSW {
         lpfnWndProc: Some(tray_wnd_proc),
         hInstance: module,
-        lpszClassName: class_name.as_ptr(),
+        lpszClassName: class_name,
         ..Default::default()
     };
     // SAFETY: class owns valid pointers for registration and the callback has a static lifetime.
@@ -676,8 +675,8 @@ fn create_tray_window() -> Result<HWND, String> {
     let hwnd = unsafe {
         CreateWindowExW(
             0,
-            class_name.as_ptr(),
-            class_name.as_ptr(),
+            class_name,
+            class_name,
             0,
             0,
             0,
@@ -809,7 +808,7 @@ fn append_menu(
     label: &str,
     flags: u32,
 ) -> bool {
-    let label = wide_null(label);
+    let label: Vec<_> = label.encode_utf16().chain([0]).collect();
     // SAFETY: callers supply a live menu; the null-terminated label is valid for the call.
     unsafe { AppendMenuW(menu, flags, id, label.as_ptr()) != 0 }
 }
@@ -1106,13 +1105,12 @@ mod tests {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, WM_GETICON, WS_OVERLAPPEDWINDOW,
         };
-        let class = wide_null("STATIC");
         // SAFETY: STATIC is a built-in window class; this test creates a hidden window on
         // its own thread, with a valid terminated class name and no retained input pointers.
         let hwnd = unsafe {
             CreateWindowExW(
                 0,
-                class.as_ptr(),
+                windows_sys::w!("STATIC"),
                 null(),
                 WS_OVERLAPPEDWINDOW,
                 0,
@@ -1151,12 +1149,11 @@ mod tests {
 
         let mut window = start_tray_window().expect("start independent tray host");
         let host = window.hwnd;
-        let class = wide_null("STATIC");
         // SAFETY: STATIC is a built-in class; this test owns the hidden GUI stand-in window.
         let gui = unsafe {
             CreateWindowExW(
                 0,
-                class.as_ptr(),
+                windows_sys::w!("STATIC"),
                 null(),
                 0,
                 0,

@@ -4,9 +4,11 @@ use cpui::{IconName, Theme, Ui};
 use rust_i18n::t;
 
 use crate::{
-    application::cpu_placement_presets::processor_kind_label,
-    cpu_allocation::{LogicalProcessorInfo, LogicalProcessorKind},
-    cpu_topology::{CacheDomain, CacheKind, CpuTopology, ProcessorId},
+    application::cpu_placement_presets::{processor_kind_label, ProcessorClockQuery},
+    cpu_topology::{
+        CacheDomain, CacheKind, CpuTopology, LogicalProcessorInfo, LogicalProcessorKind,
+        ProcessorId,
+    },
     memory_units::{KIBIBYTE, MEBIBYTE},
     ui::{icons::overlay_icon, widgets::CARD_RADIUS},
 };
@@ -18,7 +20,8 @@ pub(super) fn visible_processors(
     topology: &CpuTopology,
     hard: bool,
 ) -> Vec<(ProcessorId, LogicalProcessorInfo)> {
-    crate::cpu_allocation::logical_processors_for_topology(topology)
+    topology
+        .logical_processors()
         .into_iter()
         .filter(|(id, _)| !hard || id.group == 0)
         .collect()
@@ -40,15 +43,14 @@ pub(super) fn selection_grid(
         ))
         .muted();
     }
-    let frequencies = if let [group] = topology.groups() {
+    let frequencies = ProcessorClockQuery::for_topology(topology).and_then(|query| {
+        let group = query.group;
         ui.local_mut(
             ("processor-reported-clocks", group.number, group.active_mask),
-            || crate::cpu::processor_reported_clocks(topology),
+            || query.read(),
             |frequencies| *frequencies,
         )
-    } else {
-        None
-    };
+    });
     processor_grid(
         ui,
         topology,
@@ -414,7 +416,8 @@ mod tests {
             Vec::new(),
         )
         .expect("processor grid topology");
-        let processors = crate::cpu_allocation::logical_processors_for_topology(&topology);
+        assert!(ProcessorClockQuery::for_topology(&topology).is_none());
+        let processors = topology.logical_processors();
         let mut surface =
             Offscreen::new(620.0, 460.0, 1.0).expect("create processor picker surface");
 

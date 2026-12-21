@@ -49,7 +49,7 @@ fn running_preview_requests_only_when_open_and_due() {
 
 #[test]
 fn rule_preview_keeps_dialog_and_done_button_in_place() {
-    use crate::features::power_plan_control::by_running_app::ByRunningAppPreviewRow;
+    use crate::power::decision::ByRunningAppPreviewRow;
     use cpui::{accesskit::Role, App, Context, Offscreen, Theme};
 
     struct Preview(Editor, SettingsEditor, bool);

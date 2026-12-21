@@ -177,7 +177,7 @@ the fixed Winderust release URL. There is no GitHub REST request from the app.
 
 ## External web links
 
-`src/backend/win_util.rs::open_url` opens About and update links through `ShellExecuteW`.
+`src/ui/lifecycle.rs::open_url` opens About and update links through `ShellExecuteW`.
 It accepts HTTPS URLs only, rejects credentials and control/whitespace characters, passes
 no shell command or parameters, and reports return codes at or below 32 as failures.
 `src/ui/settings_pages.rs` reports failures in the workspace.

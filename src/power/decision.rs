@@ -1,4 +1,26 @@
-//! Power Plan Control decisions, published status and command errors.
+//! Power Plan Control decisions, rule previews, published status and command errors.
+
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ByRunningAppPreviewMatch {
+    Match,
+    SameNameDifferentPath,
+    Unavailable,
+}
+
+#[derive(Debug)]
+pub(crate) struct ByRunningAppPreviewRow {
+    pub(crate) pid: u32,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) kind: ByRunningAppPreviewMatch,
+}
+
+#[derive(Debug)]
+pub(crate) struct ByRunningAppPreview {
+    pub(crate) rules: Vec<Vec<ByRunningAppPreviewRow>>,
+    pub(crate) winner: Option<usize>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecisionState {

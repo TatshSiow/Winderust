@@ -8,18 +8,19 @@ use crate::{
     application::{
         adaptive_presets::{apply_built_in_adaptive_engine_preset, BuiltInAdaptiveEnginePreset},
         adaptive_processor_power_presets::BuiltInPreset,
-        interrupt_timing::export_report,
+        interrupt_timing::{export_report, InterruptTimingCapture},
         settings::RuntimeSettingsSnapshot,
     },
-    backend::{crash_recovery, interrupt_timing::InterruptTimingCapture, privilege},
+    backend::{crash_recovery, privilege},
     config::{AdaptiveEngineExclusionRule, PowerSourceProfile, Settings},
     metric_values::interrupt_timing::CaptureUpdate,
     power::{self, decision::PowerPlanOwner},
-    report_suspension_cleanup_error, report_unobserved_capture,
+    report_suspension_cleanup_error,
     runtime::{
         automation::{RuntimeHandle, RuntimeStatusSnapshot},
         pressure_trace::PressureTrace,
     },
+    start_interrupt_timing,
     win_util::NamedMutexGuard,
 };
 use std::{
@@ -342,10 +343,7 @@ fn run(path: &Path, case: &str) -> Result<(), String> {
                 break;
             }
             if !capture_started && capture_request.is_file() {
-                capture = Some(
-                    InterruptTimingCapture::start(report_unobserved_capture)
-                        .map_err(|error| error.to_string())?,
-                );
+                capture = Some(start_interrupt_timing().map_err(|error| error.to_string())?);
                 capture_started = true;
             }
             if let Some(status) = runtime.status_snapshot_since(0) {

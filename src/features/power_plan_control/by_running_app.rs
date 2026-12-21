@@ -8,15 +8,16 @@ use crate::{
         executable_identity::{
             path_has_executable_name, try_executable_basename_match, ExecutableIdentity,
         },
-        ByRunningAppRule, ByRunningAppSettings, ExecutableSelector, ProcessGuardSettings,
+        ByRunningAppSettings, ExecutableSelector, ProcessGuardSettings,
     },
+    power::decision::{ByRunningAppPreview, ByRunningAppPreviewMatch, ByRunningAppPreviewRow},
     process_values::{same_process_name, ProcessInfo},
     rules::RunningAppSelection,
     runtime::observations::{CycleObservations, ExecutableObservations},
 };
 
 #[cfg(test)]
-use crate::config::is_builtin_process_excluded;
+use crate::config::{is_builtin_process_excluded, ByRunningAppRule};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ByRunningAppSnapshot {
@@ -24,26 +25,6 @@ pub struct ByRunningAppSnapshot {
     pub active_rule: Option<String>,
     pub active_process: Option<String>,
     pub target_guid: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ByRunningAppPreviewMatch {
-    Match,
-    SameNameDifferentPath,
-    Unavailable,
-}
-
-#[derive(Debug)]
-pub(crate) struct ByRunningAppPreviewRow {
-    pub(crate) pid: u32,
-    pub(crate) path: Option<PathBuf>,
-    pub(crate) kind: ByRunningAppPreviewMatch,
-}
-
-#[derive(Debug)]
-pub(crate) struct ByRunningAppPreview {
-    pub(crate) rules: Vec<Vec<ByRunningAppPreviewRow>>,
-    pub(crate) winner: Option<usize>,
 }
 
 #[derive(Default)]
@@ -222,28 +203,7 @@ impl ByRunningAppManager {
     }
 }
 
-pub(crate) fn preview_matches(
-    settings: &ByRunningAppSettings,
-    process_guard: &ProcessGuardSettings,
-) -> Result<ByRunningAppPreview, String> {
-    let mut observations = CycleObservations::default();
-    let current_process_id = observations.current_process_id();
-    let current_session_id = observations
-        .process_session_id(current_process_id)
-        .ok_or_else(|| "Could not determine the current Windows session.".to_owned())?;
-    let processes = observations.processes()?;
-    Ok(preview_rule_processes(
-        settings,
-        process_guard,
-        &processes,
-        current_process_id,
-        current_session_id,
-        |id| observations.process_session_id(id),
-        |row| observations.observed_process_executable_path(row),
-    ))
-}
-
-fn preview_rule_processes(
+pub(crate) fn preview_rule_processes(
     settings: &ByRunningAppSettings,
     process_guard: &ProcessGuardSettings,
     processes: &[ProcessInfo],
@@ -339,7 +299,7 @@ fn matching_rule_process<'a>(
                     return (
                         Some(ActiveByRunningApp {
                             rule_index,
-                            rule_name: rule_name(rule),
+                            rule_name: rule.display_name(),
                             process_id: process.id,
                             process_name: &process.name,
                             target_guid,
@@ -525,15 +485,6 @@ where
             _ => ByRunningAppPreviewMatch::Unavailable,
         };
         Some((kind, path))
-    }
-}
-
-pub(crate) fn rule_name(rule: &ByRunningAppRule) -> &str {
-    let name = rule.name.trim();
-    if name.is_empty() {
-        rule.selector.value().trim_start()
-    } else {
-        name
     }
 }
 

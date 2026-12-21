@@ -4,10 +4,8 @@ use crate::{
         AdaptiveEngineProcessSettings, AdaptivePressureSource, BackgroundProcessorSelection,
         CpuAllocationMethod,
     },
-    cpu_allocation::{
-        self, CpuAllocationMode, CpuAllocationTarget, LogicalProcessorInfo, LogicalProcessorKind,
-    },
-    cpu_topology::{CpuSelection, CpuTopology},
+    cpu_topology::{CpuSelection, CpuTopology, LogicalProcessorInfo, LogicalProcessorKind},
+    features::cpu_control::cpu_allocation::{self, CpuAllocationMode, CpuAllocationTarget},
     process_values::{ProcessCpuSample, ProcessInfo},
     runtime::observations::process_cpu_demand_percent,
 };

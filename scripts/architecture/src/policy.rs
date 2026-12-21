@@ -54,6 +54,7 @@ const MAP: &[(&str, &str)] = &[
     ("build_script", "host"),
     ("tests", "host"),
     ("recovery_smoke", "host"),
+    ("recovery_smoke::fixture_control", "control"),
     ("recovery_smoke_driver", "host"),
     ("windows_settings", "host"),
 ];
@@ -242,6 +243,9 @@ pub const OWNERS: &[(&str, &str)] = &[
     ("RefreshScheduler", "runtime::scheduler"),
     ("CycleObservations", "runtime::observations"),
     ("SettingsCoordinator", "application::settings"),
+    ("InterruptTimingCapture", "application::interrupt_timing"),
+    ("WorkerReservation", "platform::windows::interrupt_timing"),
+    ("LeaseGuard", "platform::windows::interrupt_timing::lease"),
     ("RecoveryClient", "backend::crash_recovery"),
     ("RecoveryRuntime", "backend::crash_recovery"),
     ("CommittedJournal", "backend::crash_recovery::journal"),

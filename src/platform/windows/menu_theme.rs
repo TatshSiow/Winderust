@@ -29,12 +29,11 @@ static FUNCTIONS: LazyLock<Option<(AppMode, WindowMode, Refresh, Refresh)>> = La
     {
         return None;
     }
-    let name = crate::win_util::wide_null("uxtheme.dll");
-    // SAFETY: name is terminated UTF-16 and DLL lookup is restricted to System32.
+    // SAFETY: the DLL name is terminated UTF-16 and DLL lookup is restricted to System32.
     // Keep this single module reference for the process lifetime so cached pointers stay valid.
     let module = unsafe {
         LoadLibraryExW(
-            name.as_ptr(),
+            windows_sys::w!("uxtheme.dll"),
             std::ptr::null_mut(),
             LOAD_LIBRARY_SEARCH_SYSTEM32,
         )
@@ -98,13 +97,12 @@ mod tests {
         apply(std::ptr::null_mut());
         // SAFETY: same validated export; a null owner must not enable dark menus.
         let unchanged = unsafe { app(0) };
-        let class = crate::win_util::wide_null("STATIC");
         // SAFETY: STATIC is a built-in class and the terminated name lives through the call.
         // This test owns the hidden window on the current thread and destroys it below.
         let hwnd = unsafe {
             CreateWindowExW(
                 0,
-                class.as_ptr(),
+                windows_sys::w!("STATIC"),
                 std::ptr::null(),
                 0,
                 0,

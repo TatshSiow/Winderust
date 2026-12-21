@@ -23,7 +23,7 @@ use crate::{
         navigation::Page,
         SettingsEditor,
     },
-    backend::{update_checker, win_util},
+    backend::update_checker,
     config::{
         AccentColorSource, AccentSettings, AnimationMode, AppLanguage, AppThemeMode,
         GeneralSettings, UpdateChannel,
@@ -1245,7 +1245,7 @@ fn contrast_theme(mut theme: Theme, contrast: appearance::ContrastColors) -> The
 }
 
 fn open_link(ui: &mut Ui<'_>, url: &str) {
-    if let Err(error) = win_util::open_url(url) {
+    if let Err(error) = super::lifecycle::open_url(url) {
         diagnostics::error("ui.link.open_failed", &error);
         notifications::error(ui, format_args!("{}\n{error}", t!("common.error")));
     }

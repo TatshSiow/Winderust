@@ -272,6 +272,37 @@ impl CpuSelection {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogicalProcessorKind {
+    Performance,
+    Efficiency,
+    Standard,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogicalProcessorInfo {
+    pub index: usize,
+    pub core_index: usize,
+    pub kind: LogicalProcessorKind,
+    pub efficiency_class: u8,
+}
+
+fn processor_kind(
+    efficiency_class: u8,
+    min_efficiency_class: u8,
+    max_efficiency_class: u8,
+) -> LogicalProcessorKind {
+    if min_efficiency_class == max_efficiency_class {
+        LogicalProcessorKind::Standard
+    } else if efficiency_class == max_efficiency_class {
+        LogicalProcessorKind::Performance
+    } else if efficiency_class == min_efficiency_class {
+        LogicalProcessorKind::Efficiency
+    } else {
+        LogicalProcessorKind::Standard
+    }
+}
+
 impl CpuTopology {
     pub(crate) fn new(
         mut processors: Vec<LogicalProcessor>,
@@ -362,6 +393,44 @@ impl CpuTopology {
 
     pub(crate) fn processors(&self) -> &[LogicalProcessor] {
         &self.processors
+    }
+
+    pub(crate) fn logical_processors(&self) -> Vec<(ProcessorId, LogicalProcessorInfo)> {
+        let cores = self
+            .processors()
+            .iter()
+            .map(|processor| processor.core)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .enumerate()
+            .map(|(index, core)| (core, index))
+            .collect::<BTreeMap<_, _>>();
+        let minimum = self
+            .processors()
+            .iter()
+            .map(|processor| processor.efficiency_class)
+            .min()
+            .unwrap_or(0);
+        let maximum = self
+            .processors()
+            .iter()
+            .map(|processor| processor.efficiency_class)
+            .max()
+            .unwrap_or(minimum);
+        self.processors()
+            .iter()
+            .map(|processor| {
+                (
+                    processor.id,
+                    LogicalProcessorInfo {
+                        index: usize::from(processor.id.number),
+                        core_index: cores[&processor.core],
+                        kind: processor_kind(processor.efficiency_class, minimum, maximum),
+                        efficiency_class: processor.efficiency_class,
+                    },
+                )
+            })
+            .collect()
     }
 
     pub(crate) fn groups(&self) -> &[ProcessorGroup] {

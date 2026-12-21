@@ -3,7 +3,6 @@ use super::*;
 use crate::config::{AdaptiveEngineProcessSettings, AdaptivePressureSource};
 use crate::{
     config::{BackgroundProcessorSelection, CpuAllocationMethod},
-    cpu_allocation::{LogicalProcessorInfo, LogicalProcessorKind},
     runtime::observations::process_cpu_demand_percent,
 };
 

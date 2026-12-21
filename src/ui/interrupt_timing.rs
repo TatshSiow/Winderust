@@ -8,8 +8,9 @@ use std::{
 use cpui::{Align, FileDialog, TableColumn, Ui};
 use rust_i18n::t;
 
-use crate::application::interrupt_timing::export_report;
-use crate::backend::interrupt_timing::InterruptTimingCapture;
+use crate::application::interrupt_timing::{
+    export_filename, export_report, InterruptTimingCapture, StartCapture,
+};
 use crate::metric_values::interrupt_timing::{
     CaptureUpdate, InterruptKind, InterruptTimingError, InterruptTimingReport,
 };
@@ -18,8 +19,6 @@ use crate::ui::{
     table::{fitted_table, table_fill_width, TableRows, TableSortKey},
     widgets::{dialog_footer, setting_row, settings_card, stateful_dialog},
 };
-
-use crate::platform::windows::local_clock::local_date_today;
 
 const DIALOG: &str = "interrupt-timing";
 const EXPORT: &str = "cpui-interrupt-timing-export";
@@ -37,7 +36,7 @@ enum Export {
 }
 
 pub(super) struct Editor {
-    report_unobserved: fn(&InterruptTimingError),
+    start_capture: StartCapture,
     capture: Option<InterruptTimingCapture>,
     report: Option<InterruptTimingReport>,
     error: Option<InterruptTimingError>,
@@ -46,16 +45,21 @@ pub(super) struct Editor {
 }
 
 #[cfg(test)]
+pub(super) fn unexpected_capture() -> Result<InterruptTimingCapture, InterruptTimingError> {
+    panic!("unexpected Interrupt Timing capture in UI test")
+}
+
+#[cfg(test)]
 impl Default for Editor {
     fn default() -> Self {
-        Self::new(|_| {})
+        Self::new(unexpected_capture)
     }
 }
 
 impl Editor {
-    pub(super) fn new(report_unobserved: fn(&InterruptTimingError)) -> Self {
+    pub(super) fn new(start_capture: StartCapture) -> Self {
         Self {
-            report_unobserved,
+            start_capture,
             capture: None,
             report: None,
             error: None,
@@ -129,7 +133,7 @@ impl Editor {
                     .clicked()
                 {
                     self.error = None;
-                    match InterruptTimingCapture::start(self.report_unobserved) {
+                    match (self.start_capture)() {
                         Ok(queued) => *capture = Some(queued),
                         Err(error) => self.error = Some(report_failure(ui, error)),
                     }
@@ -160,10 +164,7 @@ impl Editor {
                 EXPORT,
                 FileDialog::save_file()
                     .title(t!("interrupt_timing.export_report"))
-                    .file_name(format!(
-                        "winderust_interrupt_timing_{}.json",
-                        local_date_today()
-                    ))
+                    .file_name(export_filename())
                     .filter(t!("interrupt_timing.report_files"), &["json"]),
             );
         }

@@ -29,6 +29,7 @@ use the [source map](architecture.md#source-map) to identify other callers.
 | Release preparation, packaging, tagging, and publication | [Release checklist](release-checklist.md) |
 | Adaptive Engine policy and presets | [Adaptive Engine implementation](adaptive-engine-implementation.md) |
 | Runtime costs, benchmark controls and certification | [Performance engineering](performance.md) |
+| Migration scenarios and outstanding native checks | [Restructuring acceptance](restructuring-acceptance.md) |
 | Performance measurement and limitations | [Adaptive Engine benchmarks](adaptive-engine-benchmark.md) |
 
 Before changing runtime policy or Windows state, read both the feature's runtime

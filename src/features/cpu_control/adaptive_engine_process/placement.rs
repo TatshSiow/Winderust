@@ -221,7 +221,7 @@ impl DynamicResourceZoneSnapshot {
             self.background_processors = 0;
             self.background_limit_targets = allocation.fallback_count;
             if attempted_zones {
-                use crate::cpu_allocation::ZoneAllocationFailure;
+                use crate::features::cpu_control::cpu_allocation::ZoneAllocationFailure;
                 (self.status, self.reason) = match allocation.zone_failure {
                     ZoneAllocationFailure::Waiting => (ZoneStatus::Waiting, "zone_waiting"),
                     ZoneAllocationFailure::Overridden => {

@@ -10,7 +10,6 @@ use std::{
 
 use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
-    adaptive_engine_process::*,
     audio_activity::active_audio_process_ids,
     config::{
         AdaptiveEngineProcessSettings, AdaptiveRestraintPriority, CpuAllocationRule,
@@ -26,8 +25,11 @@ use crate::{
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity},
     },
     cpu::{PerProcessorUsageMonitor, ProcessCpuSample},
-    cpu_allocation::{self, CpuAllocationMode, CpuAllocationTarget},
-    cpu_topology::CpuSelection,
+    cpu_topology::{CpuSelection, LogicalProcessorInfo, LogicalProcessorKind},
+    features::cpu_control::{
+        adaptive_engine_process::*,
+        cpu_allocation::{self, CpuAllocationMode, CpuAllocationTarget},
+    },
     features::{priority_control::skip_priority_target, record_process_mutation_failure},
     foreground::{
         process_count_label,
@@ -1105,11 +1107,11 @@ pub(crate) fn focus_and_launch_profile_eligible(process_id: u32, creation_time: 
 }
 
 /// Adaptive Processor Power demand can use a count estimate. Never use it to authorize placement.
-pub(crate) fn logical_processors() -> Vec<cpu_allocation::LogicalProcessorInfo> {
+pub(crate) fn logical_processors() -> Vec<LogicalProcessorInfo> {
     demand_processors(&ObservationSources::default())
 }
 
-fn demand_processors(reads: &ObservationSources) -> Vec<cpu_allocation::LogicalProcessorInfo> {
+fn demand_processors(reads: &ObservationSources) -> Vec<LogicalProcessorInfo> {
     if let Ok(topology) = (reads.cpu_topology)() {
         let processors = cpu_allocation::logical_processors_for_group_zero(&topology);
         if !processors.is_empty() {
@@ -1117,10 +1119,10 @@ fn demand_processors(reads: &ObservationSources) -> Vec<cpu_allocation::LogicalP
         }
     }
     (0..(reads.logical_processor_count)().clamp(1, 64))
-        .map(|index| cpu_allocation::LogicalProcessorInfo {
+        .map(|index| LogicalProcessorInfo {
             index,
             core_index: index,
-            kind: cpu_allocation::LogicalProcessorKind::Standard,
+            kind: LogicalProcessorKind::Standard,
             efficiency_class: 0,
         })
         .collect()
