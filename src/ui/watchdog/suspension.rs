@@ -342,12 +342,15 @@ impl Editor {
             }
         });
         app_rule_table(ui, &columns, rows, 50, |row, index, icons| {
-            let rule = &settings.global().app_suspension.suspendable_apps[index];
+            let rules = &settings.global().app_suspension.suspendable_apps;
+            let rule = &rules[index];
+            // Imported rules can share a selector. A removal invalidates their old slots.
+            let identity = (&rule.selector, index, rules.len());
             let selector = &rule.selector;
             let target = selector.value();
             let exact_path = selector.exact_path();
             let mut enabled = rule.enabled;
-            row.cell(|ui| ui.key(target, |ui| rule_enabled(ui, &mut enabled)));
+            row.cell(|ui| ui.key(identity, |ui| rule_enabled(ui, &mut enabled)));
             let (key, frozen, can_suspend) = state(settings.persisted(), selector, enabled);
             let state = t!(key);
             row.text(&state).truncate().tooltip(&state);
@@ -356,16 +359,20 @@ impl Editor {
             let mut network_wake = rule.network_wake_enabled;
             let mut changed = enabled != rule.enabled;
             changed |= row.cell(|ui| {
-                ui.checkbox(&mut audio_wake, "")
-                    .aria_label(&audio)
-                    .tooltip(&audio)
-                    .changed()
+                ui.key(("audio", identity), |ui| {
+                    ui.checkbox(&mut audio_wake, "")
+                        .aria_label(&audio)
+                        .tooltip(&audio)
+                        .changed()
+                })
             });
             changed |= row.cell(|ui| {
-                ui.checkbox(&mut network_wake, "")
-                    .aria_label(&tcp)
-                    .tooltip(&tcp)
-                    .changed()
+                ui.key(("tcp", identity), |ui| {
+                    ui.checkbox(&mut network_wake, "")
+                        .aria_label(&tcp)
+                        .tooltip(&tcp)
+                        .changed()
+                })
             });
             let mut down = (
                 rule.network_download_threshold_bytes,
@@ -378,7 +385,7 @@ impl Editor {
             for (label, threshold) in [(&download, &mut down), (&upload, &mut up)] {
                 let (bytes, unit) = *threshold;
                 let updated = row.cell(|ui| {
-                    ui.key((selector, &**label), |ui| {
+                    ui.key((identity, &**label), |ui| {
                         let summary = format!("{} {}", unit.format_threshold(bytes), unit.label());
                         let trigger = quick_edit_trigger(ui, label, target, &summary);
                         if editing_details {
@@ -429,7 +436,7 @@ impl Editor {
                             }
                         }
                     }
-                    let (edit, deleted) = rule_actions(ui);
+                    let (edit, deleted) = ui.key(("actions", identity), rule_actions);
                     if edit {
                         edit_rule = Some(index);
                     }
@@ -1392,6 +1399,17 @@ mod tests {
                 .expect("top row's labeled threshold control")
         }
 
+        fn change_membership(test: &mut Harness<Page>) {
+            // Status alone keeps editing positions stable. A membership change
+            // invalidates the cached sort order while both original rules remain.
+            test.app.status.running_apps = vec![B.into()];
+            test.app.settings.edit_global(|settings| {
+                settings.app_suspension.suspendable_apps.push(
+                    process_rules::new_app_suspension_rule(r"C:\Gamma\worker.exe".into()),
+                )
+            });
+        }
+
         #[test]
         fn resorting_by_status_does_not_retarget_input() {
             crate::ui::test_both_languages(|_| {
@@ -1407,14 +1425,7 @@ mod tests {
                     } else {
                         queue(&mut test, &original, Action::Click);
                     }
-                    // Status alone keeps editing positions stable. A membership change
-                    // invalidates the cached sort order while both original rules remain.
-                    test.app.status.running_apps = vec![B.into()];
-                    test.app.settings.edit_global(|settings| {
-                        settings.app_suspension.suspendable_apps.push(
-                            process_rules::new_app_suspension_rule(r"C:\Gamma\worker.exe".into()),
-                        )
-                    });
+                    change_membership(&mut test);
                     test.frame();
                     let after = first_path(&test);
                     assert_ne!(before, after);
@@ -1428,6 +1439,153 @@ mod tests {
                     verify(&mut test, Some((after, true)));
                 }
             });
+        }
+
+        #[derive(Clone, Copy)]
+        enum RowAction {
+            Edit,
+            Remove,
+            Audio,
+            Tcp,
+        }
+
+        fn first_control(test: &Harness<Page>, control: RowAction) -> Element {
+            let (role, key) = match control {
+                RowAction::Edit => (Role::Button, "common.edit"),
+                RowAction::Remove => (Role::Button, "common.remove"),
+                RowAction::Audio => (Role::CheckBox, "app_suspension.audio"),
+                RowAction::Tcp => (Role::CheckBox, "app_suspension.network"),
+            };
+            let label = t!(key);
+            test.all(role)
+                .into_iter()
+                .find(|el| el.name() == Some(label.as_ref()))
+                .unwrap_or_else(|| panic!("missing {label}"))
+        }
+
+        fn check_adjacent_input(control: RowAction) {
+            crate::ui::test_both_languages(|_| {
+                let mut test = page(false, &[A, B]);
+                let saved = test
+                    .app
+                    .settings
+                    .persisted()
+                    .app_suspension
+                    .suspendable_apps
+                    .clone();
+                let remove = first_control(&test, RowAction::Remove);
+                let original = first_control(&test, control);
+                // Both requests address A before CPUI runs either one.
+                queue(&mut test, &remove, Action::Click);
+                queue(&mut test, &original, Action::Click);
+                test.frame();
+                assert_eq!(
+                    test.app.settings.global().app_suspension.suspendable_apps,
+                    saved[1..]
+                );
+                assert!(test.app.editor.draft.is_none());
+
+                // Fresh input really does reach B, including a fresh Remove.
+                let current = first_control(&test, control);
+                queue(&mut test, &current, Action::Click);
+                test.frame();
+                let mut expected = saved[1..].to_vec();
+                match control {
+                    RowAction::Edit => {
+                        let draft = test.app.editor.draft.as_ref().unwrap();
+                        assert_eq!(draft.index, Some(0));
+                        assert_eq!(draft.rule, expected[0]);
+                    }
+                    RowAction::Remove => expected.clear(),
+                    RowAction::Audio => expected[0].audio_wake_enabled ^= true,
+                    RowAction::Tcp => expected[0].network_wake_enabled ^= true,
+                }
+                assert_eq!(
+                    test.app.settings.global().app_suspension.suspendable_apps,
+                    expected
+                );
+                assert_eq!(
+                    test.app
+                        .settings
+                        .persisted()
+                        .app_suspension
+                        .suspendable_apps,
+                    saved
+                );
+                verify(&mut test, None);
+
+                for held in [false, true] {
+                    let mut test = page(false, &[A, B]);
+                    let header = test.get(Role::ColumnHeader, &t!("common.status")).center();
+                    test.click_at(header);
+                    test.frame();
+                    let before = first_path(&test);
+                    let original = first_control(&test, control);
+                    if held {
+                        test.press_at(original.center());
+                    } else {
+                        queue(&mut test, &original, Action::Focus);
+                        test.frame();
+                        assert_eq!(test.ctx.accessibility().focus, original.id);
+                    }
+                    change_membership(&mut test);
+                    let expected = test
+                        .app
+                        .settings
+                        .global()
+                        .app_suspension
+                        .suspendable_apps
+                        .clone();
+                    if held {
+                        test.frame();
+                        test.release();
+                    } else {
+                        test.key(Key::Enter);
+                    }
+                    assert!(test.app.editor.draft.is_none());
+                    assert_eq!(
+                        test.app.settings.global().app_suspension.suspendable_apps,
+                        expected
+                    );
+                    assert_ne!(before, first_path(&test));
+                    verify(&mut test, None);
+                }
+            });
+        }
+
+        #[test]
+        fn adjacent_queued_remove_twice_preserves_the_next_executable() {
+            check_adjacent_input(RowAction::Remove);
+            crate::ui::test_both_languages(|_| {
+                let mut test = page(false, &[A, A, B]);
+                let remove = first_control(&test, RowAction::Remove);
+                queue(&mut test, &remove, Action::Click);
+                queue(&mut test, &remove, Action::Click);
+                test.frame();
+                assert_eq!(
+                    test.app.settings.global().app_suspension.suspendable_apps,
+                    test.app
+                        .settings
+                        .persisted()
+                        .app_suspension
+                        .suspendable_apps[1..]
+                );
+            });
+        }
+
+        #[test]
+        fn adjacent_edit_stays_with_its_original_rule() {
+            check_adjacent_input(RowAction::Edit);
+        }
+
+        #[test]
+        fn adjacent_audio_stays_with_its_original_rule() {
+            check_adjacent_input(RowAction::Audio);
+        }
+
+        #[test]
+        fn adjacent_tcp_stays_with_its_original_rule() {
+            check_adjacent_input(RowAction::Tcp);
         }
     }
 }

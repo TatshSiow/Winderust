@@ -28,8 +28,7 @@ fn wait_for_work(
     let mut state = shared.lock_state();
     // A retiring worker has already released its controllers. Tray visibility
     // and clearing the parked log need no new pass, even during the callback.
-    let retry_only =
-        matches!(mode, WorkerWait::Retiring) && state.pending_auto_exclusions_retry_at.is_some();
+    let retry_only = matches!(mode, WorkerWait::Retiring) && state.exclusion_retry.keeps_worker();
     loop {
         if state.stop_requested {
             if matches!(mode, WorkerWait::Retiring) {
@@ -38,10 +37,10 @@ fn wait_for_work(
             return true;
         }
         let now = Instant::now();
-        let retry = state.pending_auto_exclusions_retry_at;
+        let retry = state.exclusion_retry.deadline();
         if retry.is_some_and(|deadline| now >= deadline) {
-            // Disarm exactly once. The patch remains queued until the workspace takes it.
-            state.pending_auto_exclusions_retry_at = None;
+            // Disarm once. Keep the same worker parked until the workspace acknowledges delivery.
+            state.exclusion_retry.deliver();
             drop(state);
             wake_auto_exclusions(shared);
             state = shared.lock_state();
@@ -55,7 +54,7 @@ fn wait_for_work(
             return false;
         }
         let deadline = match mode {
-            WorkerWait::Retiring if retry.is_none() => {
+            WorkerWait::Retiring if !state.exclusion_retry.keeps_worker() => {
                 state.worker_accepting_work = false;
                 return true;
             }

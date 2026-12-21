@@ -229,10 +229,24 @@ fn recover(
     lease: &LeaseGuard,
     expected: Option<CaptureIdentity>,
 ) -> Result<(), InterruptTimingError> {
-    if let Some(identity) = lease.read()? {
+    recover_record(
+        lease.read()?,
+        expected,
+        |name| worker::stop_owned(name).map(|_| ()),
+        || lease.clear(),
+    )
+}
+
+fn recover_record(
+    recorded: Option<CaptureIdentity>,
+    expected: Option<CaptureIdentity>,
+    stop: impl FnOnce(&str) -> Result<(), InterruptTimingError>,
+    clear: impl FnOnce() -> Result<(), InterruptTimingError>,
+) -> Result<(), InterruptTimingError> {
+    if let Some(identity) = recorded {
         if expected.is_none_or(|expected| expected == identity) {
-            worker::stop_owned(&identity.name())?;
-            lease.clear()?;
+            stop(&identity.name())?;
+            clear()?;
         }
     }
     Ok(())
@@ -468,7 +482,78 @@ mod tests {
         WORKER_PROCESS_ID.store(worker, Relaxed);
         assert!(is_worker_process(worker));
         assert!(!is_worker_process(0));
+        // A confirmed child exit retires the PID. Cleanup still owns admission.
+        WORKER_PROCESS_ID.store(STARTING, Relaxed);
+        assert!(!is_worker_process(worker));
+        assert!(matches!(
+            WorkerReservation::acquire(),
+            Err(InterruptTimingError::InUse)
+        ));
         drop(reservation);
         assert!(!is_worker_process(worker));
+        drop(WorkerReservation::acquire().unwrap());
+    }
+
+    #[test]
+    fn recovery_leaves_a_missing_or_replaced_lease_untouched() {
+        let previous = CaptureIdentity(NonZeroU128::new(1).unwrap());
+        let current = CaptureIdentity(NonZeroU128::new(2).unwrap());
+        for stored in [None, Some(current)] {
+            recover_record(
+                stored,
+                Some(previous),
+                |_| panic!("must not stop an unrelated session"),
+                || panic!("must not clear a different lease"),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn startup_retries_a_failed_stop_and_clears_only_after_confirmation() {
+        let identity = CaptureIdentity(NonZeroU128::new(42).unwrap());
+        let mut recorded = Some(identity);
+        let failure = InterruptTimingError::Capture("stop denied".into());
+        assert_eq!(
+            recover_record(
+                recorded,
+                Some(identity),
+                |name| {
+                    assert_eq!(name, identity.name());
+                    Err(failure.clone())
+                },
+                || panic!("a failed stop needs its lease"),
+            ),
+            Err(failure)
+        );
+
+        // A later launch has no expected ID. A failed clear must remain observable.
+        let stopped = std::cell::Cell::new(false);
+        for clear_fails in [true, false] {
+            let result = recover_record(
+                recorded,
+                None,
+                |name| {
+                    assert_eq!(name, identity.name());
+                    stopped.set(true);
+                    Ok(())
+                },
+                || {
+                    assert!(stopped.replace(false));
+                    if clear_fails {
+                        return Err(InterruptTimingError::AccessDenied);
+                    }
+                    recorded = None;
+                    Ok(())
+                },
+            );
+            if clear_fails {
+                assert_eq!(result, Err(InterruptTimingError::AccessDenied));
+                assert!(recorded == Some(identity));
+            } else {
+                result.unwrap();
+                assert!(recorded.is_none());
+            }
+        }
     }
 }

@@ -60,15 +60,33 @@ pub(crate) fn load_from_path(path: &Path) -> Result<Settings, String> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum SaveError {
+    #[error("{0}")]
+    Validation(String),
+    #[error("{0}")]
+    Serialization(String),
+    #[error("{0}")]
+    Write(String),
+}
+
 /// Validates the settings and atomically replaces the active TOML file.
 ///
 /// # Errors
 ///
 /// Returns an error if path lookup, validation, serialization, or writing fails.
-pub fn save(settings: &Settings) -> Result<(), String> {
-    let path = config_path().map_err(|error| format!("Failed to locate {CONFIG_FILE}: {error}"))?;
-    write_toml_settings(&path, settings)
-        .map_err(|err| format!("Failed to save {}: {err}", path.display()))
+pub(crate) fn save(settings: &Settings) -> Result<(), SaveError> {
+    let path = config_path()
+        .map_err(|error| SaveError::Write(format!("Failed to locate {CONFIG_FILE}: {error}")))?;
+    save_to_path(&path, settings)
+}
+
+fn save_to_path(path: &Path, settings: &Settings) -> Result<(), SaveError> {
+    let raw = encode_settings(settings, |error| {
+        format!("Failed to save {}: {error}", path.display())
+    })?;
+    write_bytes_atomically(path, raw.as_bytes())
+        .map_err(|error| SaveError::Write(format!("Failed to save {}: {error}", path.display())))
 }
 
 /// Writes a validated TOML copy to a user-selected destination.
@@ -149,12 +167,20 @@ fn parse_toml_settings(path: &Path, raw: &str) -> Result<Settings, String> {
     Ok(settings)
 }
 
-fn write_toml_settings(path: &Path, settings: &Settings) -> io::Result<()> {
+fn encode_settings(
+    settings: &Settings,
+    describe: impl Fn(String) -> String,
+) -> Result<String, SaveError> {
     settings
         .validate(&WindowsIdentity)
+        .map_err(|error| SaveError::Validation(describe(error)))?;
+    toml::to_string_pretty(settings)
+        .map_err(|error| SaveError::Serialization(describe(error.to_string())))
+}
+
+fn write_toml_settings(path: &Path, settings: &Settings) -> io::Result<()> {
+    let raw = encode_settings(settings, std::convert::identity)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    let raw = toml::to_string_pretty(settings)
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
     write_bytes_atomically(path, raw.as_bytes())
 }
 

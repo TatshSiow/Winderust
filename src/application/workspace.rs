@@ -13,7 +13,8 @@ use crate::{
     config::{PowerSourceProfile, Settings},
     power::decision::PowerPlanStatus,
     runtime::automation::{
-        PowerPlanRuleContext, RuntimeFeatureStatus, RuntimeHandle, RuntimeStatusSnapshot,
+        ExclusionSave, PowerPlanRuleContext, RuntimeFeatureStatus, RuntimeHandle,
+        RuntimeStatusSnapshot,
     },
 };
 use std::sync::{Arc, Weak};
@@ -68,9 +69,13 @@ impl Session {
     ) -> Option<SettingsResult<bool>> {
         let patch = self.runtime.take_auto_exclusion_patch_since(generation)?;
         let result = settings.apply_auto_exclusion_patch(&patch);
-        if result.is_err() {
-            self.runtime.requeue_auto_exclusion_patch(patch);
-        }
+        let outcome = match &result {
+            Ok(_) => ExclusionSave::Applied,
+            Err(error) if error.retryable_exclusion_save() => ExclusionSave::Retry,
+            // A failed load, serialization error or stale revision needs a fresh persisted snapshot.
+            Err(_) => ExclusionSave::AwaitSettings,
+        };
+        self.runtime.finish_auto_exclusion_patch(patch, outcome);
         Some(result)
     }
 
@@ -253,6 +258,8 @@ impl WorkspaceStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(miri))]
+    use crate::application::settings::SettingsCoordinatorError;
 
     #[test]
     fn publishing_moves_shared_status_without_rebuilding_collections() {
@@ -266,6 +273,140 @@ mod tests {
             &previous.action_log_summaries,
             &view.log.summaries
         ));
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn parked_exclusion_save_backs_off_on_one_worker_and_recovers() {
+        use std::{
+            sync::{
+                atomic::{AtomicBool, Ordering},
+                mpsc,
+            },
+            time::{Duration, Instant},
+        };
+        let path =
+            std::env::temp_dir().join(format!("winderust-backoff-{}.toml", std::process::id()));
+        assert!(!path.exists());
+        let denied = Arc::new(AtomicBool::new(true));
+        let mut editor =
+            SettingsEditor::with_exclusion_storage(path.clone(), false, denied.clone());
+        let session = Session::for_test(&mut editor);
+        let (wake, updates) = mpsc::channel();
+        session.watch_exclusions(move || {
+            let _ = wake.send(std::thread::current().id());
+        });
+        let first = r"C:\Apps\worker.exe";
+        let second = r"C:\Apps\video.exe";
+        session.runtime.suppress_for_test(first);
+        updates.try_recv().unwrap();
+        let mut generation = 0;
+        let mut owner = None;
+        for seconds in [5, 10, 20, 40, 80, 160, 300, 300] {
+            let before = Instant::now();
+            assert!(matches!(
+                session.apply_exclusions(&mut editor, &mut generation),
+                Some(Err(SettingsCoordinatorError::Save(_)))
+            ));
+            let (deadline, worker) = session.runtime.retry_for_test();
+            let interval = Duration::from_secs(seconds);
+            let deadline = deadline.unwrap();
+            assert!(
+                deadline >= before + interval && deadline <= Instant::now() + interval,
+                "expected {seconds}s delay"
+            );
+            let worker = worker.unwrap();
+            assert_eq!(*owner.get_or_insert(worker), worker, "worker restarted");
+            session.runtime.suppress_for_test(second);
+            assert!(session
+                .apply_exclusions(&mut editor, &mut generation)
+                .is_none());
+            assert!(updates.try_recv().is_err());
+            session.runtime.expire_retry_for_test();
+            assert_eq!(
+                updates.recv_timeout(Duration::from_secs(5)).unwrap(),
+                worker
+            );
+        }
+        assert!(!path.exists());
+        denied.store(false, Ordering::Relaxed);
+        assert_eq!(
+            session.apply_exclusions(&mut editor, &mut generation),
+            Some(Ok(true))
+        );
+        session.runtime.assert_retry_retired_for_test();
+        editor.assert_exclusions_saved(&path);
+        let persisted = editor.persisted();
+        assert_eq!(
+            persisted
+                .process_priority
+                .exclusions
+                .iter()
+                .filter_map(|rule| rule.selector.exact_path())
+                .collect::<Vec<_>>(),
+            [first, second]
+        );
+        assert!(updates.try_recv().is_err());
+        session.shutdown().unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn parked_exclusion_save_defers_load_repair_until_persisted_revision_changes() {
+        use std::sync::{atomic::AtomicBool, mpsc};
+        let path =
+            std::env::temp_dir().join(format!("winderust-deferred-{}.toml", std::process::id()));
+        assert!(!path.exists());
+        let mut editor = SettingsEditor::with_exclusion_storage(
+            path.clone(),
+            true,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let session = Session::for_test(&mut editor);
+        let (wake, updates) = mpsc::channel();
+        session.watch_exclusions(move || {
+            let _ = wake.send(());
+        });
+        let mut generation = 0;
+        session.runtime.suppress_for_test(r"C:\Apps\worker.exe");
+        updates.try_recv().unwrap();
+        assert_eq!(
+            session.apply_exclusions(&mut editor, &mut generation),
+            Some(Err(SettingsCoordinatorError::RecoveryRequired))
+        );
+        assert_eq!(session.runtime.retry_for_test(), (None, None));
+        session.runtime.suppress_for_test(r"C:\Apps\video.exe");
+        session.publish(&mut editor);
+        assert_eq!(session.runtime.retry_for_test(), (None, None));
+        assert!(updates.try_recv().is_err());
+        assert!(session
+            .apply_exclusions(&mut editor, &mut generation)
+            .is_none());
+        assert!(!path.exists());
+        editor.save().unwrap();
+        session.publish(&mut editor);
+        updates
+            .try_recv()
+            .expect("successful repair must unblock the pending patch");
+        assert_eq!(
+            session.apply_exclusions(&mut editor, &mut generation),
+            Some(Ok(true))
+        );
+        editor.assert_exclusions_saved(&path);
+        let persisted = editor.persisted();
+        assert_eq!(
+            persisted
+                .process_priority
+                .exclusions
+                .iter()
+                .filter_map(|rule| rule.selector.exact_path())
+                .collect::<Vec<_>>(),
+            [r"C:\Apps\worker.exe", r"C:\Apps\video.exe"]
+        );
+        assert!(updates.try_recv().is_err());
+        session.shutdown().unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -166,25 +166,33 @@ impl Workspace {
             "Exit requested; restoring managed state.",
         );
         let session = self.session.clone();
-        let capture = self.interrupt_timing.take_capture();
         let (finished, done) = mpsc::channel();
         let wake = ui.waker();
-        match std::thread::Builder::new()
-            .name("winderust-shutdown".into())
-            .spawn(move || {
-                let restoration = session.shutdown();
-                let capture = capture.map_or(Ok(()), |capture| {
-                    capture.finish().map_err(|error| error.to_string())
-                });
-                if let Err(error) = &capture {
-                    crate::application::diagnostics::error(
-                        "interrupt_timing.capture.finish_failed",
-                        error,
-                    );
-                }
-                let _ = finished.send(restoration.and(capture));
-                wake.wake();
-            }) {
+        match self.interrupt_timing.take_capture(|handoff| {
+            std::thread::Builder::new()
+                .name("winderust-shutdown".into())
+                .spawn(move || {
+                    let capture = handoff.map(|rx| rx.recv()).transpose();
+                    let restoration = session.shutdown();
+                    let capture = match capture {
+                        Ok(Some(capture)) => capture.finish().map_err(|error| error.to_string()),
+                        Ok(None) => Ok(()),
+                        Err(error) => Err(format!("Interrupt Timing handoff failed: {error}")),
+                    };
+                    if let Err(error) = &capture {
+                        crate::application::diagnostics::error(
+                            "interrupt_timing.capture.finish_failed",
+                            error,
+                        );
+                    }
+                    let _ = finished.send(match (restoration, capture) {
+                        (Err(runtime), Err(capture)) => Err(format!("{runtime} {capture}")),
+                        (runtime, capture) => runtime.and(capture),
+                    });
+                    wake.wake();
+                })
+                .map(|_| ())
+        }) {
             Ok(_) => {
                 self.shutdown = Some(Shutdown::Restoring {
                     done,
