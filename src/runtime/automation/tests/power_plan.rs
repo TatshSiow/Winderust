@@ -158,6 +158,60 @@ fn ordinary_switch_suppression_uses_the_effective_limit_and_preserves_retry_timi
 }
 
 #[test]
+fn running_app_outage_holds_the_plan_until_shutdown_restores_once() {
+    let mut settings = configured();
+    settings.general.restore_previous_power_plan = true;
+    let mut fixture = PowerPlanFixture::new("original");
+    let start = Instant::now();
+    assert!(fixture
+        .controller()
+        .reconcile_ordinary(decide(&settings, running()), start)
+        .unwrap());
+    for seconds in [1, 3, 7, 15, 30, 45] {
+        let missing = DecisionInput {
+            by_running_app_known: false,
+            ..known()
+        };
+        let controller = fixture.controller();
+        assert!(!controller
+            .reconcile_ordinary(
+                decide(&settings, missing),
+                start + Duration::from_secs(seconds)
+            )
+            .unwrap());
+        assert_eq!(
+            controller.status().decision_state,
+            Some(DecisionState::WaitingForObservation)
+        );
+        assert!(controller.has_temporary_plan());
+        assert_eq!(fixture.active(), "managed");
+        assert!(!fixture.journal_empty());
+    }
+    for _ in 0..2 {
+        fixture
+            .controller()
+            .shutdown(start + Duration::from_secs(46))
+            .unwrap();
+        assert!(!fixture.controller().has_temporary_plan());
+        assert_eq!(fixture.active(), "original");
+    }
+    // The helper journals the verified return as a second transition.
+    let mut transitions = fixture.take_events();
+    transitions.retain(|event| event != "query");
+    assert_eq!(
+        transitions,
+        [
+            "begin:original->managed",
+            "apply:managed",
+            "commit",
+            "begin:managed->original",
+            "apply:original",
+            "commit"
+        ]
+    );
+}
+
+#[test]
 fn pending_focus_handoff_waits_for_a_confirmed_pid_change_then_restores_once() {
     let mut settings = configured();
     settings.general.restore_previous_power_plan = true;
