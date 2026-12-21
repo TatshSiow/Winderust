@@ -1726,6 +1726,106 @@ fn blocked_write_times_out_and_late_ack_cannot_acknowledge_another_command() {
 }
 
 #[test]
+fn lost_begin_or_commit_reply_blocks_more_commands_and_recovers_the_child() -> Result<(), String> {
+    use std::io::{pipe, ErrorKind, PipeWriter};
+
+    struct Replies {
+        writer: PipeWriter,
+        attempts: usize,
+        fail_at: usize,
+    }
+    impl Write for Replies {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            assert_eq!(bytes, b"ok\n");
+            self.attempts += 1;
+            if self.attempts == self.fail_at {
+                return Err(ErrorKind::BrokenPipe.into());
+            }
+            self.writer.write_all(bytes)?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.writer.flush()
+        }
+    }
+
+    for lose_commit in [false, true] {
+        let child = DisposableChild::spawn()?;
+        let process = child.process_handle()?;
+        let read = || query_process_value(process.raw(), &ProcessValue::PriorityClass(0));
+        let original = read()?;
+        let expected = if original == ProcessValue::PriorityClass(BELOW_NORMAL_PRIORITY_CLASS) {
+            ProcessValue::PriorityClass(IDLE_PRIORITY_CLASS)
+        } else {
+            ProcessValue::PriorityClass(BELOW_NORMAL_PRIORITY_CLASS)
+        };
+        let begin = RecoveryCommand::Begin {
+            id: 1,
+            entry: RecoveryEntry::Process {
+                identity: process_identity(process.raw())?,
+                original: original.clone(),
+                expected: expected.clone(),
+            },
+        };
+        let (input, sender) = pipe().unwrap();
+        let (receiver, writer) = pipe().unwrap();
+        let mut transport = RecoveryTransport::start(
+            sender,
+            BufReader::new(receiver),
+            Duration::from_secs(5),
+            |_| {},
+        )?;
+        // Break only the reply, after the watchdog has accepted the entire command.
+        let watchdog = std::thread::spawn(move || {
+            let mut replies = Replies {
+                writer,
+                attempts: 0,
+                fail_at: if lose_commit { 2 } else { 1 },
+            };
+            let mut journal_at_cleanup = None;
+            let result = run_watchdog_loop(
+                BufReader::new(input),
+                &mut replies,
+                |_| panic!("unexpected watchdog diagnostic"),
+                |_| Ok(()),
+                |has_entries| {
+                    journal_at_cleanup = Some(has_entries);
+                    Ok(())
+                },
+            );
+            assert_eq!(replies.attempts, replies.fail_at);
+            assert_eq!(journal_at_cleanup, Some(true));
+            result
+        });
+        let failed = if lose_commit {
+            transport.send(begin)?;
+            assert_eq!(read()?, original);
+            apply_process_value(process.raw(), &expected)?;
+            assert_eq!(read()?, expected);
+            RecoveryCommand::Commit { id: 1 }
+        } else {
+            begin
+        };
+        let error = transport.send(failed).unwrap_err();
+        assert!(error.contains("outcome is unknown"));
+        assert!(
+            error.contains("Invalid recovery watchdog response")
+                || error.contains("Failed to read the recovery watchdog response"),
+            "{error}"
+        );
+        assert_eq!(
+            transport.send(RecoveryCommand::Cancel { id: 1 }),
+            Err(MUTATION_RECOVERY_BLOCKED.to_owned())
+        );
+        drop(transport);
+        watchdog.join().unwrap()?;
+        assert_eq!(read()?, original);
+    }
+    Ok(())
+}
+
+#[test]
 fn explicit_watchdog_rejection_does_not_poison_a_synchronized_transport() {
     let mut transport = RecoveryTransport::start(
         Vec::new(),
