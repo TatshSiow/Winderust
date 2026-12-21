@@ -41,6 +41,12 @@ impl Session {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_test_recovery(mut self, recovery: Arc<dyn FinishRecovery>) -> Self {
+        self.recovery = Some(recovery);
+        self
+    }
+
     pub(crate) fn shutdown(&self) -> Result<(), String> {
         shutdown_runtime_and_recovery(&self.runtime, self.recovery.as_deref())
     }
