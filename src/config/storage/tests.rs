@@ -115,6 +115,24 @@ fn assert_rejected_without_rewriting_settings(path: &Path, invalid: &Settings) {
 }
 
 #[test]
+fn parked_exclusion_save_classifies_validation_before_file_access() {
+    let file = std::env::temp_dir().join(format!("winderust-blocked-save-{}", std::process::id()));
+    fs::write(&file, "not a directory").unwrap();
+    let path = file.join("settings.toml");
+    let mut settings = Settings::default();
+    assert!(matches!(
+        save_to_path(&path, &settings),
+        Err(SaveError::Write(_))
+    ));
+    settings.timer_resolution.desired_100ns = 0;
+    assert!(matches!(
+        save_to_path(&path, &settings),
+        Err(SaveError::Validation(_))
+    ));
+    fs::remove_file(file).unwrap();
+}
+
+#[test]
 fn portable_settings_require_the_executable_directory() {
     assert_eq!(
         executable_directory(Ok(PathBuf::from(r"C:\Portable\Winderust.exe"))).unwrap(),

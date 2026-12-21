@@ -523,10 +523,11 @@ pub(super) fn update_status_with_auto_exclusions<T: PartialEq>(
     status_field: impl for<'a> FnOnce(&'a mut RuntimeFeatureStatus) -> &'a mut T,
 ) {
     let mut state = shared.lock_state();
-    let pending_changed = pending_update(
-        &mut state.pending_auto_exclusions,
-        auto_excluded_processes(&status),
-    );
+    let pending_changed = !state.stop_requested
+        && pending_update(
+            &mut state.pending_auto_exclusions,
+            auto_excluded_processes(&status),
+        );
     if pending_changed {
         let persisted_revision = state.persisted_revision;
         let base_revision = *state
@@ -543,7 +544,7 @@ pub(super) fn update_status_with_auto_exclusions<T: PartialEq>(
         bump_status_generation(shared, &mut state);
     }
     // Coalesce newly suppressed paths into an outstanding save retry.
-    let notify = pending_changed && state.pending_auto_exclusions_retry_at.is_none();
+    let notify = pending_changed && state.exclusion_retry == ExclusionRetry::Ready;
     drop(state);
     if notify {
         wake_auto_exclusions(shared);
