@@ -12,12 +12,11 @@ use crate::{
             PresetChoice, PresetTarget, SchedulingChoice, SchedulingField, Source, BUILT_INS,
             ENERGY_PREFERENCE_LABEL,
         },
-        SettingsEditor,
+        AdvancedPowerPlanTuningService, SettingsEditor,
     },
     config::PowerSourceProfile,
     power::{
-        self, decision::PowerPlanStatus, powercfg::EffectivePowerModeMonitor,
-        AdvancedPowerPlanTuningValues, EffectivePowerMode, PowerPlan, PowerPlanPersonality,
+        self, decision::PowerPlanStatus, AdvancedPowerPlanTuningValues, PowerPlan,
         ProcessorBoostMode, ProcessorSchedulingPolicy,
     },
 };
@@ -80,7 +79,6 @@ pub(super) struct Editor {
     pending_refresh: Job<(Vec<PowerPlan>, Option<tuning::PlanRefresh>)>,
     next_refresh: Option<Duration>,
     read_error: notifications::Observed,
-    mode: Option<EffectivePowerModeMonitor>,
     closing_review: Option<ClosingReview>,
     closing_preset: Option<ClosingPreset>,
 }
@@ -88,23 +86,25 @@ pub(super) struct Editor {
 #[cfg(test)]
 impl Default for Editor {
     fn default() -> Self {
-        Self::new(|_| {})
+        Self::new(|_| {}, AdvancedPowerPlanTuningService::default())
     }
 }
 
 impl Editor {
-    pub(super) fn new(report_unregister_error: fn(u32)) -> Self {
+    pub(super) fn new(
+        report_unregister_error: fn(u32),
+        service: AdvancedPowerPlanTuningService,
+    ) -> Self {
         Self {
             report_unregister_error,
             profile: PowerSourceProfile::default(),
             tab: Tab::default(),
             preset_tab: PresetTab::default(),
-            model: tuning::Editor::default(),
+            model: tuning::Editor::with_service(service),
             plans: Vec::new(),
             pending_refresh: Job::default(),
             next_refresh: None,
             read_error: notifications::Observed::default(),
-            mode: None,
             closing_review: None,
             closing_preset: None,
         }
@@ -112,10 +112,7 @@ impl Editor {
 
     #[cfg(test)]
     pub(super) fn with_pending_fixture() -> Self {
-        use crate::{
-            application::AdvancedPowerPlanTuningService,
-            power::{AdvancedPowerPlanTuningSourceValues, ProcessorPowerPreset},
-        };
+        use crate::power::{AdvancedPowerPlanTuningSourceValues, ProcessorPowerPreset};
 
         let baseline = AdvancedPowerPlanTuningSourceValues::same(
             AdvancedPowerPlanTuningValues::for_preset(ProcessorPowerPreset::Balanced),
@@ -267,7 +264,8 @@ impl Editor {
             self.record_refresh(ui, result);
         }
         let deadline = *self.next_refresh.get_or_insert_with(|| {
-            self.mode = EffectivePowerModeMonitor::new(self.report_unregister_error).ok();
+            self.model
+                .observe_effective_mode(self.report_unregister_error);
             Duration::ZERO
         });
         if !refresh_due(ui, deadline) || self.pending_refresh.pending() {
@@ -548,14 +546,7 @@ impl Editor {
                 }
                 if let Some(note) = target_status(target, &self.plans, status) {
                     ui.text(note).muted();
-                } else if self.model.personality == Some(PowerPlanPersonality::Balanced)
-                    && self.mode.as_ref().is_some_and(|mode| {
-                        !matches!(
-                            mode.snapshot(),
-                            EffectivePowerMode::Unknown | EffectivePowerMode::Balanced
-                        )
-                    })
-                {
+                } else if self.model.overlay_warning() {
                     ui.alert(t!("processor_power.overlay_warning")).warning();
                 }
                 let mut has_changes = false;

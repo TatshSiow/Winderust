@@ -1,15 +1,9 @@
 use rust_i18n::t;
-use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
-use crate::backend::win_registry::{
-    try_read_registry_dword_root, write_registry_dword_create_root, write_registry_dword_root,
-    RegistryError,
+use crate::process_values::win32_priority_separation::{
+    RegistryError, Win32PrioritySeparationStore,
 };
 
-const PRIORITY_CONTROL_SUB_KEY: &str = "SYSTEM\\CurrentControlSet\\Control\\PriorityControl";
-const PRIORITY_SEPARATION_VALUE: &str = "Win32PrioritySeparation";
-const WINDERUST_REGISTRY_SUB_KEY: &str = "Software\\Winderust";
-const PRIORITY_SEPARATION_BACKUP_VALUE: &str = "Win32PrioritySeparationBackup";
 const PRIORITY_SEPARATION_MAX: u32 = 0x3f;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -54,68 +48,15 @@ pub(crate) struct Win32PrioritySeparationApplyOutcome {
     pub backup: u32,
 }
 
-trait Win32PrioritySeparationStore: Send + Sync {
-    fn read_current(&self) -> Result<Option<u32>, RegistryError>;
-    fn read_backup(&self) -> Result<Option<u32>, RegistryError>;
-    fn write_current(&self, value: u32) -> Result<(), RegistryError>;
-    fn write_backup(&self, value: u32) -> Result<(), RegistryError>;
-}
-
-#[derive(Debug, Default)]
-struct WindowsWin32PrioritySeparationStore;
-
-impl Win32PrioritySeparationStore for WindowsWin32PrioritySeparationStore {
-    fn read_current(&self) -> Result<Option<u32>, RegistryError> {
-        try_read_registry_dword_root(
-            HKEY_LOCAL_MACHINE,
-            PRIORITY_CONTROL_SUB_KEY,
-            PRIORITY_SEPARATION_VALUE,
-        )
-    }
-
-    fn read_backup(&self) -> Result<Option<u32>, RegistryError> {
-        try_read_registry_dword_root(
-            HKEY_CURRENT_USER,
-            WINDERUST_REGISTRY_SUB_KEY,
-            PRIORITY_SEPARATION_BACKUP_VALUE,
-        )
-    }
-
-    fn write_current(&self, value: u32) -> Result<(), RegistryError> {
-        write_registry_dword_root(
-            HKEY_LOCAL_MACHINE,
-            PRIORITY_CONTROL_SUB_KEY,
-            PRIORITY_SEPARATION_VALUE,
-            value,
-        )
-    }
-
-    fn write_backup(&self, value: u32) -> Result<(), RegistryError> {
-        write_registry_dword_create_root(
-            HKEY_CURRENT_USER,
-            WINDERUST_REGISTRY_SUB_KEY,
-            PRIORITY_SEPARATION_BACKUP_VALUE,
-            value,
-        )
-    }
-}
-
 pub(crate) struct Win32PrioritySeparationService {
     store: Box<dyn Win32PrioritySeparationStore>,
 }
 
-impl Default for Win32PrioritySeparationService {
-    fn default() -> Self {
-        Self {
-            store: Box::<WindowsWin32PrioritySeparationStore>::default(),
-        }
-    }
-}
-
 impl Win32PrioritySeparationService {
-    #[cfg(test)]
-    fn with_store(store: Box<dyn Win32PrioritySeparationStore>) -> Self {
-        Self { store }
+    pub(crate) fn with_store(store: impl Win32PrioritySeparationStore + 'static) -> Self {
+        Self {
+            store: Box::new(store),
+        }
     }
 
     pub(crate) fn snapshot(&self) -> Win32PrioritySeparationSnapshot {
@@ -280,6 +221,12 @@ mod tests {
 
     use super::*;
 
+    impl Default for Win32PrioritySeparationService {
+        fn default() -> Self {
+            Self::with_store(FakeStore::new(None, None))
+        }
+    }
+
     #[derive(Clone)]
     struct FakeStore {
         state: Arc<Mutex<FakeStoreState>>,
@@ -359,7 +306,7 @@ mod tests {
     #[test]
     fn apply_preserves_an_existing_backup() {
         let store = FakeStore::new(Some(0x26), Some(0x18));
-        let service = Win32PrioritySeparationService::with_store(Box::new(store.clone()));
+        let service = Win32PrioritySeparationService::with_store(store.clone());
 
         let outcome = service.apply(0x2a).expect("apply");
 
@@ -378,7 +325,7 @@ mod tests {
             .lock()
             .expect("fake registry lock")
             .write_backup_error = Some(RegistryError::WriteValue("denied".to_owned()));
-        let service = Win32PrioritySeparationService::with_store(Box::new(store.clone()));
+        let service = Win32PrioritySeparationService::with_store(store.clone());
 
         assert!(matches!(
             service.apply(0x2a),
@@ -397,7 +344,7 @@ mod tests {
             .lock()
             .expect("fake registry lock")
             .write_current_error = Some(RegistryError::OpenForWrite("denied".to_owned()));
-        let service = Win32PrioritySeparationService::with_store(Box::new(store.clone()));
+        let service = Win32PrioritySeparationService::with_store(store.clone());
 
         assert!(matches!(
             service.apply(0x2a),
@@ -417,7 +364,7 @@ mod tests {
             .lock()
             .expect("fake registry lock")
             .backup_after_write = Some(Ok(None));
-        let service = Win32PrioritySeparationService::with_store(Box::new(store.clone()));
+        let service = Win32PrioritySeparationService::with_store(store.clone());
 
         assert_eq!(
             service.apply(0x2a),
@@ -453,7 +400,7 @@ mod tests {
                 .lock()
                 .expect("fake registry lock")
                 .current_after_write = Some(readback);
-            let service = Win32PrioritySeparationService::with_store(Box::new(store.clone()));
+            let service = Win32PrioritySeparationService::with_store(store.clone());
 
             assert_eq!(
                 service.apply(0x2a),
@@ -474,7 +421,7 @@ mod tests {
             .lock()
             .expect("fake registry lock")
             .current_after_write = Some(Ok(Some(0x26)));
-        let service = Win32PrioritySeparationService::with_store(Box::new(store.clone()));
+        let service = Win32PrioritySeparationService::with_store(store.clone());
 
         assert_eq!(
             service.restore_backup(),
@@ -494,7 +441,7 @@ mod tests {
     #[test]
     fn restore_without_a_backup_is_typed_and_does_not_write() {
         let store = FakeStore::new(Some(0x2a), None);
-        let service = Win32PrioritySeparationService::with_store(Box::new(store.clone()));
+        let service = Win32PrioritySeparationService::with_store(store.clone());
 
         assert_eq!(
             service.restore_backup(),
@@ -508,7 +455,7 @@ mod tests {
         let store = FakeStore::new(None, None);
         store.state.lock().expect("fake registry lock").current =
             Err(RegistryError::OpenForRead("denied".to_owned()));
-        let service = Win32PrioritySeparationService::with_store(Box::new(store));
+        let service = Win32PrioritySeparationService::with_store(store);
 
         let snapshot = service.snapshot();
 

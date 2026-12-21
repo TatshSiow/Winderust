@@ -1,6 +1,7 @@
 pub(crate) mod decision;
 pub(crate) mod plan;
 pub(crate) mod powercfg;
+pub(crate) mod tuning;
 
 pub(crate) use plan::{
     adaptive_power_profile_transition, AdaptivePowerBoostValues, AdaptivePowerDemand,

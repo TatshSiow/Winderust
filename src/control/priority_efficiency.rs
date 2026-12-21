@@ -18,6 +18,7 @@ use crate::{
     platform::windows::priority_efficiency::{
         self as windows_priority_efficiency, PowerThrottlingError,
     },
+    process_values::AdaptiveRestraintState,
     win_util::WinHandle,
 };
 
@@ -115,20 +116,6 @@ struct ProcessPriorityHandoff<'a> {
     find: &'a mut dyn FnMut(&ProcessTargetKey, &PriorityClassClaim) -> Option<PriorityReplacement>,
     results: &'a mut ProcessPriorityResults,
     allow_cross_session: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AdaptiveRestraintState {
-    Verified,
-    PlacementVerified,
-    RestorationPending,
-    ConfirmationPending,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AdaptiveRestraintProcess {
-    pub(crate) process: ProcessIdentity,
-    pub(crate) state: AdaptiveRestraintState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

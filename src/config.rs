@@ -45,6 +45,7 @@ mod process_priority_at_launch;
 pub use process_priority_at_launch::{
     ProcessPriorityAtLaunchRule, ProcessPriorityAtLaunchSettings,
 };
+pub(crate) mod startup;
 pub mod storage;
 
 pub use settings::AppSuspensionWindowPolicy;

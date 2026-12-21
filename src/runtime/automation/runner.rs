@@ -1,3 +1,4 @@
+use super::adaptive_engine::AdaptiveRestraintProcess;
 use super::adaptive_engine::{focus_and_launch_profile_eligible, focus_process_priority_eligible};
 use super::cpu_limiter::{AffinityLimiter, AffinityLimiterCycle, DutyLimiterCycle};
 use super::sleep_prevention::SleepPreventionEnvironment;
@@ -6,6 +7,7 @@ use super::*;
 use crate::memory_trim_values::MemoryTrimStatus;
 #[cfg(test)]
 use crate::power::decision::DecisionState;
+use crate::process_values::AdaptiveRestraintState;
 use crate::runtime::bottleneck::BottleneckSampler;
 use crate::runtime::observations::{
     CycleObservations, ExecutableObservations, ForegroundCpuHistory,
@@ -22,10 +24,7 @@ use crate::{
             IoPriorityReleaseSummary,
         },
         power_plan::RestraintCoreParking,
-        priority_efficiency::{
-            AdaptiveRestraintProcess, AdaptiveRestraintState, PriorityEfficiencyReleaseSummary,
-            ProcessPropertyApplyOutcome,
-        },
+        priority_efficiency::{PriorityEfficiencyReleaseSummary, ProcessPropertyApplyOutcome},
         process::{ProcessControlError, ProcessControlTarget},
     },
     features::cpu_control::cpu_limiter::{has_affinity_rules, has_duty_cycle_limits},

@@ -55,6 +55,7 @@ const MAP: &[(&str, &str)] = &[
     ("tests", "host"),
     ("recovery_smoke", "host"),
     ("recovery_smoke_driver", "host"),
+    ("windows_settings", "host"),
 ];
 
 const WRITE_ADAPTERS: &[&str] = &[

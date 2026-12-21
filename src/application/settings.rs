@@ -5,8 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::process_list_values::PriorityRequest;
-use super::process_priority_at_launch;
-use crate::backend::startup::{self, StartupRegistrationError};
+use crate::config::startup::StartupRegistrationError;
 pub(crate) use crate::config::SettingsRevision;
 use crate::config::{self, normalize_path_slashes, PowerSourceProfile, Settings};
 use crate::foreground::same_executable_path;
@@ -102,29 +101,13 @@ impl PersistentSettingsOutcome {
     }
 }
 
-trait WindowsSettings: Send + Sync {
+pub(crate) trait WindowsSettings: Send + Sync {
     fn set_startup_enabled(&self, enabled: bool) -> Result<(), StartupRegistrationError>;
     fn reconcile_launch_priority(
         &self,
         settings: &Settings,
         previous_paths: &BTreeSet<String>,
     ) -> Result<(), String>;
-}
-
-#[derive(Debug, Default)]
-struct SystemWindowsSettings;
-
-impl WindowsSettings for SystemWindowsSettings {
-    fn set_startup_enabled(&self, enabled: bool) -> Result<(), StartupRegistrationError> {
-        startup::set_startup_with_windows(enabled)
-    }
-    fn reconcile_launch_priority(
-        &self,
-        settings: &Settings,
-        previous_paths: &BTreeSet<String>,
-    ) -> Result<(), String> {
-        process_priority_at_launch::reconcile(settings, previous_paths)
-    }
 }
 
 struct SettingsCoordinator {
@@ -395,8 +378,10 @@ impl SettingsEditor {
         (editor, outcome)
     }
 
-    pub(crate) fn load() -> (Self, PersistentSettingsOutcome) {
-        Self::load_from(Box::new(ConfigStorage), Box::new(SystemWindowsSettings))
+    pub(crate) fn load(
+        windows: impl WindowsSettings + 'static,
+    ) -> (Self, PersistentSettingsOutcome) {
+        Self::load_from(Box::new(ConfigStorage), Box::new(windows))
     }
 
     pub(crate) fn saved_language() -> config::AppLanguage {

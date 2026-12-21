@@ -25,7 +25,7 @@ fn rendered_status(panel: FeatureStatus) -> Vec<String> {
 
 #[test]
 fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses() {
-    use crate::control::{priority_efficiency::AdaptiveRestraintProcess, process::ProcessIdentity};
+    use crate::runtime::automation::adaptive_engine::AdaptiveRestraintProcess;
     use std::sync::Arc;
 
     let mut settings = Settings::default();
@@ -33,10 +33,7 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
     settings
         .adaptive_engine_process
         .cpu_pressure_restraint_enabled = true;
-    let row = |id, name: &str, state| AdaptiveRestraintProcess {
-        process: ProcessIdentity::new(id, name.into(), format!("C:\\Apps\\{name}").into(), 1, None),
-        state,
-    };
+    let row = AdaptiveRestraintProcess::for_test;
     let mut runtime = WorkspaceStatus {
         generation: 1,
         ..Default::default()

@@ -2,14 +2,13 @@ use std::{borrow::Cow, collections::BTreeMap};
 
 use rust_i18n::t;
 
-use super::{
-    AdvancedPowerPlanTuningApplyError, AdvancedPowerPlanTuningError,
-    AdvancedPowerPlanTuningService, SettingsEditor,
-};
+use super::{AdvancedPowerPlanTuningApplyError, AdvancedPowerPlanTuningService, SettingsEditor};
 use crate::config::AdvancedPowerPlanTuningPreset;
+use crate::platform::windows::effective_power_mode::EffectivePowerModeRegistration;
 use crate::power::{
-    powercfg::ProcessorPowerApplyError, AdvancedPowerPlanTuningReadback,
-    AdvancedPowerPlanTuningSourceValues, AdvancedPowerPlanTuningValues, EditableTuningValues,
+    tuning::{AdvancedPowerPlanTuningError, ProcessorPowerApplyError},
+    AdvancedPowerPlanTuningReadback, AdvancedPowerPlanTuningSourceValues,
+    AdvancedPowerPlanTuningValues, EditableTuningValues, EffectivePowerMode,
     EnergyPerformancePreference, PowerPlan, PowerPlanPersonality, PowerSettingReadback,
     ProcessorBoostMode, ProcessorPowerPreset, ProcessorPowerValues, ProcessorSchedulingPolicy,
 };
@@ -45,14 +44,14 @@ impl PlanRefresh {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Editor {
     service: AdvancedPowerPlanTuningService,
     pub(crate) target: Option<String>,
     pub(crate) readback: Option<AdvancedPowerPlanTuningReadback>,
     pub(crate) values: Option<AdvancedPowerPlanTuningSourceValues>,
     pub(crate) invalid_percentages: [InvalidPercentages; 2],
-    pub(crate) personality: Option<PowerPlanPersonality>,
+    personality: Option<PowerPlanPersonality>,
+    mode: Option<EffectivePowerModeRegistration>,
     pub(crate) dirty: bool,
     status: Feedback,
     pub(crate) preset: Option<PresetEditor>,
@@ -267,12 +266,38 @@ impl ApplyReview {
 }
 
 impl Editor {
-    #[cfg(test)]
     pub(crate) fn with_service(service: AdvancedPowerPlanTuningService) -> Self {
         Self {
             service,
-            ..Self::default()
+            target: None,
+            readback: None,
+            values: None,
+            invalid_percentages: Default::default(),
+            personality: None,
+            mode: None,
+            dirty: false,
+            status: Feedback::None,
+            preset: None,
+            review: None,
+            unverified_apply: None,
+            pending_activation: None,
+            restore_points: BTreeMap::new(),
+            selected_presets: [None, None],
         }
+    }
+
+    pub(crate) fn observe_effective_mode(&mut self, report_unregister_error: fn(u32)) {
+        self.mode = EffectivePowerModeRegistration::new(report_unregister_error).ok();
+    }
+
+    pub(crate) fn overlay_warning(&self) -> bool {
+        self.personality == Some(PowerPlanPersonality::Balanced)
+            && self.mode.as_ref().is_some_and(|mode| {
+                !matches!(
+                    mode.snapshot(),
+                    EffectivePowerMode::Unknown | EffectivePowerMode::Balanced
+                )
+            })
     }
 
     pub(crate) fn selected_preset(
@@ -1106,7 +1131,7 @@ fn tuning_apply_error_message(
 }
 
 fn tuning_stage_error_message(error: &ProcessorPowerApplyError) -> String {
-    use crate::power::powercfg::ProcessorPowerApplyStage::*;
+    use crate::power::tuning::ProcessorPowerApplyStage::*;
 
     let ProcessorPowerApplyError::Stage { stage, detail } = error else {
         return t!("common.selected_plan_unavailable").into_owned();

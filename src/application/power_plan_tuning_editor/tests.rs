@@ -1,5 +1,11 @@
 use super::*;
 
+impl Default for Editor {
+    fn default() -> Self {
+        Self::with_service(AdvancedPowerPlanTuningService::default())
+    }
+}
+
 fn test_settings() -> SettingsEditor {
     SettingsEditor::with_settings(crate::config::Settings::default())
 }
@@ -50,10 +56,7 @@ fn inverted_processor_ranges_block_review_until_corrected() {
     for source in [Source::Ac, Source::Battery] {
         let plans = [tuning_retry_plan()];
         let (service, store) = AdvancedPowerPlanTuningService::fake(tuning_retry_baseline());
-        let mut editor = Editor {
-            service,
-            ..Default::default()
-        };
+        let mut editor = Editor::with_service(service);
         editor.ensure_plan(&plans);
         for (field, value) in [(Field::Minimum, "90"), (Field::Maximum, "10")] {
             editor.edit_percentage(source, field, value.into());
@@ -487,7 +490,7 @@ fn late_apply_and_restore_failures_can_be_reviewed_and_retried_without_value_wri
 }
 
 fn retry_late_apply_and_restore_failures(initial_readback_available: bool) {
-    use crate::power::powercfg::ProcessorPowerApplyStage;
+    use crate::power::tuning::ProcessorPowerApplyStage;
 
     let readback = |values| {
         if initial_readback_available {
@@ -504,10 +507,7 @@ fn retry_late_apply_and_restore_failures(initial_readback_available: bool) {
     after.battery.processor.performance_max = 80;
     let plans = [tuning_retry_plan()];
     let (service, store) = AdvancedPowerPlanTuningService::fake(before);
-    let mut editor = Editor {
-        service,
-        ..Default::default()
-    };
+    let mut editor = Editor::with_service(service);
     editor.ensure_plan(&plans);
     assert!(editor.can_refresh_values());
     editor.values = Some(after.writable());
@@ -588,7 +588,7 @@ fn retry_late_apply_and_restore_failures(initial_readback_available: bool) {
 
 #[test]
 fn failed_newer_write_preserves_an_earlier_activation_retry() {
-    use crate::power::powercfg::ProcessorPowerApplyStage::{
+    use crate::power::tuning::ProcessorPowerApplyStage::{
         BatteryPerformanceMaximum, ReactivatePlan,
     };
 
@@ -597,10 +597,7 @@ fn failed_newer_write_preserves_an_earlier_activation_retry() {
     stored.ac.processor.performance_max = 80;
     let plans = [tuning_retry_plan()];
     let (service, store) = AdvancedPowerPlanTuningService::fake(before);
-    let mut editor = Editor {
-        service,
-        ..Default::default()
-    };
+    let mut editor = Editor::with_service(service);
     editor.ensure_plan(&plans);
     editor.values = Some(stored.writable());
     editor.update_dirty();
@@ -631,17 +628,14 @@ fn failed_newer_write_preserves_an_earlier_activation_retry() {
 
 #[test]
 fn activation_retry_stays_scoped_to_the_reviewed_plan_and_exact_raw_values() {
-    use crate::power::powercfg::ProcessorPowerApplyStage;
+    use crate::power::tuning::ProcessorPowerApplyStage;
 
     let before = tuning_retry_baseline();
     let mut after = before;
     after.ac.processor.performance_max = 80;
     let mut plans = [tuning_retry_plan()];
     let (service, store) = AdvancedPowerPlanTuningService::fake(before);
-    let mut editor = Editor {
-        service,
-        ..Default::default()
-    };
+    let mut editor = Editor::with_service(service);
     editor.ensure_plan(&plans);
     editor.values = Some(after.writable());
     editor.update_dirty();
@@ -699,10 +693,7 @@ fn exact_refresh_verifies_completed_apply_and_restore_after_failed_readback() {
     let (service, store) = AdvancedPowerPlanTuningService::fake(previous);
     let plan = tuning_retry_plan();
     let plans = [plan.clone()];
-    let mut editor = Editor {
-        service,
-        ..Default::default()
-    };
+    let mut editor = Editor::with_service(service);
     editor.ensure_plan(&plans);
     let mut requested = previous.writable();
     requested.ac.processor.performance_max = 85;

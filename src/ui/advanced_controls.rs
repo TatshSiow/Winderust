@@ -24,7 +24,6 @@ use super::{
     widgets::{setting_row, settings_card, settings_heading, toggle_card},
 };
 
-#[derive(Default)]
 pub(super) struct Editor {
     path: PathField,
     timer_error: Observed,
@@ -32,6 +31,20 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn new(service: Win32PrioritySeparationService) -> Self {
+        Self {
+            path: PathField::default(),
+            timer_error: Observed::default(),
+            priority: PrioritySeparation {
+                service,
+                loaded: false,
+                current: None,
+                backup: None,
+                value: 0,
+            },
+        }
+    }
+
     pub(super) fn reset_drafts(&mut self) {
         self.path = PathField::default();
     }
@@ -178,7 +191,6 @@ impl Editor {
     }
 }
 
-#[derive(Default)]
 struct PrioritySeparation {
     service: Win32PrioritySeparationService,
     loaded: bool,
@@ -420,7 +432,10 @@ mod tests {
             .timer_resolution
             .rules
             .push(new_timer_resolution_rule(PATH.into(), 10_000));
-        let mut fixture = Fixture(Editor::default(), SettingsEditor::with_settings(stored));
+        let mut fixture = Fixture(
+            Editor::new(Win32PrioritySeparationService::default()),
+            SettingsEditor::with_settings(stored),
+        );
         fixture.1.select_power_source(PowerSourceProfile::OnBattery);
         let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("create timer rules surface");
         let mut context = Context::new(Theme::dark());

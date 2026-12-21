@@ -99,9 +99,12 @@ values for this system-wide tuning.
 
 Implementation paths:
 
+- [Effective Power Mode](../src/platform/windows/effective_power_mode.rs) owns the read-only
+  notification registration, callback lifetime and unregister failure reporting.
 - `src/ui/advanced_power_plan.rs`: plan selection, presets, separate A/C and battery controls, and apply/reset UI.
 - `src/application/advanced_power_plan_tuning.rs`: typed persistent read, staged apply, and mandatory post-attempt
-  readback service. The Windows store rechecks the selected GUID using
+  readback service. [The store contract](../src/power/tuning.rs) describes persistent operations.
+  [Control](../src/control/power_plan_tuning.rs) rechecks the selected GUID using
   `src/power/powercfg.rs::validate_tuning_plan` before writing. It rejects managed Adaptive plans identified by
   scheme name and description through the existing [Power scheme APIs](#power-scheme-apis).
 - `src/power/powercfg.rs`: typed normalization, ordered stages, active-plan refresh decision, and
