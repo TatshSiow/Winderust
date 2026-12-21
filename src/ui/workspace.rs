@@ -1886,8 +1886,14 @@ mod tests {
             });
             let mut app = Fixture(workspace, 0);
             // At 1024 the workspace is a Select but the editor still uses tabs.
-            for (width, tab_lists) in [(1120.0, 2), (1024.0, 1), (560.0, 0)] {
-                app.0.navigate(Page::ProcessPriority);
+            for (page, width, tab_lists) in [
+                (Page::Dashboard, 1120.0, 1),
+                (Page::Dashboard, 1024.0, 0),
+                (Page::ProcessPriority, 1120.0, 2),
+                (Page::ProcessPriority, 1024.0, 1),
+                (Page::ProcessPriority, 560.0, 0),
+            ] {
+                app.0.navigate(page);
                 let mut surface = cpui::Offscreen::new(width, 760.0, 1.0).unwrap();
                 let mut theme = cpui::Theme::light();
                 theme.motion = 0.0;
@@ -1895,6 +1901,9 @@ mod tests {
                 ctx.set_locale(crate::ui::locale(language));
                 ctx.set_window_focused(true);
                 ctx.frame(&mut surface, &mut app);
+                app.1 = 0;
+                assert!(!ctx.frame(&mut surface, &mut app).repaint);
+                assert_eq!(app.1, 1, "unsettled layout before Search at {width}px");
                 ctx.input.push_shortcut(Shortcut::new('k').ctrl());
                 ctx.frame(&mut surface, &mut app);
                 assert!(app.0.search.is_open());
@@ -1912,7 +1921,7 @@ mod tests {
                     );
                     assert_eq!(app.1, 1, "unsettled Search layout at {width}px");
                 }
-                assert_eq!(app.0.page, Page::ProcessPriority);
+                assert_eq!(app.0.page, page);
                 let tree = ctx.accessibility();
                 assert!(tree.nodes.iter().any(|(id, node)| {
                     *id == tree.focus && node.label() == Some(&t!("dashboard.search_placeholder"))
@@ -1953,12 +1962,12 @@ mod tests {
                 }
                 assert_eq!(selected.len(), tab_lists);
                 assert_eq!(
-                    selected.contains(&Page::PriorityControl.label().as_str()),
-                    tab_lists == 2
+                    selected.contains(&page.section_landing_page().label().as_str()),
+                    width >= WORKSPACE_TABS_MIN_WIDTH
                 );
                 assert_eq!(
                     selected.contains(&t!("common.setup").as_ref()),
-                    tab_lists > 0
+                    page == Page::ProcessPriority && tab_lists > 0
                 );
 
                 for (id, _) in tree
@@ -1989,7 +1998,7 @@ mod tests {
                 ctx.frame(&mut surface, &mut app);
                 assert!(!app.0.search.is_open());
                 ctx.frame(&mut surface, &mut app);
-                if tab_lists == 2 {
+                if width >= WORKSPACE_TABS_MIN_WIDTH {
                     let watchdog = Page::Watchdog.label();
                     let target_node = tree
                         .nodes
