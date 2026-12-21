@@ -520,6 +520,7 @@ settings:
   win32_priority_separation_loaded: "已讀取 Win32PrioritySeparation %{value}。"
   win32_priority_separation_load_failed: "無法讀取 Win32PrioritySeparation。"
   win32_priority_separation_no_backup: "尚未儲存備份。"
+  win32_priority_separation_backup_changed: "備份值已變更。請確認更新後的值，再按一次「還原備份」。"
   win32_priority_separation_backup_saved: "已儲存 Win32PrioritySeparation 備份 %{value}。"
   win32_priority_separation_backup_failed: "無法建立 Win32PrioritySeparation 備份：%{error}"
   win32_priority_separation_saved: "已儲存 Win32PrioritySeparation %{value}。可能需要重新啟動才會完整套用。"

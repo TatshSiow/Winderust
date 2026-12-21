@@ -519,6 +519,7 @@ settings:
   win32_priority_separation_loaded: "Loaded Win32PrioritySeparation %{value}."
   win32_priority_separation_load_failed: "Could not read Win32PrioritySeparation."
   win32_priority_separation_no_backup: "No backup saved yet."
+  win32_priority_separation_backup_changed: "The backup changed. Review the new value and select Restore backup again."
   win32_priority_separation_backup_saved: "Saved Win32PrioritySeparation backup %{value}."
   win32_priority_separation_backup_failed: "Could not create Win32PrioritySeparation backup: %{error}"
   win32_priority_separation_saved: "Saved Win32PrioritySeparation %{value}. Restart may be required for Windows to fully apply it."
