@@ -317,7 +317,9 @@ fn captured_test_thread(process: &WinHandle) -> Result<thread_suspension::Captur
 
 #[test]
 fn recovery_client_finish_is_idempotent_without_an_active_runtime() {
-    let mut client = RecoveryClient { active: false };
+    let mut client = RecoveryClient {
+        completion: Completion::Finished(Ok(())),
+    };
     assert!(client.finish().is_ok());
     assert!(client.finish().is_ok());
 }
