@@ -425,9 +425,62 @@ unsafe extern "system" fn window_subclass(
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
 
+/// Open an HTTPS link in the user's registered browser.
+pub(super) fn open_url(url: &str) -> Result<(), String> {
+    if !valid_web_url(url) {
+        return Err("Only valid HTTPS links can be opened.".to_owned());
+    }
+    let url: Vec<_> = url.encode_utf16().chain([0]).collect();
+    // SAFETY: Both strings are NUL-terminated and remain alive for the synchronous
+    // shell call. No owner, parameters, or working-directory pointers are supplied.
+    let result = unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(
+            std::ptr::null_mut(),
+            windows_sys::w!("open"),
+            url.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        )
+    } as isize;
+    if result > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Windows could not open the link (ShellExecute error {result})."
+        ))
+    }
+}
+
+fn valid_web_url(url: &str) -> bool {
+    url.strip_prefix("https://").is_some_and(|rest| {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        !authority.is_empty()
+            && !authority.contains('@')
+            && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_shell_protocols_and_embedded_string_terminators() {
+        assert!(valid_web_url(
+            "https://github.com/TatshSiow/Winderust#readme"
+        ));
+        for invalid in [
+            "file:///C:/Windows/notepad.exe",
+            "cmd:/test",
+            "https://",
+            "https://example.com\0bad",
+            "https://example.com /bad",
+            "https://name@example.com",
+        ] {
+            assert!(!valid_web_url(invalid));
+        }
+    }
 
     #[test]
     fn native_window_events_track_repeat_and_refresh_visible_appearance() {
@@ -440,12 +493,11 @@ mod tests {
             WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
         };
 
-        let class = crate::win_util::wide_null("STATIC");
         // SAFETY: use a built-in class to create an owned, zero-size window on this thread.
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                class.as_ptr(),
+                windows_sys::w!("STATIC"),
                 null(),
                 WS_POPUP,
                 0,

@@ -1,6 +1,6 @@
 //! Keep windows restored from the tray on a connected monitor.
 use windows_sys::Win32::{
-    Foundation::{HWND, RECT},
+    Foundation::{GetLastError, HWND, RECT},
     Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
         MONITOR_DEFAULTTONULL,
@@ -16,14 +16,16 @@ pub(crate) fn is_restored(hwnd: HWND) -> bool {
 }
 
 pub(crate) fn ensure_visible(hwnd: HWND) -> Result<(), String> {
+    let failure = |action: &str| {
+        // SAFETY: read the error on this thread immediately after the failed window operation.
+        let code = unsafe { GetLastError() };
+        format!("Failed to {action}: {code}.")
+    };
     let mut rect = RECT::default();
     // SAFETY: the UI supplies its newly created window on its owner/DPI-aware thread;
     // rect is writable and no pointers are retained.
     if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
-        return Err(format!(
-            "Failed to read the restored window position: {}.",
-            crate::win_util::last_error()
-        ));
+        return Err(failure("read the restored window position"));
     }
     // SAFETY: rect contains screen coordinates from GetWindowRect and remains live for the call.
     if !unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) }.is_null() {
@@ -40,10 +42,7 @@ pub(crate) fn ensure_visible(hwnd: HWND) -> Result<(), String> {
     };
     // SAFETY: monitor came from MonitorFromRect and info has the required size and writable storage.
     if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
-        return Err(format!(
-            "Failed to read the monitor work area: {}.",
-            crate::win_util::last_error()
-        ));
+        return Err(failure("read the monitor work area"));
     }
     // SAFETY: hwnd is owned by this UI thread. Move only, preserving size, stacking, and activation.
     if unsafe {
@@ -58,10 +57,7 @@ pub(crate) fn ensure_visible(hwnd: HWND) -> Result<(), String> {
         )
     } == 0
     {
-        return Err(format!(
-            "Failed to move the restored window onto a connected monitor: {}.",
-            crate::win_util::last_error()
-        ));
+        return Err(failure("move the restored window onto a connected monitor"));
     }
     Ok(())
 }
@@ -75,12 +71,11 @@ mod tests {
 
     #[test]
     fn offscreen_windows_recover_without_resizing_or_moving_visible_windows() {
-        let class = crate::win_util::wide_null("STATIC");
         // SAFETY: create an owned hidden window on this thread using a built-in class.
         let hwnd = unsafe {
             CreateWindowExW(
                 0,
-                class.as_ptr(),
+                windows_sys::w!("STATIC"),
                 std::ptr::null(),
                 WS_OVERLAPPEDWINDOW,
                 100,
