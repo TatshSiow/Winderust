@@ -66,7 +66,7 @@ fn group_zero_projection_keeps_smt_and_uses_machine_efficiency_classes() {
 
 #[test]
 fn group_qualified_processors_keep_repeated_numbers_and_machine_core_kinds() {
-    let processors = logical_processors_for_topology(&topology(Vec::new()));
+    let processors = topology(Vec::new()).logical_processors();
     assert_eq!(
         processors.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
         vec![

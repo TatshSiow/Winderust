@@ -13,15 +13,18 @@ use rust_i18n::t;
 
 use crate::{
     application::{
-        diagnostics, navigation::Page, process_rules, workspace::PowerStatus, SettingsEditor,
+        diagnostics,
+        navigation::Page,
+        process_rules::{
+            self,
+            power_preview::{focus_matches, running_matches, FocusMatch},
+        },
+        workspace::PowerStatus,
+        SettingsEditor,
     },
     config::{ByFocusSettings, ByRunningAppSettings, ExecutableSelector, ProcessGuardSettings},
-    features::power_plan_control::by_running_app::{
-        preview_matches, rule_name, ByRunningAppPreview, ByRunningAppPreviewMatch,
-    },
-    power::decision::DecisionState,
+    power::decision::{ByRunningAppPreview, ByRunningAppPreviewMatch, DecisionState},
     power::PowerPlan,
-    rules::decision_engine::matching_by_focus_rules,
     ui::{
         job::{refresh_due, Job},
         notifications,
@@ -209,12 +212,6 @@ pub(super) struct FocusPreview {
     reading: Job<Vec<FocusMatch>>,
 }
 
-struct FocusMatch {
-    index: usize,
-    rule: String,
-    plan: String,
-}
-
 impl FocusPreview {
     fn view(
         &mut self,
@@ -247,15 +244,10 @@ impl FocusPreview {
             let settings = settings.clone();
             self.checked_path = Some(candidate.clone());
             self.result = None;
-            if let Err(error) = self.reading.start(ui, move || {
-                Ok(matching_by_focus_rules(&settings, &guard, &candidate)
-                    .map(|(index, rule, plan)| FocusMatch {
-                        index,
-                        rule: rule.selector.value().to_owned(),
-                        plan: plan.to_owned(),
-                    })
-                    .collect())
-            }) {
+            if let Err(error) = self
+                .reading
+                .start(ui, move || Ok(focus_matches(&settings, &guard, &candidate)))
+            {
                 notifications::warning(ui, t!("by_focus.preview_failed", error = error));
                 self.result = Some(Err(error));
             }
@@ -311,7 +303,7 @@ impl RunningPreview {
             .name("winderust-running-app-preview".into())
             .spawn(move || {
                 for wake in requests {
-                    let result = preview_matches(&snapshot, &guard);
+                    let result = running_matches(&snapshot, &guard);
                     if send.send(result).is_err() {
                         break;
                     }
@@ -382,7 +374,7 @@ impl RunningPreview {
                     {
                         winner(
                             ui,
-                            &rule_label(index, rule_name(rule)),
+                            &rule_label(index, rule.display_name()),
                             rule.configured_plan(),
                             plans,
                         );
@@ -395,7 +387,7 @@ impl RunningPreview {
                 let rule = &self.settings.rules[index];
                 let rows = &preview.rules[index];
                 ui.card().mt(8).children(|ui| {
-                    settings_heading(ui, &rule_label(index, rule_name(rule)));
+                    settings_heading(ui, &rule_label(index, rule.display_name()));
                     if !rule.enabled {
                         ui.text(t!("common.disabled")).muted();
                     } else if rule.configured_plan().is_none() {

@@ -118,6 +118,15 @@ pub struct ByRunningAppRule {
 }
 
 impl ByRunningAppRule {
+    pub(crate) fn display_name(&self) -> &str {
+        let name = self.name.trim();
+        if name.is_empty() {
+            self.selector.value().trim_start()
+        } else {
+            name
+        }
+    }
+
     pub(crate) fn configured_plan(&self) -> Option<&str> {
         self.power_plan_guid
             .as_deref()

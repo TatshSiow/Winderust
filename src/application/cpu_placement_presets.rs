@@ -1,9 +1,9 @@
 use rust_i18n::t;
 
 use crate::{
-    cpu_allocation::{LogicalProcessorInfo, LogicalProcessorKind},
     cpu_topology::{
-        CacheKind, CpuSelection, CpuTopology, ProcessorId, SavedSelectionError, SelectionError,
+        CacheKind, CpuSelection, CpuTopology, LogicalProcessorInfo, LogicalProcessorKind,
+        ProcessorGroup, ProcessorId, SavedSelectionError, SelectionError,
     },
     memory_units::capacity_label,
 };
@@ -11,6 +11,25 @@ use crate::{
 /// Read the active layout for the CPU Allocation and Process List editors.
 pub(crate) fn processor_topology() -> Result<CpuTopology, String> {
     crate::platform::windows::cpu_allocation::topology::processor_topology()
+}
+
+/// The grid caches even a failed sample for this group. Read only on a cache miss.
+pub(crate) struct ProcessorClockQuery<'a> {
+    topology: &'a CpuTopology,
+    pub(crate) group: &'a ProcessorGroup,
+}
+
+impl<'a> ProcessorClockQuery<'a> {
+    pub(crate) fn for_topology(topology: &'a CpuTopology) -> Option<Self> {
+        let [group] = topology.groups() else {
+            return None;
+        };
+        Some(Self { topology, group })
+    }
+
+    pub(crate) fn read(self) -> Option<[u32; 64]> {
+        crate::cpu::processor_reported_clocks(self.topology)
+    }
 }
 
 pub(crate) fn core_presets(

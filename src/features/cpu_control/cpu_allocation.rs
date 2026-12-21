@@ -3,13 +3,10 @@ use crate::{
         CpuAllocationRule, CpuAllocationSettings, ExecutableIdentity, ExecutableSelector, Settings,
         UnresolvedRule,
     },
-    cpu_topology::{CpuSelection, ProcessorId},
+    cpu_topology::{CpuSelection, LogicalProcessorInfo, LogicalProcessorKind},
     runtime::observations::ExecutableObservations,
 };
-use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
-    path::Path,
-};
+use std::{collections::HashSet, path::Path};
 
 pub(crate) mod generation;
 pub(crate) mod selection;
@@ -34,21 +31,6 @@ pub(crate) struct CpuAllocationTarget {
     pub(crate) mode: CpuAllocationMode,
     pub(crate) selection: CpuSelection,
     pub(crate) creation_time: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LogicalProcessorKind {
-    Performance,
-    Efficiency,
-    Standard,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LogicalProcessorInfo {
-    pub index: usize,
-    pub core_index: usize,
-    pub kind: LogicalProcessorKind,
-    pub efficiency_class: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -167,67 +149,11 @@ pub fn logical_processor_no_smt_mask(processors: &[LogicalProcessorInfo]) -> u64
 pub(crate) fn logical_processors_for_group_zero(
     topology: &crate::cpu_topology::CpuTopology,
 ) -> Vec<LogicalProcessorInfo> {
-    logical_processors_for_topology(topology)
+    topology
+        .logical_processors()
         .into_iter()
         .filter_map(|(id, processor)| (id.group == 0).then_some(processor))
         .collect()
-}
-
-pub(crate) fn logical_processors_for_topology(
-    topology: &crate::cpu_topology::CpuTopology,
-) -> Vec<(ProcessorId, LogicalProcessorInfo)> {
-    let cores = topology
-        .processors()
-        .iter()
-        .map(|processor| processor.core)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .enumerate()
-        .map(|(index, core)| (core, index))
-        .collect::<BTreeMap<_, _>>();
-    let minimum = topology
-        .processors()
-        .iter()
-        .map(|processor| processor.efficiency_class)
-        .min()
-        .unwrap_or(0);
-    let maximum = topology
-        .processors()
-        .iter()
-        .map(|processor| processor.efficiency_class)
-        .max()
-        .unwrap_or(minimum);
-    topology
-        .processors()
-        .iter()
-        .map(|processor| {
-            (
-                processor.id,
-                LogicalProcessorInfo {
-                    index: usize::from(processor.id.number),
-                    core_index: cores[&processor.core],
-                    kind: processor_kind(processor.efficiency_class, minimum, maximum),
-                    efficiency_class: processor.efficiency_class,
-                },
-            )
-        })
-        .collect()
-}
-
-fn processor_kind(
-    efficiency_class: u8,
-    min_efficiency_class: u8,
-    max_efficiency_class: u8,
-) -> LogicalProcessorKind {
-    if min_efficiency_class == max_efficiency_class {
-        LogicalProcessorKind::Standard
-    } else if efficiency_class == max_efficiency_class {
-        LogicalProcessorKind::Performance
-    } else if efficiency_class == min_efficiency_class {
-        LogicalProcessorKind::Efficiency
-    } else {
-        LogicalProcessorKind::Standard
-    }
 }
 
 fn enabled_rule_process_names(rules: &[CpuAllocationRule]) -> HashSet<String> {
@@ -456,13 +382,6 @@ mod tests {
         assert!(is_builtin_process_excluded("csrss.exe"));
         assert!(is_builtin_process_excluded("winlogon.exe"));
         assert!(!is_builtin_process_excluded("browser.exe"));
-    }
-
-    #[test]
-    fn hybrid_topology_classifies_min_and_max_efficiency_classes() {
-        assert_eq!(processor_kind(0, 0, 1), LogicalProcessorKind::Efficiency);
-        assert_eq!(processor_kind(1, 0, 1), LogicalProcessorKind::Performance);
-        assert_eq!(processor_kind(2, 0, 3), LogicalProcessorKind::Standard);
     }
 }
 

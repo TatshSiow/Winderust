@@ -45,11 +45,12 @@ use crate::{
         timer_resolution::TimerResolutionController,
     },
     cpu::{CpuUsageMonitor, PerProcessorUsageMonitor},
-    cpu_allocation::{
-        self, explicit_cpu_allocation_rules, processor_affinity_hard_settings,
-        CpuAllocationSnapshot, LogicalProcessorInfo, LogicalProcessorKind,
-    },
+    cpu_topology::{LogicalProcessorInfo, LogicalProcessorKind},
     dashboard_metrics::IoUsageMonitor,
+    features::cpu_control::cpu_allocation::{
+        self, explicit_cpu_allocation_rules, processor_affinity_hard_settings,
+        CpuAllocationSnapshot,
+    },
     features::power_plan_control::by_running_app::{ByRunningAppManager, ByRunningAppSnapshot},
     features::power_plan_control::ByCpuLoadScheduler,
     features::watchdog::{

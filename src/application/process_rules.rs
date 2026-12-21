@@ -10,6 +10,7 @@ use crate::platform::windows::executable_identity::WindowsIdentity;
 use std::path::Path;
 
 pub(crate) mod picker;
+pub(crate) mod power_preview;
 
 pub(crate) fn contains_process_path(list: &[String], executable_path: &str) -> bool {
     crate::foreground::process_list::matching_process_path(list, executable_path).is_some()
