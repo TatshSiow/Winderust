@@ -640,8 +640,39 @@ checksum = "9e9b1ca18f8f4061d38b85621f4f344f917de4a046268ca49b2148c61ec75e0a"
 dependencies = [
  "accesskit",
  "accesskit_winit",
- "cpui-icons",
- "cpui-render",
+ "cpui-icons 0.3.0",
+ "cpui-render 0.3.0",
+ "icu_segmenter",
+ "jni",
+ "js-sys",
+ "libc",
+ "objc2 0.6.4",
+ "sys-locale",
+ "unicode-bidi",
+ "unicode-segmentation",
+ "wasm-bindgen",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "web-sys",
+ "web-time",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-sys 0.59.0",
+ "winit",
+ "x11rb",
+]
+
+[[package]]
+name = "cpui"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84d00bfa1dcbe909d6ae939596cb83786968f9e6edbf2a396a1adf7562f338da"
+dependencies = [
+ "accesskit",
+ "accesskit_winit",
+ "cpui-icons 0.4.3",
+ "cpui-render 0.4.3",
  "icu_segmenter",
  "jni",
  "js-sys",
@@ -668,6 +699,12 @@ name = "cpui-icons"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f63a7ea9b38a3a60225b4bcc35848dcb41e599135b6683959005cc82cd494d40"
+
+[[package]]
+name = "cpui-icons"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d51f0c7bf121307a9761bd66107007fc58ffd8332cd782adc6ea844f892b99c"
 
 [[package]]
 name = "cpui-render"
@@ -705,13 +742,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpui-render"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "522fc3fc1aad4958923f488980df9aeb12c99b725cd1add91ab55faf0629104d"
+dependencies = [
+ "fontconfig",
+ "harfrust",
+ "libc",
+ "memmap2",
+ "miniz_oxide",
+ "ndk",
+ "objc2 0.6.4",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-text",
+ "objc2-io-surface",
+ "objc2-quartz-core 0.3.2",
+ "skrifa",
+ "softbuffer",
+ "sys-locale",
+ "unicode-bidi",
+ "unicode-properties",
+ "unicode-segmentation",
+ "wasm-bindgen",
+ "wayland-backend",
+ "wayland-client",
+ "web-sys",
+ "web-time",
+ "windows-sys 0.59.0",
+ "winit",
+ "x11rb",
+ "yeslogic-fontconfig-sys",
+ "zeno",
+]
+
+[[package]]
 name = "cpui-test"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a51cfb538addd115e9aa87e008e071295d605fdc262d76d9aa9500a05c61403d"
 dependencies = [
- "cpui",
- "cpui-render",
+ "cpui 0.3.0",
+ "cpui-render 0.3.0",
 ]
 
 [[package]]
@@ -3245,7 +3318,7 @@ name = "winderust"
 version = "0.14.0-alpha"
 dependencies = [
  "atomic-write-file",
- "cpui",
+ "cpui 0.4.0",
  "cpui-test",
  "csv",
  "embed-resource",
