@@ -37,6 +37,41 @@ pub(super) fn visibility_progress(
     ui.animate_with(key, if visible { 1.0 } else { 0.0 }, motion)
 }
 
+/// Keep this state under the target key. Key the button itself by operation and availability.
+pub(super) fn suspension_clicked(ui: &mut Ui<'_>, button: &Response, allowed: bool) -> bool {
+    let pressed = ui.input().pressed;
+    let down = ui.input().down;
+    let release_first = pressed && down && ui.input().released;
+    let (previous, cancelled) = ui.local_mut(
+        "suspension",
+        || (*button, true),
+        |(last, cancelled)| {
+            // CPUI releases the previous capture before a coalesced new press.
+            let stale_release = release_first && *cancelled;
+            if pressed {
+                *cancelled = false;
+            }
+            if down && !button.pressed() {
+                *cancelled = true;
+            }
+            (
+                std::mem::replace(last, *button),
+                stale_release || *cancelled,
+            )
+        },
+    );
+    // Keep activation-key navigation without stealing an explicit accessibility focus move.
+    if allowed
+        && !pressed
+        && previous.id() != button.id()
+        && (ui.key_pressed_on(&previous, cpui::Key::Enter)
+            || ui.key_pressed_on(&previous, cpui::Key::Space))
+    {
+        ui.focus(button);
+    }
+    button.clicked() && !(cancelled && button.released())
+}
+
 /// Returns the dialog action and whether the closed dialog has finished painting.
 pub(super) fn stateful_dialog<'a, R>(
     ui: &mut Ui<'a>,
