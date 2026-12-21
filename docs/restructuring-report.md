@@ -132,6 +132,8 @@ A green test total alone can hide unsupported native operations. The separate
 and exit combination. Both [hosted runs](https://github.com/TatshSiow/Winderust/actions/runs/50766828841)
 verified all 16 combinations. A single-processor control exercised both a completely
 skipped operation and a mixed result within one test. Strict mode rejected both.
+Require all 16 distinct scenario and exit markers per suite. A strict failure can
+end a test before its next subcase. Count missing markers as unexecuted.
 
 When both owners die, the in-memory journal and original values disappear with them.
 Leave surviving processes untouched on the next launch. Even if PID, creation time
@@ -160,8 +162,166 @@ results describe this Windows 11 machine only.
 
 Use the [performance contract](performance.md) and retain the 5% investigation threshold.
 The comparison revision `1a421b500bf78a157e8d7cd74a9ea13db2de40c4` predates the final five
-PRs. Neither it nor the historical settings comparison represents the pre-Milestone 0
-product. A like-for-like original, intermediate and final release comparison is still due.
+M8 merges. The earlier application and settings comparisons below have different
+references. Use only the three checkpoints in the next section for the M9 comparison.
+
+### Three M9 checkpoints
+
+Use the [benchmark tools at bd60a7c102](https://github.com/TatshSiow/Winderust/tree/bd60a7c1021a6098e700c4d41127ffda8d16d851/benchmark).
+The integrated build is the candidate under review. Repeat affected measurements if
+the final product sources or dependencies change. All three builds used CPUI 0.3.0,
+Rust 1.99.1 x64 MSVC and separate targets on Windows 11 Home 10.0.26300, Intel Core
+5 210H, Balanced, AC. Use `cargo build --release --locked -p winderust --bin winderust`
+for the application. Hashes below identify the local binaries.
+
+| Checkpoint | Git revision | Application SHA-256 prefix |
+| --- | --- | --- |
+| Original | `070f534031b329ceec1c1e00f72d4f590b7866c3` | `0947a99f5a43` |
+| Intermediate | `e4c1f818f38ef2a000da74a4a5eb0722b015c568` | `516753744adc` |
+| Integrated | `bf2c6cb2fec4fcec7fb2b730328bb9b7494775ec` | `d62694034bbc` |
+
+#### Read-only Dashboard and Process List
+
+The same `--cpui-preview` entry point on all three revisions opens a 1,040 by 700
+window with two live readers. It bypasses the full shell, tray, automation and helper.
+Use isolated copies with the same English system-theme settings (`b764391ba4cc`).
+The desktop was locked. Windows reported a visible, non-minimized background window.
+These conditions cannot verify foreground responsiveness or tray behavior.
+
+Run all six permutations of the three builds once each. Check binary and settings
+hashes before every launch. Detect the process's CPUI window by polling every
+10 ms. Wait six seconds, sample at 0, 10, 20 and 30 seconds, then request close
+and wait for exit. Leave two seconds between runs. All 18 exited with code zero.
+Window time measures warm window detection, without testing usable data or input.
+The table gives medians and ranges over six launches per build. Memory is the
+change during the 30-second observation.
+
+| Build | Window ms | Exit ms | CPU ms | Million cycles | Private MiB | Working set MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original | 59.6 (54.1–66.7) | 15.9 (15.5–17.4) | 273 (78–359) | 670 (655–685) | +0.64 | +0.65 |
+| Intermediate | 64.2 (58.3–67.8) | 15.9 (14.5–17.4) | 227 (156–422) | 675 (671–679) | +0.62 | +0.68 |
+| Integrated | 63.3 (55.6–70.0) | 16.3 (15.0–19.2) | 219 (63–422) | 691 (675–692) | +0.67 | +0.57 |
+
+The integrated build used more cycles in every paired run. The median paired
+increase was 2.66% over the original and 1.87% over the intermediate. Individual
+CPU-time changes against the original ranged from −83% to +440%. Keep CPU
+efficiency open. Window detection against the original (+9.91% paired) and
+exit against the intermediate (+6.76%) warrant a finer timing probe. The
+window median difference was smaller than one poll interval. All six original
+and integrated periods gained two handles. No GDI or USER endpoint count grew.
+
+After six seconds of warmup, sample one integrated process every 30 seconds.
+All 121 samples arrived within 17 ms of schedule. Each row shows the endpoint
+and CPU time and cycles since the preceding row. Memory is in MiB.
+
+| Minutes | Private | Working set | Handles | Threads | CPU seconds | Billion cycles |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 12.86 | 33.86 | 383 | 17 | — | — |
+| 15 | 15.27 | 36.96 | 371 | 10 | 8.250 | 22.685 |
+| 30 | 15.34 | 36.99 | 371 | 10 | 8.297 | 21.806 |
+| 45 | 15.79 | 37.29 | 371 | 10 | 7.875 | 21.304 |
+| 60 | 15.87 | 37.44 | 371 | 10 | 7.844 | 20.997 |
+
+Private memory rose 3.01 MiB. The first 15 minutes accounted for 2.41 MiB.
+The next quarter looked flat, then memory rose again. The last half hour
+added 0.53 MiB. Sampled handles ranged from 371 to 385, with 371 at every
+sample from minute eight onward. Threads ranged from 9 to 17, GDI objects
+held at 16 and USER objects varied between 21 and 22. The process exited
+cleanly. Compiles and worker tests overlapped part of the hour. This result
+establishes neither a leak nor a lasting plateau. Repeat through four and
+eight hours with the full application and its helper.
+
+#### Automation and storage failures
+
+In a disposable #132 test build, set both visibility callbacks in `idle_profile.rs`
+to hidden and extend both 5,500 ms intervals to 1,800,000 ms. Keep the supplied AC
+observation and watcher coverage. After warmup, the disabled case admitted no worker
+and recorded zero passes, wakes or scans. One read-only Instance Limits rule for an
+absent executable produced 1,782 passes, 1,815 wakes and 1,782 scans in 30 minutes.
+Both lifecycle checks passed. The cases ran concurrently in a test process
+with the retry fixture. These counts cover the automation loop only.
+
+In `parked_exclusion_save_backs_off_on_one_worker_and_recovers`, replace the test
+clock advance with a wait for the worker callback, bounded by the interval plus
+ten seconds. Keep the injected save denial for 15 attempts. One worker delivered
+the callbacks after 5, 10, 20, 40, 80 and 160 seconds and nine more at the
+300-second cap. The last callback arrived 3,015.112 seconds after the start.
+No deadline fired early. Observed lateness ranged from 0 to 13 ms. After the
+denial cleared the editor persisted both exclusions to a temporary file, retired
+the retry and shut down cleanly. This measures real deadlines under simulated
+denial. It cannot establish the cost of native filesystem failure in the tray.
+
+#### Matched synthetic catalogs
+
+The release test harness disabled LTO and used 16 codegen units. Run `catalog.py`
+with the three revisions in table order and `--check` first. For each revision the
+18 cases with three untimed passes yielded 22,424 identical ordered controller
+requests (SHA-256 `2fc7c26d53b021e7801f891720bf7d3e11750dfcf94b6f1aed7b5db795b5cd32`).
+Each request matched the expected PID, creation time, operation and value. Supply
+session IDs, use name rules and disable visibility checks. The original export
+lacks the later path callbacks. This covers neither path fallback nor live writes.
+
+Reuse timing binaries `f9947fdfa71c`, `3650e85f4165` and `7b3671f54157` in table
+order, without allocation or telemetry instrumentation. Rotate through all six
+launch orders. For the first series use `--rounds 12 --warmups 20 --passes 200
+--order alternate`. For the repeat use `--rounds 6 --warmups 40 --passes 400
+--order shuffle --seed 139`. Each series includes 129,600 passes across 100,
+500 and 1,000 rows. Compare whole launches with the same case order. Use mean
+process CPU and thread cycles per pass and nearest-rank elapsed percentiles
+per launch. The controller stops before native mutation.
+
+The table shows the 1,000-row, 16-rule cases. Times are in milliseconds.
+The three absolute P95 columns are medians across launches. Percentages are
+medians of paired changes from the original to the integrated build. Negative
+values mean less work or lower latency within that workload.
+
+| Order | Workload | Original P95 | Intermediate P95 | Integrated P95 | CPU | Cycles | P95 | P99 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Alternating | Thread Priority | 2.340 | 2.302 | 2.209 | −3.33% | −4.63% | −5.31% | −6.81% |
+| Alternating | Focus change | 3.769 | 3.299 | 2.887 | −21.28% | −20.82% | −16.14% | −17.95% |
+| Alternating | CPU Limiter | 6.271 | 6.596 | 6.042 | −2.74% | −3.30% | −3.84% | −4.02% |
+| Shuffled | Thread Priority | 4.885 | 4.970 | 4.710 | −5.99% | −5.89% | −4.19% | −4.45% |
+| Shuffled | Focus change | 5.073 | 4.456 | 4.252 | −16.77% | −17.53% | −17.10% | −18.06% |
+| Shuffled | CPU Limiter | 8.297 | 9.024 | 7.961 | −2.88% | −2.95% | −2.98% | −4.51% |
+
+None of the 18 paired case medians crossed +5% for CPU or P95 against either
+reference. CPU time did not advance on 118,405 and 117,352 individual passes
+respectively. All case totals registered CPU time. At 100 rows with 16 rules,
+Thread Priority P95 changed by +0.07% in the first series, with five of 12 pairs
+above +5% and an interquartile range of −5.04% to +6.82%. The repeat gave −2.10%,
+with one of six above +5%.
+
+Absolute tails remain sensitive to the workload. In the alternating series, the
+candidate's 500-row, 16-rule focus pass had a P95 of 1.02–1.05 ms in five of six
+runs starting before 1.5 seconds, with one at 2.78 ms. The six runs starting after 3.5
+seconds gave 2.13–2.62 ms. Times are relative to the start of the catalog loop.
+The repeat changes both order and duration. It cannot isolate scheduling,
+frequency, elapsed time or the application as the cause. Keep the 5% threshold
+and repeat with controlled Windows traces and untraced launches.
+
+#### Catalog allocations
+
+Rebuild separately with `--heap --rounds 6 --warmups 20 --passes 20 --order alternate`.
+The three binaries were `c421ad702131`, `da4010a7a542` and `2b5fea13be97`. Each
+case has 120 measured passes per revision. The table gives the 1,000-row,
+16-rule cases. Each cell lists original / intermediate / integrated. Count
+successful Rust allocations and resizes during dispatch. A resize counts its
+new size. Peak live bytes include existing allocations across the test process.
+The fixture constructs the supplied catalog outside the dispatch interval.
+
+| Workload | Requests per pass | Cumulative requested bytes per pass | Peak live requested bytes |
+| --- | ---: | ---: | ---: |
+| Thread Priority | 6,441 / 7,377 / 6,377 | 885,924 / 1,077,332 / 1,033,332 | 1,276,969 / 1,072,593 / 1,072,601 |
+| Focus change | 6,441 / 5,381 / 4,381 | 885,924 / 1,020,446 / 976,446 | 1,276,969 / 1,072,593 / 1,072,601 |
+| CPU Limiter | 13,432 / 13,432 / 11,432 | 1,206,486 / 1,206,486 / 1,118,486 | 1,384,391 / 1,384,423 / 1,384,431 |
+
+The table uses the highest observed peak. Reversing case order lowered the
+integrated CPU Limiter peak to 1,183,077 bytes with identical request counts
+and cumulative bytes. Thread Priority and focus changes used 16.00% fewer peak
+live bytes than the original, yet requested 16.64% and 10.22% more cumulative
+bytes respectively. This increase was present at all three sizes. CPU Limiter
+requested 7.29% fewer bytes at 1,000 rows. Investigate the remaining temporary
+allocations separately. These counters cannot explain full-shell memory growth.
 
 ### Uninstrumented Windows application
 
@@ -350,10 +510,16 @@ those columns can give a different sign from the median of the paired changes.
 - Repeat [foreground and accessibility checks](https://github.com/TatshSiow/Winderust/issues/76)
   with narrow and wide layouts, Search open and closed, keyboard navigation and overflowing
   tabs. Keep the localized workaround under review during CPUI upgrades.
-- Measure cold starts, native query counts, wakeups, memory and handles over long sessions,
-  repeated tray transitions, active policies, 1,000-row interactive workloads and sustained
-  storage failures. Separate native costs from selection and rendering. Validate battery,
-  AC and representative additional hardware with an untraced control.
+- Run each checkpoint in the full shell on AC and battery. Capture cold and warm
+  startup, first usable data, input latency, owned restoration and clean exit. Match
+  foreground time and process populations. Keep untraced controls alongside traces.
+- Follow one process through 30 minutes, one, four and eight hours. Cover Dashboard,
+  both Search states and widths, tray with automation off and on, repeated transitions,
+  minimal and full Process List columns, 1,000 rows, editor changes, policy activation
+  and withdrawal, transient and sustained storage failures. Compare the same state
+  after each transition. Track private bytes, working set, allocations, handles,
+  threads, GDI and USER objects, CPU, cycles, context switches, wakes, native queries
+  and measured energy. Repeat on representative additional hardware.
 - Investigate tuning, registry and cycle tails with per-stage timing and scheduling evidence.
   Keep the sorted-vector experiment outside production. Record changes independently of the
   architecture count. Require a separate acceptance review before any release promotion.
