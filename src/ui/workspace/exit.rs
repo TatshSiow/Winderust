@@ -22,6 +22,7 @@ pub(super) enum ExitAction {
 pub(super) enum Shutdown {
     Restoring {
         done: mpsc::Receiver<Result<(), String>>,
+        capture_handed_off: bool,
         action: ExitAction,
         notice_at: Instant,
     },
@@ -29,10 +30,39 @@ pub(super) enum Shutdown {
     Unconfirmed,
 }
 
+fn report_unconfirmed_capture() {
+    crate::application::diagnostics::error(
+        "interrupt_timing.capture.finish_unconfirmed",
+        "Exit worker did not confirm Interrupt Timing cleanup before workspace shutdown.",
+    );
+}
+
 impl Workspace {
+    pub(super) fn finish_exit_capture(&mut self) {
+        if let Some(Shutdown::Restoring {
+            done,
+            capture_handed_off: true,
+            ..
+        }) = &self.shutdown
+        {
+            // Session end can skip the final render. The worker logs capture errors before
+            // sending its result, but Host can flush diagnostics before a late reply.
+            if done.try_recv().is_err() {
+                report_unconfirmed_capture();
+            }
+        } else if let Err(error) = self.interrupt_timing.finish() {
+            crate::application::diagnostics::error("interrupt_timing.capture.finish_failed", error);
+        }
+    }
+
     pub(super) fn render_shutdown(&mut self, ui: &mut Ui<'_>) -> bool {
         if let Some(shutdown) = &self.shutdown {
-            if let Shutdown::Restoring { done, .. } = shutdown {
+            if let Shutdown::Restoring {
+                done,
+                capture_handed_off,
+                ..
+            } = shutdown
+            {
                 match done.try_recv() {
                     Ok(Ok(())) => {
                         // CPUI can render again before honoring the quit request.
@@ -47,6 +77,9 @@ impl Workspace {
                         self.shutdown = Some(Shutdown::Unconfirmed);
                     }
                     Err(mpsc::TryRecvError::Disconnected) => {
+                        if *capture_handed_off {
+                            report_unconfirmed_capture();
+                        }
                         crate::application::diagnostics::error(
                             "application.exit.unconfirmed",
                             "The shutdown worker exited before confirming cleanup.",
@@ -193,9 +226,10 @@ impl Workspace {
                 })
                 .map(|_| ())
         }) {
-            Ok(_) => {
+            Ok(capture_handed_off) => {
                 self.shutdown = Some(Shutdown::Restoring {
                     done,
+                    capture_handed_off,
                     action,
                     notice_at: Instant::now() + EXIT_DELAY_NOTICE_AFTER,
                 });
@@ -230,4 +264,118 @@ fn exit_button(
         .loading(loading)
         .disabled(shutdown.is_some() || blocked)
         .clicked()
+}
+
+#[test]
+fn session_end_after_capture_handoff_records_uncertainty_before_host_exit() {
+    use super::{interrupt_timing, AdvancedEditors, App, Session, Settings, SettingsEditor};
+    use crate::{
+        application::{
+            diagnostics, interrupt_timing::InterruptTimingCapture, shutdown::FinishRecovery,
+        },
+        metric_values::interrupt_timing::InterruptTimingError,
+    };
+    use std::sync::{Arc, OnceLock};
+
+    // The diagnostic sink is process-wide. Isolate it from the other tests.
+    const CHILD: &str = "WINDERUST_TEST_CAPTURE_EXIT";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    static LOG: OnceLock<mpsc::Sender<(&str, String)>> = OnceLock::new();
+    let (log, errors) = mpsc::channel();
+    LOG.set(log).unwrap();
+    assert!(diagnostics::install(diagnostics::Reporter {
+        error: |name, message| {
+            if name.starts_with("interrupt_timing.capture.") {
+                LOG.get()
+                    .unwrap()
+                    .send((name, message.to_string()))
+                    .unwrap();
+            }
+        },
+        event: |_, _| {},
+        take_write_warning: || false,
+    }));
+    struct Recovery(mpsc::Sender<()>);
+    impl FinishRecovery for Recovery {
+        fn finish(&self) -> Result<(), String> {
+            self.0.send(()).unwrap();
+            Ok(())
+        }
+    }
+    struct Exit(Workspace);
+    impl App for Exit {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            if self.0.shutdown.is_none() {
+                self.0.begin_shutdown(ui, ExitAction::Exit);
+            }
+        }
+    }
+    let (finished, recovery) = mpsc::channel();
+    let mut saved = Settings::default();
+    saved.general.enabled = false;
+    let mut settings = SettingsEditor::with_memory_storage(saved);
+    let host = Session::for_test(&mut settings).with_test_recovery(Arc::new(Recovery(finished)));
+    let mut app = Exit(Workspace::new(
+        settings,
+        host.clone(),
+        Vec::new(),
+        AdvancedEditors::for_test(),
+        interrupt_timing::unexpected_capture,
+    ));
+    let (start, worker) = mpsc::channel();
+    let capture = InterruptTimingCapture::start(|cancel, outcome| {
+        start.send((cancel, outcome)).unwrap();
+        Ok(Instant::now() + Duration::from_secs(30))
+    })
+    .unwrap();
+    app.0.interrupt_timing = interrupt_timing::Editor::with_test_capture(capture);
+    let (cancel, outcome) = worker.recv().unwrap();
+    let mut context = cpui::Context::new(cpui::Theme::dark());
+    let mut surface = cpui::Offscreen::new(560.0, 470.0, 1.0).unwrap();
+    context.frame(&mut surface, &mut app);
+    const WAIT: Duration = Duration::from_secs(5);
+    // The exit worker receives the capture before it calls recovery.
+    recovery.recv_timeout(WAIT).unwrap();
+    assert!(matches!(
+        cancel.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
+    ));
+    assert!(matches!(app.0.shutdown, Some(Shutdown::Restoring { .. })));
+    assert!(errors.try_recv().is_err());
+    host.session_end_callback()();
+    assert!(app.0.session.session_ending());
+    drop(app); // CPUI quits without another render pass.
+    host.shutdown().unwrap();
+    recovery.recv_timeout(WAIT).unwrap();
+    let before_flush = errors.try_recv();
+
+    outcome
+        .send(Err(InterruptTimingError::Cleanup(
+            "delayed lease failure".into(),
+        )))
+        .unwrap();
+    assert_eq!(
+        errors.recv_timeout(WAIT).unwrap(),
+        (
+            "interrupt_timing.capture.finish_failed",
+            "delayed lease failure".to_owned()
+        )
+    );
+    assert_eq!(
+        before_flush.map(|(name, _)| name),
+        Ok("interrupt_timing.capture.finish_unconfirmed")
+    );
 }
