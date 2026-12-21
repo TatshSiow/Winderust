@@ -20,6 +20,7 @@ ROOT = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], tex
 TARGET = ROOT / "target"
 TEST = "runtime::automation::tests::catalog::catalog_cost"
 CHECK = "runtime::automation::tests::catalog::catalog_requests"
+ORIGINAL = "070f534031b329ceec1c1e00f72d4f590b7866c3"
 
 
 def digest(path):
@@ -38,6 +39,32 @@ def replace(path, pattern, subst):
     path.write_text(result, encoding="utf-8")
 
 
+def original_bindings(dest):
+    # Only the original release export predates both the workspace and the read seams.
+    with (dest / "Cargo.toml").open("a", encoding="utf-8") as f:
+        f.write("\n[workspace]\n")
+    with (dest / "src/main.rs").open("a", encoding="utf-8") as f:
+        f.write("\nmod process_values { pub(crate) use crate::foreground::ProcessInfo; }\n")
+    replace(dest / "src/foreground/process_list.rs", r"^    fn from_entry\(",
+            "    pub(crate) fn from_entry(")
+    path = dest / "src/runtime/observations.rs"
+
+    def expose(match):
+        fields = re.sub(r"^    (\w+: fn\()", r"    pub(crate) \1", match.group(1), flags=re.M)
+        return "pub(crate) struct ObservationSources {" + fields + "}"
+
+    replace(path, r"^struct ObservationSources \{(.*?)^\}", expose)
+    replace(path, r"^    fn with_sources\(", "    pub(crate) fn with_sources(")
+
+
+def launch_order(pairs, i):
+    # Six successive three-build rounds cover each permutation once.
+    if len(pairs) == 3:
+        offset = i // 2 % 3
+        pairs = pairs[offset:] + pairs[:offset]
+    return pairs[::-1] if i % 2 else pairs
+
+
 def build(parent, rev, instrument, debug, profile, check):
     sha = checked("git", "rev-parse", "--verify", "--end-of-options", rev + "^{commit}")
     dest = parent / sha[:12]
@@ -45,6 +72,8 @@ def build(parent, rev, instrument, debug, profile, check):
     archive = dest / "source.tar"
     subprocess.run(["git", "archive", "-o", archive, sha], cwd=ROOT, check=True)
     subprocess.run(["tar", "-xf", archive, "-C", dest], check=True)
+    if sha == ORIGINAL:
+        original_bindings(dest)
     runtime = dest / "src/runtime/automation"
     replace(runtime.with_suffix(".rs"), r"^mod tests;$", "pub(crate) mod tests;")
     with (runtime / "tests.rs").open("a", encoding="utf-8") as f:
@@ -67,7 +96,14 @@ fn profile_write(_: &mut impl std::io::Write, _: &str, _: usize, _: usize, _: us
 """
     if check:
         source += "\n" + (HERE / "catalog_check.rs").read_text(encoding="utf-8")
-    (runtime / "tests/catalog.rs").write_text(source, encoding="utf-8")
+    # Keep the common workload hash. The old provider has no session or path callbacks.
+    bound = source
+    if sha == ORIGINAL:
+        for field in ("process_session_id", "priority_path_match"):
+            bound, count = re.subn(rf"^        {field}: .*\n", "", bound, flags=re.M)
+            if count != 1:
+                raise ValueError(f"Unexpected original provider field: {field}")
+    (runtime / "tests/catalog.rs").write_text(bound, encoding="utf-8")
     # Both entry points must match before compiling or running anything.
     control = dest / "src/control"
     replace(control / "thread_priority.rs",
@@ -96,8 +132,9 @@ fn profile_write(_: &mut impl std::io::Write, _: &str, _: usize, _: usize, _: us
     name = f"catalog_{sha[:12]}_{parent.name}"
     with (dest / "Cargo.toml").open("a", encoding="utf-8") as f:
         f.write(f'\n[[bin]]\nname="{name}"\npath="src/main.rs"\n')
+    out = TARGET if debug else TARGET / "catalog-build"
     cmd = ["cargo", "test", "--locked", "--offline", "--bin", name,
-           "--target-dir", TARGET if debug else TARGET / "catalog-build",
+           "--target-dir", out / sha[:12],
            "--no-run", "--message-format=json"]
     if not debug:
         cmd.append("--release")
@@ -120,6 +157,7 @@ fn profile_write(_: &mut impl std::io::Write, _: &str, _: usize, _: usize, _: us
         "attribution": digest(HERE / "catalog_profile.py") if profile else None,
         "debug": debug,
         "fixture": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+        "bound_fixture": hashlib.sha256(bound.encode("utf-8")).hexdigest(),
         "runner": digest(Path(__file__)),
         "binary": str(exe),
         "sha256": digest(exe),
@@ -239,7 +277,7 @@ def run(dirs, args):
         pairs.append((exe, b, dest))
 
     for i, cases in enumerate(orders):
-        for exe, b, dest in (reversed(pairs) if i % 2 else pairs):
+        for exe, b, dest in launch_order(pairs, i):
             if checked("powercfg", "/getactivescheme") != b["plan"] or digest(exe) != b["sha256"]:
                 raise RuntimeError("Power plan or binary changed")
             if args.check:
@@ -264,7 +302,9 @@ def run(dirs, args):
             (dest / "check.json").write_text(json.dumps(dict(cases=orders[0], passes=3,
                                                              requests=digest(dest / "requests.csv")), indent=2))
         else:
+            builds = [b["sha"] for b in metadata]
             (dest / "run.json").write_text(json.dumps(dict(vars(args), orders=orders,
+                                                           launches=[launch_order(builds, i) for i in range(len(orders))],
                                                            invoked_runner=digest(Path(__file__))), indent=2))
         print(dest, flush=True)
 

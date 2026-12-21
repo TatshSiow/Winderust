@@ -10,6 +10,29 @@ import catalog
 
 
 class CatalogTests(unittest.TestCase):
+    def test_three_revisions_rotate_and_reverse(self):
+        builds = ["A", "B", "C"]
+        orders = ["".join(catalog.launch_order(builds, i)) for i in range(6)]
+        self.assertEqual(orders, ["ABC", "CBA", "BCA", "ACB", "CAB", "BAC"])
+        self.assertEqual(catalog.launch_order(builds, 6), builds)
+        self.assertEqual(catalog.launch_order(builds[:2], 3), ["B", "A"])
+
+    def test_original_export_changes_visibility_only(self):
+        with TemporaryDirectory() as root:
+            dest = Path(root)
+            (dest / "src/runtime").mkdir(parents=True)
+            (dest / "src/foreground").mkdir()
+            path = dest / "src/runtime/observations.rs"
+            original = "struct ObservationSources {\n    foo: fn() -> u32,\n}\n    fn with_sources() {}"
+            path.write_text(original)
+            entry = dest / "src/foreground/process_list.rs"
+            entry.write_text("    fn from_entry() {}")
+            catalog.original_bindings(dest)
+            self.assertEqual(path.read_text().replace("pub(crate) ", ""), original)
+            self.assertIn("pub(crate) fn from_entry", entry.read_text())
+            with self.assertRaises(ValueError):
+                catalog.original_bindings(dest)
+
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

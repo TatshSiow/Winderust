@@ -8,6 +8,33 @@ alongside each local run.
 
 See the [performance contract](../docs/performance.md) for workloads and review thresholds.
 
+## Sustained Windows residency
+
+Use an isolated executable directory with reviewed portable settings. Open the intended
+workload, verify the process ID, binary hash, helper and UI state, then sample from a
+second PowerShell window at the same privilege level. For example, set `$appId` and
+`$revision` to the running application's PID and full build commit. Use a new output
+file for each run.
+
+```powershell
+.\benchmark\residency.ps1 -ProcessId $appId -Revision $revision -Workload dashboard-wide -OutputFile "$PWD\target\wide.jsonl"
+```
+
+The observer runs for eight hours by default. It never starts or stops either process.
+Capture each 30-minute, one-hour, four-hour and eight-hour point in the same process.
+Keep the early samples and compare successive steady periods. Record page, logical width,
+Search, column selection, automation, foreground and supply changes separately. For
+transitions, mark each change in UTC and compare the same state before and after.
+Use a separate run for `-ThreadSwitches`. Windows can take seconds to supply the
+per-thread counters. A context switch does not identify a wake cause.
+
+Check the final `end` record, missed samples, actual timestamps, visibility, identity and
+power source before comparing runs. Treat missing counters as unknown. CPU time uses
+100 ns units and can round to zero while cycles advance. Compare thread deltas only for
+continuous threads. A zero window handle alone cannot confirm tray parking. Capture
+allocation, wake, draw, native-query and energy attribution separately. The supported
+`--cpui-preview` is read-only and lacks the shell, automation and recovery helper.
+
 ## Large process catalogs
 
 Use 64-bit Python 3.10 or newer from the repository root on Windows. Choose **trusted**
@@ -19,6 +46,20 @@ Fetch locked dependencies first. In a clean PowerShell session, set `$base` and
 py -3 benchmark/catalog.py $base $candidate --check
 py -3 benchmark/catalog.py $base $candidate --rounds 4 --passes 100
 py -3 benchmark/catalog.py $base $candidate --heap --rounds 2 --passes 10
+```
+
+For the [three certification revisions](../docs/performance.md#certification), use
+the original, intermediate and integrated SHA in that order for both `--check` and
+timing. Choose a multiple of six rounds to balance launch positions. The original
+export exposes its catalog constructor and observation fields only inside the fixture.
+It has no per-process session or priority-path callbacks. The tested cases supply
+session IDs and use name rules with visibility detection off. Do not extend that
+equivalence to path fallback. Inspect both the common workload hash and the bound
+fixture hash. The build directories are separate per source revision.
+
+```powershell
+py -3 benchmark/catalog.py $original $intermediate $integrated --check
+py -3 benchmark/catalog.py $original $intermediate $integrated --rounds 6 --passes 200 --warmups 20 --order alternate
 ```
 
 Run `--check` before timing. A separate untimed build records the actual
