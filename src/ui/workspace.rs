@@ -1610,12 +1610,7 @@ impl Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
-        if let Err(error) = self.interrupt_timing.finish() {
-            crate::application::diagnostics::error(
-                "interrupt_timing.capture.finish_failed",
-                &error,
-            );
-        }
+        self.finish_exit_capture();
     }
 }
 
@@ -2971,6 +2966,7 @@ mod tests {
             let (finished, done) = mpsc::channel();
             app.0.shutdown = Some(Shutdown::Restoring {
                 done,
+                capture_handed_off: false,
                 action,
                 notice_at: Instant::now() + EXIT_DELAY_NOTICE_AFTER,
             });
@@ -3035,6 +3031,7 @@ mod tests {
         let (finished, done) = mpsc::channel();
         workspace.shutdown = Some(Shutdown::Restoring {
             done,
+            capture_handed_off: false,
             action: ExitAction::Exit,
             notice_at: Instant::now() + EXIT_DELAY_NOTICE_AFTER,
         });
@@ -3073,6 +3070,7 @@ mod tests {
         let (finished, done) = mpsc::channel();
         workspace.shutdown = Some(Shutdown::Restoring {
             done,
+            capture_handed_off: false,
             action: ExitAction::Exit,
             notice_at: Instant::now() + EXIT_DELAY_NOTICE_AFTER,
         });

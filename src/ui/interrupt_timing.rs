@@ -57,6 +57,14 @@ impl Default for Editor {
 }
 
 impl Editor {
+    #[cfg(test)]
+    pub(super) fn with_test_capture(capture: InterruptTimingCapture) -> Self {
+        Self {
+            capture: Some(capture),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn new(start_capture: StartCapture) -> Self {
         Self {
             start_capture,
@@ -218,12 +226,14 @@ impl Editor {
         }
     }
 
+    /// Returns whether the exit worker now owns the capture result.
     pub(super) fn take_capture(
         &mut self,
         spawn: impl FnOnce(Option<Receiver<InterruptTimingCapture>>) -> std::io::Result<()>,
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<bool> {
         if self.capture.is_none() {
-            return spawn(None);
+            spawn(None)?;
+            return Ok(false);
         }
         // Keep the sole result receiver in the editor until the exit worker exists.
         let (tx, rx) = mpsc::channel();
@@ -239,7 +249,7 @@ impl Editor {
                 "Shutdown worker did not accept capture.",
             ));
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn finish(&mut self) -> Result<(), String> {

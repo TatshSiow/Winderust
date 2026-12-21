@@ -217,3 +217,8 @@ the helper and owns native trace cleanup. Host receives failures when the result
   continues, and another capture stays blocked until the pending exit or cleanup check completes. When the user
   cancels before the page receives the report, any queued report is discarded and cleanup errors still reach the
   page. A failed or cancelled retry leaves the previous report available. A successful retry replaces it.
+- The [exit worker](../src/ui/workspace/exit.rs) receives the capture only after it starts. If startup or
+  handoff fails, the editor keeps the result. The worker reports cleanup failures before signalling completion.
+  Windows can end the session before the exit dialog reads that signal. When the workspace closes with a
+  transferred capture still unconfirmed, it records `interrupt_timing.capture.finish_unconfirmed` before Host
+  flushes diagnostics. The worker retains the result receiver and can still report a later cleanup failure.
