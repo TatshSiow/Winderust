@@ -8,6 +8,48 @@ alongside each local run.
 
 See the [performance contract](../docs/performance.md) for workloads and review thresholds.
 
+## Sustained Windows residency
+
+Use an isolated executable directory with reviewed portable settings. Open the intended
+workload, verify the process ID, binary hash, helper and UI state, then sample from a
+second PowerShell window at the same privilege level. For example, set `$appId` and
+`$revision` to the running application's PID and full build commit. Use a new output
+file for each run.
+
+```powershell
+.\benchmark\residency.ps1 -ProcessId $appId -Revision $revision -Workload dashboard-wide -OutputFile "$PWD\target\wide.jsonl"
+```
+
+The observer runs for eight hours by default. It never starts or stops either process.
+Full application runs require a recovery watchdog. The sampler waits up to five
+seconds for initial absence before starting the clock. Set `-WatchdogWaitSeconds`
+from 0 to 30 to adjust this grace period. A slow CIM query can extend the wait.
+Use `-Preview` only with `--cpui-preview`. It requires the helper to be absent.
+Exercise these paths with `.\benchmark\test_residency.ps1`.
+
+Check the initial state, wait, helper PID, creation time and epoch. Each sample
+queries the child list. Unavailable evidence, a wrong identity or command, an
+unexpected exit or a replacement ends the run as incomplete. Keep the partial
+records for diagnosis. Never combine helper deltas across epochs. A helper that
+appears and exits entirely between checks requires a separate event trace.
+Use the recorded helper elapsed time for its rates. Check `app.workspace_found`
+before interpreting visibility. The sampler matches the application PID and
+workspace or preview title. Windows can select an auxiliary window as the main
+window even when the workspace is hidden.
+Capture each 30-minute, one-hour, four-hour and eight-hour point in the same process.
+Keep the early samples and compare successive steady periods. Record page, logical width,
+Search, column selection, automation, foreground and supply changes separately. For
+transitions, mark each change in UTC and compare the same state before and after.
+Use a separate run for `-ThreadSwitches`. Windows can take seconds to supply the
+per-thread counters. A context switch does not identify a wake cause.
+
+Check the final `end` record, missed samples, actual timestamps, visibility, identity and
+power source before comparing runs. Treat missing counters as unknown. CPU time uses
+100 ns units and can round to zero while cycles advance. Compare thread deltas only for
+continuous threads. A zero window handle alone cannot confirm tray parking. Capture
+allocation, wake, draw, native-query and energy attribution separately. The supported
+`--cpui-preview` is read-only and lacks the shell, automation and recovery helper.
+
 ## Large process catalogs
 
 Use 64-bit Python 3.10 or newer from the repository root on Windows. Choose **trusted**
@@ -21,14 +63,59 @@ py -3 benchmark/catalog.py $base $candidate --rounds 4 --passes 100
 py -3 benchmark/catalog.py $base $candidate --heap --rounds 2 --passes 10
 ```
 
+For the [three certification revisions](../docs/performance.md#certification), use
+the original, intermediate and integrated SHA in that order for both `--check` and
+timing. Choose a multiple of six rounds to balance launch positions. The original
+export exposes its catalog constructor and observation fields only inside the fixture.
+It has no per-process session or priority-path callbacks. The tested cases supply
+session IDs and use name rules with visibility detection off. Do not extend that
+equivalence to path fallback. Inspect both the common workload hash and the bound
+fixture hash. The build directories are separate per source revision.
+
+```powershell
+py -3 benchmark/catalog.py $original $intermediate $integrated --check
+py -3 benchmark/catalog.py $original $intermediate $integrated --rounds 6 --passes 200 --warmups 20 --order alternate
+```
+
 Run `--check` before timing. A separate untimed build records the actual
 controller requests in `requests.csv`. Each case always runs three passes,
 regardless of the timing options. It checks a full selection and both focus
 transitions against independently derived PIDs, creation times, operations,
-values and dispatch order. CPU Limiter requests a 50% duty cycle. The fixture
-does not exercise its affinity mode. Use the same mode, size and rule filters
+values and dispatch order. The transcript also checks the executable name,
+Unicode path, process guard, cross-session setting and applicable service
+account evidence. CPU Limiter requests a 50% duty cycle. The default
+`limiter` case measures **controlled dispatch failure**. It stops at the controller
+entry point with a known error. Existing three-checkpoint timings and heap results
+for CPU Limiter use that path. Use the same mode, size and rule filters
 as the timed workload. Only a complete match writes `check.json` in the result
 directory. Recording is absent from timing and heap builds.
+
+### CPU Limiter reconciliation
+
+Select `limiter-success` explicitly to measure successful target reconciliation.
+The default 18 cases stay unchanged. Verify both modes on the same source exports.
+Keep their timings separate.
+
+```powershell
+py -3 benchmark/catalog.py $original $intermediate $integrated --check --mode limiter --mode limiter-success
+py -3 benchmark/catalog.py $original $intermediate $integrated --mode limiter-success --rounds 6 --warmups 0 --passes 300 --order alternate
+```
+
+The first pass admits all targets. The next pass retains them. The third
+replaces the lowest PID with a new generation and retains its siblings.
+The untimed transcript records the final generation of each released job on
+separate `shutdown` rows. It checks that each release found its claim and
+that both the worker targets and shared suspension owner retain the expected
+generations. Shutdown stays outside the timed passes.
+Warmups advance this sequence. Only pass zero admits the full catalog.
+Subsequent passes retain every target except for the one replacement when
+`(warmups + measured_pass) % 3 == 2` with zero-based measured passes.
+The disposable export runs controller reconciliation against simulated job
+operations without a duty worker. The controller still creates and signals a
+local Windows event. The earlier failure fixture started a worker on first use.
+Repeat failure controls with the same harness before comparing cold costs.
+Neither mode measures real throttling, affinity enforcement, thread fallback,
+recovery journal cost, live target authorization or native target API latency.
 
 The default uses the release profile. For a shorter diagnostic build set
 `CARGO_PROFILE_RELEASE_LTO=off` and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`

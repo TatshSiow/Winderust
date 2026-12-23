@@ -19,12 +19,18 @@ use windows_sys::Win32::System::{
 
 thread_local! {
     pub(crate) static CALLS: Cell<usize> = const { Cell::new(0) };
+    pub(crate) static RECONCILE: Cell<bool> = const { Cell::new(false) };
     static ROWS: RefCell<Vec<ProcessInfo>> = const { RefCell::new(Vec::new()) };
     static FOCUS: Cell<u32> = const { Cell::new(0) };
 }
 
-fn samples(focus: u32, rows: &[ProcessInfo]) -> CycleObservations {
-    FOCUS.set(focus);
+fn samples(pass: usize, rows: &mut [ProcessInfo]) -> CycleObservations {
+    // Replace one generation every third pass, outside timing. Keep the catalog size fixed.
+    if RECONCILE.get() && pass % 3 == 2 {
+        let last = rows.last_mut().unwrap();
+        last.creation_time = Some(last.creation_time.unwrap() + 1);
+    }
+    FOCUS.set(rows[pass % 2].id);
     ROWS.set(rows.to_vec());
     CycleObservations::with_sources(ObservationSources {
         process_entries: || Ok(ROWS.take()),
@@ -40,7 +46,9 @@ fn samples(focus: u32, rows: &[ProcessInfo]) -> CycleObservations {
     })
 }
 
-fn configure(rules: usize, duty: bool) -> Settings {
+fn configure(rules: usize, mode: &str) -> Settings {
+    RECONCILE.set(mode == "limiter-success");
+    let duty = matches!(mode, "limiter" | "limiter-success");
     let mut s = Settings::default();
     s.general.enabled = true;
     s.general.allow_cross_session_process_control = true;
@@ -108,12 +116,17 @@ fn dispatch(
     obs: &mut CycleObservations,
     start: Instant,
     i: usize,
-    duty: bool,
     reuse: bool,
 ) -> usize {
-    if duty {
+    if settings.cpu_limiter.enabled {
         let status = runner.run_cpu_limiter_update(settings, false, obs);
-        assert_eq!(status.last_error.as_deref(), Some("benchmark stop"));
+        if RECONCILE.get() {
+            assert_eq!(status.last_error, None);
+            assert!(!status.observation_paused && status.failed_processes == 0);
+            assert_eq!(status.limited_processes, status.tracked_processes);
+        } else {
+            assert_eq!(status.last_error.as_deref(), Some("benchmark stop"));
+        }
         status.tracked_processes
     } else {
         let (status, _) = runner.run_thread_priority_update(
@@ -211,26 +224,25 @@ fn catalog_cost() {
         let mode = parts.next().unwrap();
         let n: usize = parts.next().unwrap().parse().unwrap();
         let rules: usize = parts.next().unwrap().parse().unwrap();
-        let duty = mode == "limiter";
         let reuse = mode == "focus";
         // A focus-only pass requires one previous full selection even in cold mode.
         let prime = warmups.max(usize::from(reuse));
-        let rows = catalog_rows(n);
-        let s = configure(rules, duty);
+        let mut rows = catalog_rows(n);
+        let s = configure(rules, mode);
         let mut runner = RuntimeCore::default();
         let start = Instant::now();
         for i in 0..repeats + prime {
             if i == prime {
                 boundary(&mut telemetry, case, 0, epoch);
             }
-            let mut obs = samples(rows[i % 2].id, &rows);
+            let mut obs = samples(i, &mut rows);
             obs.set_reuse_priority_checks(reuse && i > 0);
             let cpu = process_cpu_100ns();
             profile_reset();
             before();
             let c = cycles();
             let clock = Instant::now();
-            let count = dispatch(&mut runner, &s, &mut obs, start, i, duty, reuse);
+            let count = dispatch(&mut runner, &s, &mut obs, start, i, reuse);
             let elapsed = clock.elapsed().as_nanos();
             let used = cycles() - c;
             let (alloc, bytes, peak) = after();
