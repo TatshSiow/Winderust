@@ -135,6 +135,14 @@ After terminating the parent, the driver reads back the exact original CPU Set f
 cargo test --locked --features recovery-smoke --test recovery_smoke
 ```
 
+Check the `recovery-native` lines in both Windows test runs. Each names the scenario,
+exit mode and native result. `Verified` means the final readback matched the expected
+outcome. For `KillBoth`, that outcome is the surviving target retaining its changed
+state. `SkippedUnsupported` means the target lacks a usable CPU Set or affinity
+configuration. One test can run multiple scenarios, so test totals alone do not
+establish native coverage. For certification, set `$env:WINDERUST_REQUIRE_NATIVE_RECOVERY = '1'`
+in the test shell to fail on any such skip. Check that the full suite ran on Windows.
+
 The helper accepts journal entries for the exact identity of a disposable
 `System32\ping.exe` process. The priority scenarios admit Normal, Below Normal,
 and Idle. The CPU Sets scenario admits a clear from the captured singleton baseline. The harness exercises the
