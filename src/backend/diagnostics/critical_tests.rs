@@ -213,7 +213,9 @@ fn exclusive_locks_preserve_shutdown_warning_or_report_uncertainty() {
         "lost warning must remain unconfirmed"
     );
     // A slow successful primary sync may also leave test.recovered in the fallback.
-    assert!(fs::read_to_string(&fallback).unwrap().starts_with(&persisted));
+    assert!(fs::read_to_string(&fallback)
+        .unwrap()
+        .starts_with(&persisted));
     let log = fs::read_to_string(&primary).unwrap();
     assert!(log.contains("event=test.recovered primary writable"));
     assert!(!log.contains("both locked"));
