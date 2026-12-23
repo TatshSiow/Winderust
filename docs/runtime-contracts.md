@@ -149,6 +149,9 @@ evidence lives in [Windows API reference](windows-api-reference.md); UI presenta
 - The journal is in memory. If both Winderust and its helper terminate before restoration, changes can remain on
   surviving targets. A later start can still clean up a temporary plan identified as `Winderust Adaptive`. The
   original GUID of an ordinary power-plan switch and process baselines are session data.
+  Never replay historical process settings on startup. Even an identical live generation and
+  value cannot prove uninterrupted ownership or rule out intervening external changes. Stronger
+  guarantees require a separate durable recovery design and review.
 - If the retained helper process has exited, Process Priority can release a verified override on the exact live
   process, after checking its expected priority and reading back the restored baseline. An observed third priority
   ends ownership, even if the former managed priority returns. New changes still require the helper. A pipe failure

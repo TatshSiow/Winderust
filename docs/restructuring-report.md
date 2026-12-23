@@ -6,10 +6,10 @@ The approved M8 integration retired all tracked dependency findings. Keep one Wi
 executable with nine logical owners. A clean inventory establishes the dependency checkpoint.
 Behavioral, recovery and performance certification remain separate release decisions.
 
-**Hold release promotion.** [Integrated dev at bf2c6cb2fe](https://github.com/TatshSiow/Winderust/commit/bf2c6cb2fec4fcec7fb2b730328bb9b7494775ec)
-includes the session exit correction and recovery tests. Of 24 scenarios, 21 pass at
-their stated scope. L1 has separate review evidence, L2 lacks real sign-out evidence
-and R2 requires a decision on loss of both recovery owners. See the
+**Hold release promotion.** [Integrated dev at 1eea91bdf0](https://github.com/TatshSiow/Winderust/commit/1eea91bdf0313bf4b9b65e1c83d68acb65e6c8d4)
+includes the worker and recovery tests. Of 24 scenarios, 23 pass at their stated
+scope. R2 records the limit of single-owner recovery. L2 still lacks a real elevated
+session end and the diagnostic writer can lose records. See the
 [acceptance register](restructuring-acceptance.md). Keep CPUI and cpui-test on 0.3.0
 for the performance comparison.
 
@@ -83,6 +83,13 @@ checks in place.
 
 ### Scope of the behavioral checks
 
+- [Integrated #138](https://github.com/TatshSiow/Winderust/actions/runs/51214578454)
+  and [integrated #139](https://github.com/TatshSiow/Winderust/actions/runs/51218569235)
+  repeated the Windows suites. On `0d4bacea66` the active-worker case also passed
+  13 local all-feature runs. Both shutdown callers agreed after closing intake,
+  draining queued commands and returning the action log. The test exercises active
+  scans and an injected failure. It does not order every wake under contention.
+
 - The combined tree passed the local all-feature run and a focused rerun of 212 tests
   covering both languages, input, lifecycle and command boundaries. Four ignored tests in
   the focused filter were outside its automatic count. On disposable Windows children the
@@ -112,6 +119,13 @@ checks in place.
   synchronously to the sink while the worker keeps the result. It passed 35 focused cases
   and five extra repetitions. The test drops the workspace after the callback. It does
   not force a Windows logoff, exercise disk failure or guarantee delivery to disk.
+- A separate Windows subprocess probe on `0d4bacea66` simulated the same session
+  end with the real Host writer. In three pending and three delayed-failure runs
+  the log contained `interrupt_timing.capture.finish_unconfirmed` before
+  `application.exit.completed`. With an exclusive file lock, all three runs lost
+  both records even though `finish()` returned. Reopening the file did not replay
+  them. A later failure can be written only while a writer is available. The
+  bounded flush has no durable acknowledgement. Keep L2 open.
 - [#132](https://github.com/TatshSiow/Winderust/pull/132) includes the second committed
   transition back to the original plan during an outage. It injects a broken acknowledgement
   after the watchdog accepts Begin or Commit on a real pipe. Both cases blocked further
@@ -127,9 +141,9 @@ checks in place.
 
 On #132, standalone and all-feature subprocess runs used `--show-output`. Each
 reported three CPU Set and three affinity readbacks, with no unsupported messages.
-A green test total alone can hide unsupported native operations. The separate
+A green test total alone can hide unsupported native operations. The integrated
 [#139 fixture](https://github.com/TatshSiow/Winderust/pull/139) labels each operation
-and exit combination. Both [hosted runs](https://github.com/TatshSiow/Winderust/actions/runs/50766828841)
+and exit combination. Both [integrated suites](https://github.com/TatshSiow/Winderust/actions/runs/51218569235)
 verified all 16 combinations. A single-processor control exercised both a completely
 skipped operation and a mixed result within one test. Strict mode rejected both.
 Require all 16 distinct scenario and exit markers per suite. A strict failure can
@@ -253,6 +267,11 @@ denial. It cannot establish the cost of native filesystem failure in the tray.
 
 #### Matched synthetic catalogs
 
+**All CPU Limiter numbers in this section measure controlled dispatch failure.**
+The controller stub returns `benchmark stop` on entry, before mutation. The timing
+and heap measurements cover that failure path. Successful application, retention
+and withdrawal require a separate reconciliation fixture.
+
 The release test harness disabled LTO and used 16 codegen units. Run `catalog.py`
 with the three revisions in table order and `--check` first. For each revision the
 18 cases with three untimed passes yielded 22,424 identical ordered controller
@@ -279,10 +298,10 @@ values mean less work or lower latency within that workload.
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Alternating | Thread Priority | 2.340 | 2.302 | 2.209 | −3.33% | −4.63% | −5.31% | −6.81% |
 | Alternating | Focus change | 3.769 | 3.299 | 2.887 | −21.28% | −20.82% | −16.14% | −17.95% |
-| Alternating | CPU Limiter | 6.271 | 6.596 | 6.042 | −2.74% | −3.30% | −3.84% | −4.02% |
+| Alternating | CPU Limiter failure | 6.271 | 6.596 | 6.042 | −2.74% | −3.30% | −3.84% | −4.02% |
 | Shuffled | Thread Priority | 4.885 | 4.970 | 4.710 | −5.99% | −5.89% | −4.19% | −4.45% |
 | Shuffled | Focus change | 5.073 | 4.456 | 4.252 | −16.77% | −17.53% | −17.10% | −18.06% |
-| Shuffled | CPU Limiter | 8.297 | 9.024 | 7.961 | −2.88% | −2.95% | −2.98% | −4.51% |
+| Shuffled | CPU Limiter failure | 8.297 | 9.024 | 7.961 | −2.88% | −2.95% | −2.98% | −4.51% |
 
 None of the 18 paired case medians crossed +5% for CPU or P95 against either
 reference. CPU time did not advance on 118,405 and 117,352 individual passes
@@ -313,15 +332,35 @@ The fixture constructs the supplied catalog outside the dispatch interval.
 | --- | ---: | ---: | ---: |
 | Thread Priority | 6,441 / 7,377 / 6,377 | 885,924 / 1,077,332 / 1,033,332 | 1,276,969 / 1,072,593 / 1,072,601 |
 | Focus change | 6,441 / 5,381 / 4,381 | 885,924 / 1,020,446 / 976,446 | 1,276,969 / 1,072,593 / 1,072,601 |
-| CPU Limiter | 13,432 / 13,432 / 11,432 | 1,206,486 / 1,206,486 / 1,118,486 | 1,384,391 / 1,384,423 / 1,384,431 |
+| CPU Limiter failure | 13,432 / 13,432 / 11,432 | 1,206,486 / 1,206,486 / 1,118,486 | 1,384,391 / 1,384,423 / 1,384,431 |
 
 The table uses the highest observed peak. Reversing case order lowered the
 integrated CPU Limiter peak to 1,183,077 bytes with identical request counts
 and cumulative bytes. Thread Priority and focus changes used 16.00% fewer peak
 live bytes than the original, yet requested 16.64% and 10.22% more cumulative
 bytes respectively. This increase was present at all three sizes. CPU Limiter
-requested 7.29% fewer bytes at 1,000 rows. Investigate the remaining temporary
-allocations separately. These counters cannot explain full-shell memory growth.
+requested 7.29% fewer bytes at 1,000 rows on controlled dispatch failure.
+
+#### Thread Priority allocation attribution
+
+Separate release exports of `070f534031` and `bf2c6cb2fe` counted requested bytes
+by construction stage, charging a reallocation at its full new size. Both launch
+orders used 20 warmups and 20 recorded passes for each size, full or focus-only,
+with zero or 16 nonmatching rules. All 960 passes matched the independent heap
+controls. The 1,000-row changes per pass were as follows.
+
+| Stage | Full pass, bytes | Focus only, bytes |
+| --- | ---: | ---: |
+| Candidate vector growth, nine requests from 256 to 65,536 bytes | +130,816 | +130,816 |
+| Ordered map construction, 167 requests down to 94 | +16,592 | +16,592 |
+| Temporary candidate paths and in-place key folding | +44,000 − 44,000 | +44,000 − 44,000 |
+| Avoided claim copies for unchanged rows | 0 | −56,886 |
+| Total | +147,408 | +90,522 |
+
+Vector growth accounted for 88.74% of the full-pass increase. UTF-8 checks
+allocated nothing. Request counts fell by 64 and 2,060 respectively. Evaluate
+sparse and empty selections before reserving capacity. These counters do not
+measure elapsed time, native costs or full-shell memory growth.
 
 ### Uninstrumented Windows application
 
@@ -501,9 +540,6 @@ those columns can give a different sign from the median of the paired changes.
 
 ## What still blocks certification
 
-- Review the active worker tests in [#138](https://github.com/TatshSiow/Winderust/pull/138)
-  and the strict support checks in [#139](https://github.com/TatshSiow/Winderust/pull/139).
-  Repeat affected rows after integration and review the dual-owner loss limitation.
 - Confirm elevated cancellation during a real session end and fault handling for failed
   stop, failed lease clear, mismatch, restart and competing capture. Keep unconfirmed
   cleanup explicit. Use an isolated Windows test session.
