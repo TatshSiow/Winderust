@@ -141,12 +141,15 @@ outcome. For `KillBoth`, that outcome is the surviving target retaining its chan
 state. `SkippedUnsupported` means the target lacks a usable CPU Set or affinity
 configuration. One test can run multiple scenarios, so test totals alone do not
 establish native coverage. For certification, set `$env:WINDERUST_REQUIRE_NATIVE_RECOVERY = '1'`
-in the test shell to fail on any such skip. Check that the full suite ran on Windows.
+in the test shell to fail on any such skip. Use `-- --show-output` and verify all
+16 distinct scenario and exit combinations in each Windows suite. A missing
+marker means that native case has no confirmed result.
 
 The helper accepts journal entries for the exact identity of a disposable
 `System32\ping.exe` process. The priority scenarios admit Normal, Below Normal,
-and Idle. The CPU Sets scenario admits a clear from the captured singleton baseline. The harness exercises the
-production protocol and replay loop for committed and pending process intents. Stale Adaptive plan cleanup is a
+and Idle. The CPU Sets scenario admits a clear from the captured singleton baseline.
+Runtime CPU Set and affinity scenarios also cover parent, helper and dual-owner
+loss. The harness exercises the production protocol and replay loop for committed and pending process intents. Stale Adaptive plan cleanup is a
 no-op in the harness. Coverage is limited to process mutations and helper exit. Fixture modes are available in
 `recovery-smoke` builds. If a running app locks the debug executable, add `--target-dir target/recovery-smoke`.
 
@@ -164,7 +167,9 @@ substitutes typed controller results and compares 70 passes. Review the TSVs
 under `target/m6c/selection/` if the digests differ. The replay covers dispatch
 and retry decisions. Native readback and restoration still require live tests.
 
-Large-catalog release validation remains open. Compare the same process catalog
+The [optimized catalog comparison](restructuring-report.md#matched-synthetic-catalogs)
+covers supplied Thread Priority and CPU Limiter inputs. Native and mixed-rule
+validation remains open. Compare the same process catalog
 with custom rules disabled and with exact aliases, Unicode names and wildcard
 rules enabled. Measure steady and focus-only passes. Record CPU time, sampling
 latency, allocations and bytes for temporary Thread Priority paths, including
@@ -398,9 +403,11 @@ resource costs and outstanding behavioral checks separate from this percentage.
 
 ### Migration checkpoints
 
-Zero M6 findings clears the dependency inventory. Before and after the M8
-[Interrupt Timing](runtime-cpu.md#interrupt-timing) handoff, verify elevated cleanup
-on disposable Windows fixtures. Cancel a live capture, force helper timeout, exit
+All dependency inventories are clear. For M9 L2, distinguish [M8 elevated results](restructuring-report.md#elevated-windows-evidence-at-130)
+from simulated faults. Verify [Interrupt Timing](runtime-cpu.md#interrupt-timing)
+during a real session end on an isolated Windows desktop. Confirm that an
+unconfirmed result reaches durable storage before diagnostics shut down.
+Cancel a live capture, force helper timeout, exit
 during capture and restart with a pending lease. Confirm child exit and match both
 session name and logger GUID before stopping a session. Leave mismatches untouched.
 Fail a cleanup retry and check the visible error, retained lease and prior report.

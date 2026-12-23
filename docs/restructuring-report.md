@@ -6,7 +6,7 @@ The approved M8 integration retired all tracked dependency findings. Keep one Wi
 executable with nine logical owners. A clean inventory establishes the dependency checkpoint.
 Behavioral, recovery and performance certification remain separate release decisions.
 
-**Hold release promotion.** [Integrated dev at 1eea91bdf0](https://github.com/TatshSiow/Winderust/commit/1eea91bdf0313bf4b9b65e1c83d68acb65e6c8d4)
+**Hold release promotion.** [Integrated dev at e0350d946c](https://github.com/TatshSiow/Winderust/commit/e0350d946cfc9156a52a93b188b6c7968567303c)
 includes the worker and recovery tests. Of 24 scenarios, 23 pass at their stated
 scope. R2 records the limit of single-owner recovery. L2 still lacks a real elevated
 session end and the diagnostic writer can lose records. See the
@@ -60,20 +60,24 @@ The comparison used separate Cargo targets for the independent and combined buil
 | [#130](https://github.com/TatshSiow/Winderust/pull/130) | [f38dac22ef](https://github.com/TatshSiow/Winderust/commit/f38dac22ef961bc287bccca9f6e698221a09e055) | 2050 | 2064 | 32 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/50735831203) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/50735831203/artifacts/17410992045) |
 | [#131](https://github.com/TatshSiow/Winderust/pull/131) | [76b493829a](https://github.com/TatshSiow/Winderust/commit/76b493829a2437b1a6d7f3c4f65abdfe1418a435) | 2051 | 2065 | 32 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/50760857782) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/50760857782/artifacts/17421565570) |
 | [#132](https://github.com/TatshSiow/Winderust/pull/132) | [bf2c6cb2fe](https://github.com/TatshSiow/Winderust/commit/bf2c6cb2fec4fcec7fb2b730328bb9b7494775ec) | 2053 | 2067 | 32 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/50764344745) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/50764344745/artifacts/17423030825) |
+| [#138](https://github.com/TatshSiow/Winderust/pull/138) | [0d4bacea66](https://github.com/TatshSiow/Winderust/commit/0d4bacea66a0f70246daa5c7dc755a7265e2b148) | 2054 | 2068 | 32 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/51214578454) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/51214578454/artifacts/17613469865) |
+| [#139](https://github.com/TatshSiow/Winderust/pull/139) | [1eea91bdf0](https://github.com/TatshSiow/Winderust/commit/1eea91bdf0313bf4b9b65e1c83d68acb65e6c8d4) | 2054 | 2068 | 32 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/51218569235) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/51218569235/artifacts/17615197972) |
+| [#136](https://github.com/TatshSiow/Winderust/pull/136) | [9dbf2a2f15](https://github.com/TatshSiow/Winderust/commit/9dbf2a2f15c6e9037ad936bd937e54b803a13484) | 2054 | 2068 | 33 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/51222999850) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/51222999850/artifacts/17616088981) |
+| [#133](https://github.com/TatshSiow/Winderust/pull/133) | [0dbae42e58](https://github.com/TatshSiow/Winderust/commit/0dbae42e5880b93b84107c91118c2372627de23b) | 2054 | 2068 | 33 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/51227857098) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/51227857098/artifacts/17618543816) |
+| [#140](https://github.com/TatshSiow/Winderust/pull/140) | [e0350d946c](https://github.com/TatshSiow/Winderust/commit/e0350d946cfc9156a52a93b188b6c7968567303c) | 2054 | 2068 | 33 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/51231989992) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/51231989992/artifacts/17619324790) |
 
-The recovery suites ran 15 cases each through #131 and 16 each from #132. The
-[refreshed #136 check](https://github.com/TatshSiow/Winderust/actions/runs/50766402531)
-and [branch run](https://github.com/TatshSiow/Winderust/actions/runs/50766390980) used
-`450c1c3ac6` on #132. All 33 checker tests passed with the permanent zero gate.
-Both runs matched the 21 local inventory tables for the current, integrated and
-original sources. The check found zero forbidden edges, cycles or duplicate tracked
-owners. The production sources and lockfile matched #132.
+The recovery suites ran 15 cases each through #131 and 16 each from #132.
+From #139, both suites emitted all 16 distinct native verification markers.
+No unsupported case counted as executed. Each integrated inventory matched
+all 21 local tables across the current, preceding and original checkpoints.
+The zero gate is mandatory. The workflow pin in #133 only affects manifest
+publication. No Pages deployment or release ran as part of this review.
 
 The reviewed #130 head and integrated dev share Git tree `2d732ff2c398b1847d776649bde784bf916b30fa`.
 All seven inventory tables matched the local run for each of the current, previous and
 approved sources. The checker reported no duplicate tracked owners. The default local
 check and the explicit comparison against #125 both rejected two reinstated Host imports
-in a disposable copy with the proposed permanent gate. Removing them restored a clean run.
+in a disposable copy with the permanent gate. Removing them restored a clean run.
 
 The [synchronized branch](https://github.com/TatshSiow/Winderust/actions/runs/50737371646) passed on the identical source tree.
 For the results and limits of each scenario see the [24-case register](restructuring-acceptance.md).
@@ -86,11 +90,16 @@ checks in place.
 - [Integrated #138](https://github.com/TatshSiow/Winderust/actions/runs/51214578454)
   and [integrated #139](https://github.com/TatshSiow/Winderust/actions/runs/51218569235)
   repeated the Windows suites. On `0d4bacea66` the active-worker case also passed
-  13 local all-feature runs. Both shutdown callers agreed after closing intake,
-  draining queued commands and returning the action log. The test exercises active
+  13 local all-feature runs. On a clean export of `e0350d946c` all six tests
+  passed in each of 12 runs with four test threads. Use the all-feature binary
+  with filters `active_passes_order_observations`, `shutdown_during_sampling`
+  and `recovery_client_finish_`. The local L1 and L2 runs used separate Cargo
+  targets with the wildcard dependency optimization level set to zero.
+  Both shutdown callers agreed after closing intake, draining queued commands
+  and returning the action log. The test exercises active
   scans and an injected failure. It does not order every wake under contention.
 
-- The combined tree passed the local all-feature run and a focused rerun of 212 tests
+- The M8 tree at #130 passed the local all-feature run and a focused rerun of 212 tests
   covering both languages, input, lifecycle and command boundaries. Four ignored tests in
   the focused filter were outside its automatic count. On disposable Windows children the
   seven requested readings matched separate Immediate Action checks with uniform and mixed
@@ -126,6 +135,15 @@ checks in place.
   both records even though `finish()` returned. Reopening the file did not replay
   them. A later failure can be written only while a writer is available. The
   bounded flush has no durable acknowledgement. Keep L2 open.
+- A fresh default test build of `e0350d946c` ran the Host probe in a separate
+  child per case. Five children kept the completion channel open. Five received
+  a late failure after the Host flush. All ten writable logs showed the warning
+  exactly once before the completion record. Five more children held an
+  exclusive lock on the initialized log from just before simulated session end
+  until `finish()` returned. All five raised the in-memory
+  write warning once but lost both records. The worker could log its delayed
+  failure after unlocking only because the fixture kept the child alive.
+  These tests check file contents after exit and do not simulate power loss.
 - [#132](https://github.com/TatshSiow/Winderust/pull/132) includes the second committed
   transition back to the original plan during an outage. It injects a broken acknowledgement
   after the watchdog accepts Begin or Commit on a real pipe. Both cases blocked further
@@ -143,7 +161,7 @@ On #132, standalone and all-feature subprocess runs used `--show-output`. Each
 reported three CPU Set and three affinity readbacks, with no unsupported messages.
 A green test total alone can hide unsupported native operations. The integrated
 [#139 fixture](https://github.com/TatshSiow/Winderust/pull/139) labels each operation
-and exit combination. Both [integrated suites](https://github.com/TatshSiow/Winderust/actions/runs/51218569235)
+and exit combination. Both [integrated suites](https://github.com/TatshSiow/Winderust/actions/runs/51231989992)
 verified all 16 combinations. A single-processor control exercised both a completely
 skipped operation and a mixed result within one test. Strict mode rejected both.
 Require all 16 distinct scenario and exit markers per suite. A strict failure can
@@ -181,18 +199,122 @@ references. Use only the three checkpoints in the next section for the M9 compar
 
 ### Three M9 checkpoints
 
-Use the [benchmark tools at bd60a7c102](https://github.com/TatshSiow/Winderust/tree/bd60a7c1021a6098e700c4d41127ffda8d16d851/benchmark).
+Use the [integrated benchmark tools](../benchmark/README.md). The original
+18-case measurements used [bd60a7c102](https://github.com/TatshSiow/Winderust/tree/bd60a7c1021a6098e700c4d41127ffda8d16d851/benchmark).
 The integrated build is the candidate under review. Repeat affected measurements if
 the final product sources or dependencies change. All three builds used CPUI 0.3.0,
 Rust 1.99.1 x64 MSVC and separate targets on Windows 11 Home 10.0.26300, Intel Core
-5 210H, Balanced, AC. Use `cargo build --release --locked -p winderust --bin winderust`
+5 210H, Balanced, AC unless specified. Use `cargo build --release --locked -p winderust --bin winderust`
 for the application. Hashes below identify the local binaries.
 
 | Checkpoint | Git revision | Application SHA-256 prefix |
 | --- | --- | --- |
 | Original | `070f534031b329ceec1c1e00f72d4f590b7866c3` | `0947a99f5a43` |
 | Intermediate | `e4c1f818f38ef2a000da74a4a5eb0722b015c568` | `516753744adc` |
-| Integrated | `bf2c6cb2fec4fcec7fb2b730328bb9b7494775ec` | `d62694034bbc` |
+| Earlier integrated control | `bf2c6cb2fec4fcec7fb2b730328bb9b7494775ec` | `d62694034bbc` |
+| Verified dev | `e0350d946cfc9156a52a93b188b6c7968567303c` | `1b50d0b3caf6` |
+
+The full-shell comparison below uses verified dev built in a clean checkout and
+a fresh Cargo target. The preview and synthetic catalog tables use the earlier
+integrated control. From that control to #140 the only product-tree changes are
+under `#[cfg(test)]`. The lockfile and shipping code are unchanged. Keep the
+different binary hashes and benchmark exports separate.
+
+#### Full application and helper on verified dev
+
+Use a separate copy of each locked release image and settings beside it. Check the
+binary and settings hashes before and after each run. Start minimized, leave
+updates and startup registration off and use direct Exit confirmation. The
+disabled profile has master automation off. The active profile enables master
+automation and one read-only Instance Limits rule for an absent executable with
+notifications off. It exercises scanning without an eligible mutation. Both
+supplies used the same profiles with hashes starting `414acb9df11e` and
+`9cfb857e9d29` respectively.
+
+On AC run the active profile in verified dev, original, intermediate order.
+Reverse the order for the disabled profile. On battery reverse the build order
+within each profile relative to AC. Measure 30 seconds parked with each profile,
+then 45 seconds on the restored Dashboard with automation off. Wait six seconds
+before collecting endpoint counters. Sample the app and its verified helper
+every 15 seconds. Check the workspace title and PID. An auxiliary window can appear visible
+while the main workspace is hidden. Only use complete, single-generation windows.
+The table shows one window per build and condition. Values within each cell follow
+original, intermediate, verified dev order. Cycles are in millions.
+
+| Supply | Window | App CPU ms | App cycles | Helper cycles | Matched app thread switches |
+| --- | --- | --- | --- | --- | --- |
+| AC | Tray, off | 15.6 / 0 / 0 | 14.38 / 3.35 / 3.30 | 1.22 / 1.18 / 1.13 | 517 / 96 / 124 |
+| AC | Tray, Instance Limits | 15.6 / 15.6 / 0 | 45.15 / 49.38 / 38.59 | 1.36 / 1.45 / 1.19 | 276 / 294 / 69 |
+| AC | Visible Dashboard | 921.9 / 1,046.9 / 859.4 | 2,356 / 2,395 / 2,290 | 0.48 / 0.38 / 0.50 | 8,200 / 9,099 / 8,420 |
+| Battery | Tray, off | 0 / 0 / 0 | 1.30 / 0.83 / 1.22 | 3.42 / 1.60 / 2.28 | 3 / 1 / 2 |
+| Battery | Tray, Instance Limits | 31.25 / 31.25 / 0 | 74.33 / 61.54 / 83.20 | 1.62 / 1.61 / 1.48 | 195 / 159 / 239 |
+| Battery | Visible Dashboard | 1,968.75 / 1,250 / 2,406.25 | 5,611 / 3,660 / 5,945 | 0 / 0 / 0 | 12,161 / 10,161 / 11,517 |
+
+AC had 324–333 processes at the end of each phase. All 12 Dashboard samples were
+visible in the background. Dashboard private bytes changed +1.01 / −0.30 /
+−0.09 MiB and handles changed 0 / −4 / 0. GDI and USER counts at both endpoints matched
+for every app window. Helper handles held steady during Dashboard sampling.
+Earlier 45-second AC controls on `bf2c6cb2fe` gained 0.57 and 0.81 MiB.
+Short periods cannot establish stability.
+The helper and application both accumulated cycles during periods with zero
+reported CPU time. Switch counts use separate CIM reads around the sampler.
+They span a longer interval and include only matching thread IDs. They cannot
+establish wake counts or causes.
+
+Each of the twelve parked helpers accumulated cycles in only one of its two
+15-second intervals. Each helper gained one handle during that interval.
+Two new thread IDs appeared and two or three disappeared. It was the first
+interval in all six battery runs and one AC run. Aligning samples by helper
+creation time shows that all twelve intervals included process age 30 seconds.
+Profile thread creation and retirement around that age. These samples cannot
+locate the exact event or establish a repeating timer.
+
+Battery windows ended with 328–336 processes. Only the intermediate Dashboard
+was in the foreground at all four of its samples. The original and verified
+dev were in the background at all eight samples. Exclude the intermediate
+from matched Dashboard comparisons. Private bytes rose 0.71 / 1.29 / 0.69 MiB.
+Working sets rose 0.62 / 0.80 / 0.28 MiB. Each Dashboard lost two handles. GDI and
+USER counts were unchanged at the endpoints.
+
+On battery, verified dev used 22.22% more Dashboard CPU time and 5.94% more
+cycles than the original. Active tray cycles rose 11.94%. The corresponding
+AC changes were −6.78%, −2.82% and −14.54%. Repeat the battery measurements
+under the 5% investigation rule. With one window per condition, different
+process populations and opposite results across supplies, the direction of
+any sustained change remains unknown.
+
+All twelve app and helper pairs exited with code zero. Times below are ranges
+in milliseconds. First restore measures window visibility. A separate startup
+probe identified an enabled Search field but could not reliably identify the
+first populated percentage cell.
+
+| Supply | Tray host detected | First restore | Final Exit invocation to process exit | Logged exit request to completion |
+| --- | ---: | ---: | ---: | ---: |
+| AC | 131–217 | 18–40 | 2,041–2,048 | 16.2–18.3 |
+| Battery | 224–529 | 29–85 | 57–83 | 30.5–43.4 |
+
+Keep the roughly two-second AC interaction delay separate from restoration.
+On battery, the verified dev trial with automation off first restored in 56 ms.
+UI Automation later found no matching Exit control. The harness requested
+another restore and retried the prompt. The full interval from the first close
+attempt to confirmed pair exit was 6.57 seconds including harness waits.
+The final invocation alone took 83 ms.
+
+The package meter ranged from 35.02 to 36.79 W on AC and 8.60 to 11.32 W on
+battery. The 60-second controls without Winderust before and after each series
+measured 35.50 / 36.14 W on AC and 11.31 / 9.22 W on battery. Battery charge
+fell from 100% to 89% over the entire mixed run. These readings include other
+activity and the observer. Neither isolates Winderust energy consumption.
+
+Exclude the earlier master-disabled Instance Limits fixture from active comparisons.
+Two exploratory runs lost the Exit accessibility target after minimization and
+needed manual confirmation. Both logs confirmed cleanup. Treat this as an open
+interaction observation. The direct Exit runs avoided the minimize step.
+
+The #76 probe on `460c6bbe10` lacked foreground at 1,120 pixels and failed to
+open Search. Two AC attempts on verified dev timed out waiting for foreground
+after 30 and 90 seconds, before either width could be sampled. Both pairs
+exited cleanly. Exclude all three attempts from foreground comparisons.
 
 #### Read-only Dashboard and Process List
 
@@ -245,6 +367,16 @@ cleanly. Compiles and worker tests overlapped part of the hour. This result
 establishes neither a leak nor a lasting plateau. Repeat through four and
 eight hours with the full application and its helper.
 
+The six integrated preview runs still used more cycles after normalizing for
+elapsed time. All six ended before the first minute of chart history filled.
+In the one-hour run, private memory was flat in 67 of the last 100 intervals.
+It increased 512 KiB from 35:00 to 37:30, then fell 24 KiB through minute 60.
+Three persistent threads accounted for 99.76% of the one-hour CPU delta after warmup.
+The preview entry point, table rendering, chart drawing, Toolhelp scan and
+reader scheduling excerpts matched across revisions. Compare reader wake timing,
+heap and render costs separately
+with fixed and changing catalogs. No cause or sustained leak is established.
+
 #### Automation and storage failures
 
 In a disposable #132 test build, set both visibility callbacks in `idle_profile.rs`
@@ -270,11 +402,11 @@ denial. It cannot establish the cost of native filesystem failure in the tray.
 **All CPU Limiter numbers in this section measure controlled dispatch failure.**
 The controller stub returns `benchmark stop` on entry, before mutation. The timing
 and heap measurements cover that failure path. Successful application, retention
-and withdrawal require a separate reconciliation fixture.
+and withdrawal use the [separate reconciliation fixture](#successful-cpu-limiter-reconciliation).
 
 The release test harness disabled LTO and used 16 codegen units. Run `catalog.py`
-with the three revisions in table order and `--check` first. For each revision the
-18 cases with three untimed passes yielded 22,424 identical ordered controller
+with `070f534031`, `e4c1f818f3` and `bf2c6cb2fe` in that order and `--check` first.
+For each revision the 18 cases with three untimed passes yielded 22,424 identical ordered controller
 requests (SHA-256 `2fc7c26d53b021e7801f891720bf7d3e11750dfcf94b6f1aed7b5db795b5cd32`).
 Each request matched the expected PID, creation time, operation and value. Supply
 session IDs, use name rules and disable visibility checks. The original export
@@ -361,6 +493,44 @@ Vector growth accounted for 88.74% of the full-pass increase. UTF-8 checks
 allocated nothing. Request counts fell by 64 and 2,060 respectively. Evaluate
 sparse and empty selections before reserving capacity. These counters do not
 measure elapsed time, native costs or full-shell memory growth.
+
+#### Successful CPU Limiter reconciliation
+
+The new [catalog replay](../benchmark/README.md#cpu-limiter-reconciliation)
+intercepts target operations. The controller uses a simulated job platform and
+no duty worker. Its local event still uses Windows. The untimed debug run covered
+24 cases at each of the original, intermediate and earlier integrated revisions.
+All 44,830 ordered records per revision matched SHA-256
+`c72b7e3226c38e5601eda0f4b51efd728bf53002b1ba7506dda80c78add507ac`.
+Both ownership maps matched after admission, retention and generation replacement.
+The six success cases verified 3,206 assignments, 6,394 retained jobs, six old
+generation releases and 3,200 final shutdown releases. No native targets were
+opened or changed. Live duty cycling, fallback and recovery need separate tests.
+
+Run the same three optimized exports with LTO off, 16 codegen units, no counters
+for allocation or request recording, `--mode limiter-success --mode limiter
+--rounds 6 --warmups 0 --passes 300 --order alternate`. This includes initial
+admission and one generation change every third pass. Shutdown is outside timing.
+All six launch orders covered 100, 500 and 1,000 rows with one and 16 rules.
+The table reports launch medians at 1,000 rows and 16 rules. Each percentage is
+the median of paired changes versus the original.
+
+| Outcome | Metric | Original | Intermediate | Integrated | Paired change |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Success | Mean CPU ms | 24.271 | 24.896 | 24.063 | −0.56% |
+| Success | Million thread cycles | 64.73 | 66.32 | 64.27 | −1.02% |
+| Success | Elapsed P95 ms | 29.846 | 30.540 | 30.132 | −0.85% |
+| Success | Elapsed P99 ms | 34.706 | 39.690 | 37.413 | +4.25% |
+| Controlled dispatch failure | Mean CPU ms | 5.000 | 4.766 | 4.896 | −1.53% |
+| Controlled dispatch failure | Elapsed P95 ms | 7.914 | 7.166 | 7.352 | −6.25% |
+
+Of 64,800 passes, 45,003 returned a zero CPU-time delta at timer granularity.
+Evaluate means over launches alongside cycles. Keep the 5% investigation threshold.
+With one rule at 1,000 rows, success P99 rose 8.42% against the original
+(interquartile range −18.19% to +28.50%, three of six pairs above 5%). At
+500 rows and 16 rules the failure P95 rose 5.80% against the intermediate.
+Neither comparison establishes a sustained shift. These measurements exclude
+the earlier failure fixture's worker creation.
 
 ### Uninstrumented Windows application
 
@@ -542,11 +712,12 @@ those columns can give a different sign from the median of the paired changes.
 
 - Confirm elevated cancellation during a real session end and fault handling for failed
   stop, failed lease clear, mismatch, restart and competing capture. Keep unconfirmed
-  cleanup explicit. Use an isolated Windows test session.
+  cleanup explicit. Verify durable warning delivery under file contention in
+  an isolated Windows test session.
 - Repeat [foreground and accessibility checks](https://github.com/TatshSiow/Winderust/issues/76)
   with narrow and wide layouts, Search open and closed, keyboard navigation and overflowing
   tabs. Keep the localized workaround under review during CPUI upgrades.
-- Run each checkpoint in the full shell on AC and battery. Capture cold and warm
+- Repeat matched full-shell runs on AC and battery. Capture cold and warm
   startup, first usable data, input latency, owned restoration and clean exit. Match
   foreground time and process populations. Keep untraced controls alongside traces.
 - Follow one process through 30 minutes, one, four and eight hours. Cover Dashboard,
