@@ -1,0 +1,561 @@
+# Restructuring and M9 certification review
+
+## Decision
+
+The approved M8 integration retired all tracked dependency findings. Keep one Windows
+executable with nine logical owners. A clean inventory establishes the dependency checkpoint.
+Behavioral, recovery and performance certification remain separate release decisions.
+
+**Hold release promotion.** [Integrated dev at 1eea91bdf0](https://github.com/TatshSiow/Winderust/commit/1eea91bdf0313bf4b9b65e1c83d68acb65e6c8d4)
+includes the worker and recovery tests. Of 24 scenarios, 23 pass at their stated
+scope. R2 records the limit of single-owner recovery. L2 still lacks a real elevated
+session end and the diagnostic writer can lose records. See the
+[acceptance register](restructuring-acceptance.md). Keep CPUI and cpui-test on 0.3.0
+for the performance comparison.
+
+| Checkpoint | Distinct | Locations | Forbidden directions | Mutually reachable pairs | Retired |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Approved source](../scripts/architecture/reviewed-base.txt) | 3,072 | 3,497 | 32 | 36 | 0% |
+| [Workspace, #120](https://github.com/TatshSiow/Winderust/pull/120) | 171 | 198 | 5 | 0 | 94.43% |
+| [Privileged commands, #125](https://github.com/TatshSiow/Winderust/commit/1a421b500bf78a157e8d7cd74a9ea13db2de40c4) | 62 | 68 | 4 | 0 | 97.98% |
+| [M8, #130](https://github.com/TatshSiow/Winderust/commit/f38dac22ef961bc287bccca9f6e698221a09e055) | 0 | 0 | 0 | 0 | 100% |
+
+## Actual logical graph
+
+The union across the eight Windows configurations contains 25 distinct component edges.
+Each row lists the destinations referenced by its source. Read top to bottom for one
+topological order. See the [physical review](physical-architecture.md) for mixed directories,
+visibility limits and the distinction between physical imports and logical cycles.
+
+| Source | Direct destinations |
+| --- | --- |
+| Host | Desktop, App, Runtime, Control, Winread, Model |
+| Desktop | App, Model |
+| App | Runtime, Policy, Winread, Observe, Model |
+| Runtime | Control, Policy, Winread, Observe, Model |
+| Control | Winread, Model |
+| Winread | Observe, Model |
+| Policy | Observe, Model |
+| Observe | Model |
+| Model | None |
+
+[Development checks](development.md#architecture-checks) compare every candidate with zero,
+the original ceiling and verified CI checkpoints. Keep feature-conditional code, tests,
+re-exports and native writers inside their ownership boundaries. The checkpoint applies
+to rollback too. Repair behavior through the current owner and repeat the affected cases.
+Preserve the original approved source and progress denominator.
+
+## Integration and behavioral evidence
+
+Each PR was refreshed against its predecessor. Both recovery subprocess suites,
+the three session and visibility traces, package and ownership checks passed in each run.
+The comparison used separate Cargo targets for the independent and combined builds.
+
+| PR | Integrated dev | Default | All features | Checker | Evidence |
+| --- | --- | ---: | ---: | ---: | --- |
+| [#126](https://github.com/TatshSiow/Winderust/pull/126) | [1963986dfd](https://github.com/TatshSiow/Winderust/commit/1963986dfd04722bd9b7b13990669c49334073aa) | 2038 | 2052 | 31 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/50728316749) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/50728316749/artifacts/17407787942) |
+| [#127](https://github.com/TatshSiow/Winderust/pull/127) | [d9f81c9074](https://github.com/TatshSiow/Winderust/commit/d9f81c907468d08f9bb80ca433c85fc132bc22e8) | 2042 | 2056 | 31 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/50729833995) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/50729833995/artifacts/17408069221) |
+| [#128](https://github.com/TatshSiow/Winderust/pull/128) | [8d1e462811](https://github.com/TatshSiow/Winderust/commit/8d1e46281193c0e210dad01c3ef65e1b5feacd0a) | 2046 | 2060 | 31 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/50731363606) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/50731363606/artifacts/17408778439) |
+| [#129](https://github.com/TatshSiow/Winderust/pull/129) | [59a790266d](https://github.com/TatshSiow/Winderust/commit/59a790266dbd49a3b461fc15279b24b0dffaebb1) | 2048 | 2062 | 31 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/50732852018) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/50732852018/artifacts/17408499911) |
+| [#130](https://github.com/TatshSiow/Winderust/pull/130) | [f38dac22ef](https://github.com/TatshSiow/Winderust/commit/f38dac22ef961bc287bccca9f6e698221a09e055) | 2050 | 2064 | 32 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/50735831203) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/50735831203/artifacts/17410992045) |
+| [#131](https://github.com/TatshSiow/Winderust/pull/131) | [76b493829a](https://github.com/TatshSiow/Winderust/commit/76b493829a2437b1a6d7f3c4f65abdfe1418a435) | 2051 | 2065 | 32 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/50760857782) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/50760857782/artifacts/17421565570) |
+| [#132](https://github.com/TatshSiow/Winderust/pull/132) | [bf2c6cb2fe](https://github.com/TatshSiow/Winderust/commit/bf2c6cb2fec4fcec7fb2b730328bb9b7494775ec) | 2053 | 2067 | 32 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/50764344745) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/50764344745/artifacts/17423030825) |
+
+The recovery suites ran 15 cases each through #131 and 16 each from #132. The
+[refreshed #136 check](https://github.com/TatshSiow/Winderust/actions/runs/50766402531)
+and [branch run](https://github.com/TatshSiow/Winderust/actions/runs/50766390980) used
+`450c1c3ac6` on #132. All 33 checker tests passed with the permanent zero gate.
+Both runs matched the 21 local inventory tables for the current, integrated and
+original sources. The check found zero forbidden edges, cycles or duplicate tracked
+owners. The production sources and lockfile matched #132.
+
+The reviewed #130 head and integrated dev share Git tree `2d732ff2c398b1847d776649bde784bf916b30fa`.
+All seven inventory tables matched the local run for each of the current, previous and
+approved sources. The checker reported no duplicate tracked owners. The default local
+check and the explicit comparison against #125 both rejected two reinstated Host imports
+in a disposable copy with the proposed permanent gate. Removing them restored a clean run.
+
+The [synchronized branch](https://github.com/TatshSiow/Winderust/actions/runs/50737371646) passed on the identical source tree.
+For the results and limits of each scenario see the [24-case register](restructuring-acceptance.md).
+The compiler isolation trial only covers the Process List choices. Raw Windows references can
+still compile within the single package. Keep CI, live authorization and mutation ownership
+checks in place.
+
+### Scope of the behavioral checks
+
+- [Integrated #138](https://github.com/TatshSiow/Winderust/actions/runs/51214578454)
+  and [integrated #139](https://github.com/TatshSiow/Winderust/actions/runs/51218569235)
+  repeated the Windows suites. On `0d4bacea66` the active-worker case also passed
+  13 local all-feature runs. Both shutdown callers agreed after closing intake,
+  draining queued commands and returning the action log. The test exercises active
+  scans and an injected failure. It does not order every wake under contention.
+
+- The combined tree passed the local all-feature run and a focused rerun of 212 tests
+  covering both languages, input, lifecycle and command boundaries. Four ignored tests in
+  the focused filter were outside its automatic count. On disposable Windows children the
+  seven requested readings matched separate Immediate Action checks with uniform and mixed
+  thread priorities. Both priority withdrawal orders, the sibling handoff, bulk trim and
+  Stop Tree with due and pending deadlines passed. These checks do not authorize mutations
+  from display data.
+- The compiler trials at `08791224` had 14 positive runs and 18 intentional compiler
+  errors. The choice view, command boundary, dependency declarations and tested labels
+  match the integrated tree. The W3 temporary bilingual column touched six files and
+  performed one open and one read only when shown. P1 compared 518,400 decisions against
+  `1c7a7b89b78d77314d99bbc5e11c1b6ac1b2adec`. The integrated W3 trial passed 48 focused tests
+  including English and repeated the extension check in Traditional Chinese. P1's trace
+  matched the reference byte for byte (SHA-256 prefix `86214e795862`). Each used an
+  isolated test target, with dependency optimization disabled for the functional replay.
+- In a disposable instrumented copy, both runs of
+  `shutdown_during_sampling_rejects_late_callbacks_and_taken_command` recorded 46 markers.
+  Shutdown arrived during bottleneck sampling. The taken command was rejected. The worker
+  reached the placement check, observation updates, release retries, publication and wait
+  before shutdown cleanup. With an unavailable session and a configured By Running App
+  rule, the power check replaced the ordinary decision clear. The other markers kept their
+  order. These are entry markers, including paths for disabled features. They do not show
+  that every feature was active or that Windows calls completed.
+- [#131](https://github.com/TatshSiow/Winderust/pull/131) reproduces session end after a
+  successful handoff. Before the fix the diagnostic sink was empty at the simulated Host
+  flush boundary. The delayed failure arrived later. The fix reports unconfirmed cleanup
+  synchronously to the sink while the worker keeps the result. It passed 35 focused cases
+  and five extra repetitions. The test drops the workspace after the callback. It does
+  not force a Windows logoff, exercise disk failure or guarantee delivery to disk.
+- A separate Windows subprocess probe on `0d4bacea66` simulated the same session
+  end with the real Host writer. In three pending and three delayed-failure runs
+  the log contained `interrupt_timing.capture.finish_unconfirmed` before
+  `application.exit.completed`. With an exclusive file lock, all three runs lost
+  both records even though `finish()` returned. Reopening the file did not replay
+  them. A later failure can be written only while a writer is available. The
+  bounded flush has no durable acknowledgement. Keep L2 open.
+- [#132](https://github.com/TatshSiow/Winderust/pull/132) includes the second committed
+  transition back to the original plan during an outage. It injects a broken acknowledgement
+  after the watchdog accepts Begin or Commit on a real pipe. Both cases blocked further
+  commands and retained a journal obligation. With a failed Begin reply the child stayed
+  at baseline. With a failed Commit reply the verified change was recovered.
+- All 16 expanded subprocess cases ran on the local machine without unsupported skips.
+  Single-owner loss restored the original CPU Set selection (none) and affinity `0xff`.
+  With the parent blocked, killing the helper and then the parent left CPU Set 256 or
+  affinity `0x1` in the surviving child. The priority case retained Idle. This deliberately
+  removes both opportunities for recovery. It does not simulate exact simultaneous timing.
+
+### Recovery after owner loss
+
+On #132, standalone and all-feature subprocess runs used `--show-output`. Each
+reported three CPU Set and three affinity readbacks, with no unsupported messages.
+A green test total alone can hide unsupported native operations. The integrated
+[#139 fixture](https://github.com/TatshSiow/Winderust/pull/139) labels each operation
+and exit combination. Both [integrated suites](https://github.com/TatshSiow/Winderust/actions/runs/51218569235)
+verified all 16 combinations. A single-processor control exercised both a completely
+skipped operation and a mixed result within one test. Strict mode rejected both.
+Require all 16 distinct scenario and exit markers per suite. A strict failure can
+end a test before its next subcase. Count missing markers as unexecuted.
+
+When both owners die, the in-memory journal and original values disappear with them.
+Leave surviving processes untouched on the next launch. Even if PID, creation time
+and executable match, a value equal to the old request may reflect an intervening
+external change. A safe redesign would need a protected durable record of the original
+value, intended write and acknowledgement state, one recovery owner, stale-record
+rejection and independent live authorization. Refuse replay when ownership or later
+changes cannot be established. This decision adds no service or permanent watchdog.
+Existing managed-plan cleanup retains its own identification and safety rules.
+
+### Elevated Windows evidence at #130
+
+The disposable native probes used `f38dac22ef` with test-only instrumentation.
+The capture fixture directed the supervisor to the unmodified release executable. Probe
+results describe this Windows 11 machine only.
+
+| Fixture | Observed result | Limit |
+| --- | --- | --- |
+| TCP and audio | Both IPv4 and IPv6 loopback recorded 16,384 bytes in and out. Silent playback read inactive, active, inactive. | Local connections and one audio session |
+| Executable identity | Case variants of one file matched locally and via the localhost administrative share. The same spellings in an NTFS case-sensitive directory with distinct files compared unequal. | No remote server, share outage or cross-domain access |
+| Inactive tuning | The energy preference round trip passed. The active plan and plan list matched afterward. | One disposable plan |
+| Launch priority | The first attempt stopped before registration because the fixture directory was missing. With a private target directory, the selected path, same-name control and removal checks passed. No new fixture keys remained. | Disposable executables only |
+| Interrupt Timing | Cancelled at 1,330 ms. The shortened two-second deadline timed out at 2,244 ms. Restart completed at 5,319 ms. A competing lease was refused in each run. The lease cleared and no trace remained. | A separate worker ran live. Failed stop, failed clear and lease mismatch used simulated faults. |
+
+## Measurement boundaries
+
+Use the [performance contract](performance.md) and retain the 5% investigation threshold.
+The comparison revision `1a421b500bf78a157e8d7cd74a9ea13db2de40c4` predates the final five
+M8 merges. The earlier application and settings comparisons below have different
+references. Use only the three checkpoints in the next section for the M9 comparison.
+
+### Three M9 checkpoints
+
+Use the [benchmark tools at bd60a7c102](https://github.com/TatshSiow/Winderust/tree/bd60a7c1021a6098e700c4d41127ffda8d16d851/benchmark).
+The integrated build is the candidate under review. Repeat affected measurements if
+the final product sources or dependencies change. All three builds used CPUI 0.3.0,
+Rust 1.99.1 x64 MSVC and separate targets on Windows 11 Home 10.0.26300, Intel Core
+5 210H, Balanced, AC. Use `cargo build --release --locked -p winderust --bin winderust`
+for the application. Hashes below identify the local binaries.
+
+| Checkpoint | Git revision | Application SHA-256 prefix |
+| --- | --- | --- |
+| Original | `070f534031b329ceec1c1e00f72d4f590b7866c3` | `0947a99f5a43` |
+| Intermediate | `e4c1f818f38ef2a000da74a4a5eb0722b015c568` | `516753744adc` |
+| Integrated | `bf2c6cb2fec4fcec7fb2b730328bb9b7494775ec` | `d62694034bbc` |
+
+#### Read-only Dashboard and Process List
+
+The same `--cpui-preview` entry point on all three revisions opens a 1,040 by 700
+window with two live readers. It bypasses the full shell, tray, automation and helper.
+Use isolated copies with the same English system-theme settings (`b764391ba4cc`).
+The desktop was locked. Windows reported a visible, non-minimized background window.
+These conditions cannot verify foreground responsiveness or tray behavior.
+
+Run all six permutations of the three builds once each. Check binary and settings
+hashes before every launch. Detect the process's CPUI window by polling every
+10 ms. Wait six seconds, sample at 0, 10, 20 and 30 seconds, then request close
+and wait for exit. Leave two seconds between runs. All 18 exited with code zero.
+Window time measures warm window detection, without testing usable data or input.
+The table gives medians and ranges over six launches per build. Memory is the
+change during the 30-second observation.
+
+| Build | Window ms | Exit ms | CPU ms | Million cycles | Private MiB | Working set MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original | 59.6 (54.1–66.7) | 15.9 (15.5–17.4) | 273 (78–359) | 670 (655–685) | +0.64 | +0.65 |
+| Intermediate | 64.2 (58.3–67.8) | 15.9 (14.5–17.4) | 227 (156–422) | 675 (671–679) | +0.62 | +0.68 |
+| Integrated | 63.3 (55.6–70.0) | 16.3 (15.0–19.2) | 219 (63–422) | 691 (675–692) | +0.67 | +0.57 |
+
+The integrated build used more cycles in every paired run. The median paired
+increase was 2.66% over the original and 1.87% over the intermediate. Individual
+CPU-time changes against the original ranged from −83% to +440%. Keep CPU
+efficiency open. Window detection against the original (+9.91% paired) and
+exit against the intermediate (+6.76%) warrant a finer timing probe. The
+window median difference was smaller than one poll interval. All six original
+and integrated periods gained two handles. No GDI or USER endpoint count grew.
+
+After six seconds of warmup, sample one integrated process every 30 seconds.
+All 121 samples arrived within 17 ms of schedule. Each row shows the endpoint
+and CPU time and cycles since the preceding row. Memory is in MiB.
+
+| Minutes | Private | Working set | Handles | Threads | CPU seconds | Billion cycles |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 12.86 | 33.86 | 383 | 17 | — | — |
+| 15 | 15.27 | 36.96 | 371 | 10 | 8.250 | 22.685 |
+| 30 | 15.34 | 36.99 | 371 | 10 | 8.297 | 21.806 |
+| 45 | 15.79 | 37.29 | 371 | 10 | 7.875 | 21.304 |
+| 60 | 15.87 | 37.44 | 371 | 10 | 7.844 | 20.997 |
+
+Private memory rose 3.01 MiB. The first 15 minutes accounted for 2.41 MiB.
+The next quarter looked flat, then memory rose again. The last half hour
+added 0.53 MiB. Sampled handles ranged from 371 to 385, with 371 at every
+sample from minute eight onward. Threads ranged from 9 to 17, GDI objects
+held at 16 and USER objects varied between 21 and 22. The process exited
+cleanly. Compiles and worker tests overlapped part of the hour. This result
+establishes neither a leak nor a lasting plateau. Repeat through four and
+eight hours with the full application and its helper.
+
+#### Automation and storage failures
+
+In a disposable #132 test build, set both visibility callbacks in `idle_profile.rs`
+to hidden and extend both 5,500 ms intervals to 1,800,000 ms. Keep the supplied AC
+observation and watcher coverage. After warmup, the disabled case admitted no worker
+and recorded zero passes, wakes or scans. One read-only Instance Limits rule for an
+absent executable produced 1,782 passes, 1,815 wakes and 1,782 scans in 30 minutes.
+Both lifecycle checks passed. The cases ran concurrently in a test process
+with the retry fixture. These counts cover the automation loop only.
+
+In `parked_exclusion_save_backs_off_on_one_worker_and_recovers`, replace the test
+clock advance with a wait for the worker callback, bounded by the interval plus
+ten seconds. Keep the injected save denial for 15 attempts. One worker delivered
+the callbacks after 5, 10, 20, 40, 80 and 160 seconds and nine more at the
+300-second cap. The last callback arrived 3,015.112 seconds after the start.
+No deadline fired early. Observed lateness ranged from 0 to 13 ms. After the
+denial cleared the editor persisted both exclusions to a temporary file, retired
+the retry and shut down cleanly. This measures real deadlines under simulated
+denial. It cannot establish the cost of native filesystem failure in the tray.
+
+#### Matched synthetic catalogs
+
+**All CPU Limiter numbers in this section measure controlled dispatch failure.**
+The controller stub returns `benchmark stop` on entry, before mutation. The timing
+and heap measurements cover that failure path. Successful application, retention
+and withdrawal require a separate reconciliation fixture.
+
+The release test harness disabled LTO and used 16 codegen units. Run `catalog.py`
+with the three revisions in table order and `--check` first. For each revision the
+18 cases with three untimed passes yielded 22,424 identical ordered controller
+requests (SHA-256 `2fc7c26d53b021e7801f891720bf7d3e11750dfcf94b6f1aed7b5db795b5cd32`).
+Each request matched the expected PID, creation time, operation and value. Supply
+session IDs, use name rules and disable visibility checks. The original export
+lacks the later path callbacks. This covers neither path fallback nor live writes.
+
+Reuse timing binaries `f9947fdfa71c`, `3650e85f4165` and `7b3671f54157` in table
+order, without allocation or telemetry instrumentation. Rotate through all six
+launch orders. For the first series use `--rounds 12 --warmups 20 --passes 200
+--order alternate`. For the repeat use `--rounds 6 --warmups 40 --passes 400
+--order shuffle --seed 139`. Each series includes 129,600 passes across 100,
+500 and 1,000 rows. Compare whole launches with the same case order. Use mean
+process CPU and thread cycles per pass and nearest-rank elapsed percentiles
+per launch. The controller stops before native mutation.
+
+The table shows the 1,000-row, 16-rule cases. Times are in milliseconds.
+The three absolute P95 columns are medians across launches. Percentages are
+medians of paired changes from the original to the integrated build. Negative
+values mean less work or lower latency within that workload.
+
+| Order | Workload | Original P95 | Intermediate P95 | Integrated P95 | CPU | Cycles | P95 | P99 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Alternating | Thread Priority | 2.340 | 2.302 | 2.209 | −3.33% | −4.63% | −5.31% | −6.81% |
+| Alternating | Focus change | 3.769 | 3.299 | 2.887 | −21.28% | −20.82% | −16.14% | −17.95% |
+| Alternating | CPU Limiter failure | 6.271 | 6.596 | 6.042 | −2.74% | −3.30% | −3.84% | −4.02% |
+| Shuffled | Thread Priority | 4.885 | 4.970 | 4.710 | −5.99% | −5.89% | −4.19% | −4.45% |
+| Shuffled | Focus change | 5.073 | 4.456 | 4.252 | −16.77% | −17.53% | −17.10% | −18.06% |
+| Shuffled | CPU Limiter failure | 8.297 | 9.024 | 7.961 | −2.88% | −2.95% | −2.98% | −4.51% |
+
+None of the 18 paired case medians crossed +5% for CPU or P95 against either
+reference. CPU time did not advance on 118,405 and 117,352 individual passes
+respectively. All case totals registered CPU time. At 100 rows with 16 rules,
+Thread Priority P95 changed by +0.07% in the first series, with five of 12 pairs
+above +5% and an interquartile range of −5.04% to +6.82%. The repeat gave −2.10%,
+with one of six above +5%.
+
+Absolute tails remain sensitive to the workload. In the alternating series, the
+candidate's 500-row, 16-rule focus pass had a P95 of 1.02–1.05 ms in five of six
+runs starting before 1.5 seconds, with one at 2.78 ms. The six runs starting after 3.5
+seconds gave 2.13–2.62 ms. Times are relative to the start of the catalog loop.
+The repeat changes both order and duration. It cannot isolate scheduling,
+frequency, elapsed time or the application as the cause. Keep the 5% threshold
+and repeat with controlled Windows traces and untraced launches.
+
+#### Catalog allocations
+
+Rebuild separately with `--heap --rounds 6 --warmups 20 --passes 20 --order alternate`.
+The three binaries were `c421ad702131`, `da4010a7a542` and `2b5fea13be97`. Each
+case has 120 measured passes per revision. The table gives the 1,000-row,
+16-rule cases. Each cell lists original / intermediate / integrated. Count
+successful Rust allocations and resizes during dispatch. A resize counts its
+new size. Peak live bytes include existing allocations across the test process.
+The fixture constructs the supplied catalog outside the dispatch interval.
+
+| Workload | Requests per pass | Cumulative requested bytes per pass | Peak live requested bytes |
+| --- | ---: | ---: | ---: |
+| Thread Priority | 6,441 / 7,377 / 6,377 | 885,924 / 1,077,332 / 1,033,332 | 1,276,969 / 1,072,593 / 1,072,601 |
+| Focus change | 6,441 / 5,381 / 4,381 | 885,924 / 1,020,446 / 976,446 | 1,276,969 / 1,072,593 / 1,072,601 |
+| CPU Limiter failure | 13,432 / 13,432 / 11,432 | 1,206,486 / 1,206,486 / 1,118,486 | 1,384,391 / 1,384,423 / 1,384,431 |
+
+The table uses the highest observed peak. Reversing case order lowered the
+integrated CPU Limiter peak to 1,183,077 bytes with identical request counts
+and cumulative bytes. Thread Priority and focus changes used 16.00% fewer peak
+live bytes than the original, yet requested 16.64% and 10.22% more cumulative
+bytes respectively. This increase was present at all three sizes. CPU Limiter
+requested 7.29% fewer bytes at 1,000 rows on controlled dispatch failure.
+
+#### Thread Priority allocation attribution
+
+Separate release exports of `070f534031` and `bf2c6cb2fe` counted requested bytes
+by construction stage, charging a reallocation at its full new size. Both launch
+orders used 20 warmups and 20 recorded passes for each size, full or focus-only,
+with zero or 16 nonmatching rules. All 960 passes matched the independent heap
+controls. The 1,000-row changes per pass were as follows.
+
+| Stage | Full pass, bytes | Focus only, bytes |
+| --- | ---: | ---: |
+| Candidate vector growth, nine requests from 256 to 65,536 bytes | +130,816 | +130,816 |
+| Ordered map construction, 167 requests down to 94 | +16,592 | +16,592 |
+| Temporary candidate paths and in-place key folding | +44,000 − 44,000 | +44,000 − 44,000 |
+| Avoided claim copies for unchanged rows | 0 | −56,886 |
+| Total | +147,408 | +90,522 |
+
+Vector growth accounted for 88.74% of the full-pass increase. UTF-8 checks
+allocated nothing. Request counts fell by 64 and 2,060 respectively. Evaluate
+sparse and empty selections before reserving capacity. These counters do not
+measure elapsed time, native costs or full-shell memory growth.
+
+### Uninstrumented Windows application
+
+The locked default release binaries had SHA-256 prefixes `9fd84dcbd0bb` (before, #125)
+and `0786f28fe14d` (after, #130). The portable settings fixture `b764391ba4cc`
+used English, the system theme, tray support and disabled automation, startup registration
+and update checks. Only the start-minimized flag varied. Windows 11 Home 10.0.26300,
+Intel Core 5 210H, Balanced and Rust 1.99.1 x64 MSVC were common to both builds.
+
+For each power source, take a 60-second control with neither process running. Launch
+before, after, after, before twice. Start the first two short trials in the tray and the
+next two visible. Start each long trial in the tray, sample after eight seconds, restore
+via the tray callback and repeat for Dashboard. Confirm Exit through UI Automation.
+Wait for the application and its recovery helper to exit. Finish with a second control.
+A preliminary AC sequence lost foreground before a hide request. Exclude that partial
+sequence and use start-to-tray in both completed series.
+
+Startup and shutdown times are milliseconds. Report median (range) for three startup-to-tray
+observations, three tray restores and four exits per build per source. Each initially visible
+launch has one observation. Startup ends at the tray host window or visible main window.
+Restore ends at visibility and exit at application termination after confirmation. Window
+polling uses 25 ms steps. File hashes were read before launch. These are warm launches.
+Cold startup, first usable data and input latency require other probes.
+
+| Supply | Build | Tray host | Initially visible | Restore | Exit |
+| --- | --- | ---: | ---: | ---: | ---: |
+| AC | before | 118.7 (65.4–121.8) | 102.7 | 46.1 (33.4–102.5) | 32.1 (30.4–53.1) |
+| AC | after | 100.4 (68.2–105.2) | 128.5 | 32.3 (30.6–38.4) | 32.1 (31.3–56.1) |
+| Battery | before | 156.6 (112.6–205.1) | 138.6 | 59.3 (46.9–61.1) | 70.7 (62.5–73.9) |
+| Battery | after | 155.3 (123.1–158.2) | 188.4 | 33.1 (32.6–42.4) | 55.1 (54.1–55.5) |
+
+Each pair below gives both 150-second periods in launch order. Sample every 15 seconds
+including both endpoints. CPU and cycles are application process deltas. Memory is net
+change in MiB. Context switches per second include only thread IDs observed at both ends.
+They omit retired and new threads. FG counts foreground observations out of 11. Package
+watts use the change in the Windows RAPL package energy counter divided by its own elapsed
+time. Package load includes other processes, drivers and the sampler. CI status checks also
+ran during part of the AC series.
+
+| Supply | Build | Phase | CPU ms | M cycles | Δ Private | Δ Working set | Δ Handles | Switches/s | Package W | FG |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| AC | before | tray | 0.0 / 0.0 | 3.88 / 3.60 | -0.26 / -0.27 | -0.11 / -0.12 | -12 / -12 | 0.0 / 0.0 | 37.01 / 39.71 | 0 / 0 |
+| AC | before | dashboard | 2734.4 / 3359.4 | 7518.57 / 8940.58 | 1.72 / 2.67 | 2.30 / 2.95 | 4 / 4 | 161.3 / 168.3 | 37.40 / 39.35 | 11 / 11 |
+| AC | after | tray | 0.0 / 0.0 | 3.83 / 4.50 | -0.25 / -0.26 | -0.12 / -0.12 | -12 / -12 | 0.0 / 0.0 | 37.12 / 37.94 | 0 / 0 |
+| AC | after | dashboard | 3109.4 / 3140.6 | 8244.53 / 8445.09 | 2.54 / 1.86 | 3.04 / 2.90 | 4 / 4 | 173.1 / 189.9 | 38.32 / 39.59 | 0 / 4 |
+| Battery | before | tray | 0.0 / 0.0 | 8.23 / 7.06 | -0.26 / -0.26 | -0.11 / -0.11 | -12 / -12 | 0.0 / 0.0 | 9.49 / 8.76 | 0 / 0 |
+| Battery | before | dashboard | 4375.0 / 6593.8 | 12530.66 / 17557.84 | 3.16 / 2.04 | 3.67 / 2.72 | 2 / 4 | 182.9 / 235.1 | 10.71 / 10.96 | 10 / 0 |
+| Battery | after | tray | 0.0 / 0.0 | 8.35 / 6.36 | -0.26 / -0.25 | -0.12 / -0.11 | -12 / -12 | 0.0 / 0.0 | 14.81 / 8.13 | 0 / 0 |
+| Battery | after | dashboard | 4312.5 / 4453.1 | 11915.88 / 12301.45 | 2.39 / 2.34 | 3.00 / 2.79 | 4 / 4 | 174.2 / 191.6 | 9.68 / 8.28 | 11 / 11 |
+
+All 16 application exits and 16 helper exits returned zero. A reported zero CPU delta
+in the tray is below the process-time counter's resolution. Each interval still accumulated
+3.60–8.35 million cycles. Twelve threads persisted per tray sample pair and eight retired.
+The endpoint comparison omits transient threads. It cannot certify zero wakes or draws.
+The recovery helper accumulated 1.13–10.29 million cycles per period. It recorded 31.25 ms
+of CPU in one candidate tray period on each supply and zero measured milliseconds elsewhere.
+Trace that activity before drawing conclusions about idle cost.
+
+An isolated non-elevated helper from the #132 test branch (`ab06d380fc` with
+test-only support markers) received no commands. Its production pipe loop ran for
+560 seconds after initialization. The test omitted the diagnostics writer and plan
+cleanup. On AC, the four successive intervals of 155.0, 169.5, 168.5 and 67.0 seconds
+accumulated 2.54, 4.35, 1.63 and 0 million cycles. Only the second interval advanced
+the CPU clock, by 15.625 ms. Eight transient threads accounted for all 8,512,624
+cycles. Two appeared near process age 300 seconds and exited near 402 seconds. The
+two persistent threads showed no additional cycles or observed switch delta. The
+process ended with two threads and 203 handles, down from six and 204.
+
+Other builds were running. The switch snapshots missed one intermediate sample
+and cannot count every short-lived thread. The helper blocks on pipe input while
+idle. Check thread creation stacks and retirement in a production trace before
+attributing the work to a specific library, Windows or a periodic timer.
+
+Visible private memory grew by 1.72–3.16 MiB over each period. All visible endpoints gained
+two to four handles. After integration, private memory ended at 18.10–18.33 MiB, working set at 43.49–43.62 MiB
+and handles at 436–439. The last memory sample was at or near the maximum. Follow up with longer
+continuous runs in one process and repeated transitions. AC Dashboard median CPU changed
+from 3,047 to 3,125 ms over 150 seconds. On battery one comparison window remained out of
+the foreground and consumed 6,594 ms. Foreground residency differed, including on AC.
+Two periods per build cannot establish a regression, improvement or sustained plateau.
+
+With both processes absent, initial and final package power was 37.28 and 38.80 W on AC and
+13.71 and 8.16 W on battery. Windows battery capacity fell from 56,617 to 41,647 reported
+units during the battery run (100% to 74%). Capacity deltas ranged from 851 to 1,942
+per 150-second period. The capacity unit flag could not be verified, so keep those values
+in device units. Controls drifted and package power overlapped. Neither measure isolates
+the energy attributable to Winderust.
+
+### Tuning and registry latency
+
+The [earlier settings comparison](https://github.com/TatshSiow/Winderust/pull/130) used two counterbalanced series with 192 matched child pairs after warmup on AC, with affinity mask `0x40` and fixed binaries `8a21928b17cf` and `1d0e879e6a62`. Each child contributed 100 timed windows per suite, each averaging 500 iterations. Pooled P99 ranks all 19,200 window averages per revision. The paired statistic gives equal weight to each pair's percentage change in its own P99. For CPU and cycles each child contributes one lifetime total, so pooled P99 is the second largest value.
+
+| Metric | Pooled P99 change | 95% paired bootstrap interval | Median paired change | Reference first / candidate first, pooled P99 |
+|---|---:|---:|---:|---:|
+| Tuning | +19.35% | +6.68 to +34.88% | +3.18% | +26.22 / +15.20% |
+| Registry | +10.20% | −0.68 to +36.11% | +0.83% | +16.27 / +7.09% |
+| Child cycles | +5.37% | +0.92 to +7.07% | +2.00% | +5.37 / +3.99% |
+| Child CPU time | +4.35% | −4.17 to +9.09% | 0.00% | +4.35 / −4.17% |
+
+Three pairs with the highest maximum child elapsed time contained 41 of the slowest 192 candidate tuning windows and 61 of the slowest 192 registry windows. Excluding those pairs on both sides for sensitivity alone leaves +12.45% tuning, +1.28% registry and +1.94% cycles. All headline estimates include every pair. Cycles rose in 169 pairs, exceeding 5% in 11.
+
+Tuning remains the main concern. Its P99 increase was +6.00% in series one and +23.57% in series two. Skipping the first ten windows per launch still leaves +17.03%. Measure per-stage elapsed time, thread cycles and scheduling in separate attribution runs with uninstrumented controls. Retain the 5% threshold. These synthetic results leave cause, production performance and energy open.
+
+The stored binaries came from `f77de2fce1618c44557bac632e1a0478ea0a91ce` and
+`4d894e05e33e855c43fd472711822fc4482d809a`. After removing the timing functions,
+all 561 and 568 source blobs respectively matched those revisions. These are
+earlier test builds. Each window repeats three fake-store cases 500 times.
+Native power-plan and registry calls are outside that workload.
+
+Tuning P50 rose 2.32% and P95 rose 4.39%. At the original P99 cutoff of 2,968.5 µs
+per window, 192 of 19,200 reference windows exceeded it across 92 launches. The
+candidate had 301 across 104. Dividing each window by its launch median left
+pooled P99 up 13.58% (paired bootstrap interval +3.26% to +23.81%). The median
+paired change in each launch's P99-to-median ratio was +0.62%. Slow windows
+cluster across launches and within them. Normalization alone cannot explain
+the tail. Separate setup and assertions from service calls, reverse suite order
+and include repeat builds of identical source to check sensitivity to code layout.
+
+The intervals use 5,000 whole-pair bootstrap draws stratified by series, half and launch
+order. Four-pair blocks preserving order give +8.47% to +31.89% for tuning. The two series
+share one machine. Extreme ranks for lifetime CPU and cycles are sensitive to single launches.
+The earlier Dashboard first-row P99 increase did not repeat with matched catalogs. Keep
+production reader scheduling unchanged while investigating total readiness.
+
+### Resource Thresholds catalog
+
+Use the [threshold workload](../benchmark/README.md) on AC with the two integrated
+sources above. Keep separate release test targets, LTO off and 16 codegen units.
+Use the same two verified binaries for timing runs (SHA-256 prefixes `8929d5d6160f`
+and `71d102a46785`). No heap or attribution counters ran. Check the ordered transcript
+outside timing. Native opens and actions are disabled. Filesystem aliases use disposable
+files. Treat these as selection and sampling costs for a synthetic catalog.
+
+Each workload and size has two series of eight pairs. Swap the starting revision between
+series, alternate launch order within a series and reverse catalog order every two pairs.
+Use 40 warmups and 1,000 passes for cached paths. For the other cases use 12 and 200.
+That gives 384 launches and 153,600 timed passes. For each pair compare the mean CPU time,
+mean thread cycles and within-launch latency percentiles. Values below are the medians
+of 16 paired percentage changes. Positive means more work or higher latency after #130.
+
+| Evidence | Rows | CPU % | Cycles % | P50 % | P95 % | P99 % |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| cached | 100 | +0.00 | +0.64 | +1.23 | -2.99 | -1.40 |
+| cached | 500 | -0.88 | -0.86 | -0.74 | -3.77 | -1.91 |
+| cached | 1000 | +0.43 | -0.18 | +0.69 | +0.17 | -1.33 |
+| fallback | 100 | +0.00 | +0.29 | -0.14 | +1.01 | -0.43 |
+| fallback | 500 | +0.00 | +1.04 | +0.64 | +3.02 | +6.31 |
+| fallback | 1000 | +0.00 | +0.33 | +0.35 | +0.06 | +1.03 |
+| mixed | 100 | +5.56 | +0.83 | +0.61 | +4.16 | -2.11 |
+| mixed | 500 | +0.00 | +0.03 | +0.10 | -0.53 | +0.95 |
+| mixed | 1000 | +1.67 | +0.53 | +0.44 | +0.47 | +0.91 |
+| unavailable | 100 | +0.00 | +0.26 | +0.62 | +0.62 | -2.83 |
+| unavailable | 500 | +0.00 | -0.99 | -0.31 | -2.66 | -4.19 |
+| unavailable | 1000 | +0.00 | -1.08 | -0.19 | -0.22 | -0.56 |
+
+CPU deltas had 15.625 ms resolution. Of 153,600 timed passes, 136,408 had a zero CPU delta.
+All launches registered CPU time. The mixed 100-row CPU result was +11.81% with the reference
+first and 0% in the reverse order. At 500 fallback rows the two series gave +7.11% and
++6.00% P99. At 1,000 unavailable rows, paired P95 changes had an interquartile range of
+−9.53% to +11.58%. Retain the individual series even when the combined median is close to zero.
+
+Repeat mixed, fallback and unavailable with 24 warmups and 400 passes each on the
+same binaries. Across the extra 288 launches (115,200 timed passes) the two threshold
+crossings did not repeat. Both runs used verified binaries and matched the ordered
+transcripts. Retain the 5% investigation threshold and the outstanding interactive profile.
+
+| Second run | Reference | Candidate | Median paired change [IQR] | Pairs above +5% |
+| --- | ---: | ---: | --- | ---: |
+| Mixed 100 CPU per pass | 625 µs | 625 µs | 0.00% [0.00, +1.47] | 4/16 |
+| Fallback 500 P99 | 3,538 µs | 3,551 µs | −0.42% [−2.83, +2.78] | 2/16 |
+| Unavailable 1,000 P95 | 2,887 µs | 2,893 µs | +0.32% [−1.84, +1.62] | 0/16 |
+| Unavailable 1,000 P99 | 3,052 µs | 3,103 µs | −0.02% [−4.61, +4.64] | 4/16 |
+
+The reference and candidate columns are separate medians of the launches. Subtracting
+those columns can give a different sign from the median of the paired changes.
+
+
+## What still blocks certification
+
+- Confirm elevated cancellation during a real session end and fault handling for failed
+  stop, failed lease clear, mismatch, restart and competing capture. Keep unconfirmed
+  cleanup explicit. Use an isolated Windows test session.
+- Repeat [foreground and accessibility checks](https://github.com/TatshSiow/Winderust/issues/76)
+  with narrow and wide layouts, Search open and closed, keyboard navigation and overflowing
+  tabs. Keep the localized workaround under review during CPUI upgrades.
+- Run each checkpoint in the full shell on AC and battery. Capture cold and warm
+  startup, first usable data, input latency, owned restoration and clean exit. Match
+  foreground time and process populations. Keep untraced controls alongside traces.
+- Follow one process through 30 minutes, one, four and eight hours. Cover Dashboard,
+  both Search states and widths, tray with automation off and on, repeated transitions,
+  minimal and full Process List columns, 1,000 rows, editor changes, policy activation
+  and withdrawal, transient and sustained storage failures. Compare the same state
+  after each transition. Track private bytes, working set, allocations, handles,
+  threads, GDI and USER objects, CPU, cycles, context switches, wakes, native queries
+  and measured energy. Repeat on representative additional hardware.
+- Investigate tuning, registry and cycle tails with per-stage timing and scheduling evidence.
+  Keep the sorted-vector experiment outside production. Record changes independently of the
+  architecture count. Require a separate acceptance review before any release promotion.
