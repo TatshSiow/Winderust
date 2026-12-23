@@ -135,6 +135,14 @@ After terminating the parent, the driver reads back the exact original CPU Set f
 cargo test --locked --features recovery-smoke --test recovery_smoke
 ```
 
+Check the `recovery-native` lines in both Windows test runs. Each names the scenario,
+exit mode and native result. `Verified` means the final readback matched the expected
+outcome. For `KillBoth`, that outcome is the surviving target retaining its changed
+state. `SkippedUnsupported` means the target lacks a usable CPU Set or affinity
+configuration. One test can run multiple scenarios, so test totals alone do not
+establish native coverage. For certification, set `$env:WINDERUST_REQUIRE_NATIVE_RECOVERY = '1'`
+in the test shell to fail on any such skip. Check that the full suite ran on Windows.
+
 The helper accepts journal entries for the exact identity of a disposable
 `System32\ping.exe` process. The priority scenarios admit Normal, Below Normal,
 and Idle. The CPU Sets scenario admits a clear from the captured singleton baseline. The harness exercises the
@@ -408,9 +416,8 @@ behavior separately. Review worker admission, ordering, cancellation, stalled wa
 panic recovery, callbacks during shutdown and confirmed joins independently. A replacement
 waits for confirmed completion.
 
-The M8 starting inventory has 504 findings. The counts group callers once, including
-tests. Track the 168 Desktop-to-Runtime calls across these slices without counting
-them again. Verify the graph after each slice.
+The M8 starting inventory had 504 findings. The counts group callers once, including
+tests. The 168 Desktop-to-Runtime calls were included in these totals.
 
 | Review scope | Desktop | Application | Host | Boundary to prove |
 | --- | ---: | ---: | ---: | --- |
@@ -428,20 +435,31 @@ any returning pair as a regression against the verified integration baseline.
 The next slice retired the other 66 Process List findings and 24 related uses of shared
 values and power queries. That left 371 findings and seven forbidden directions.
 
-The Workspace, tray and reader slice removed 200 findings, including all remaining
-Desktop dependencies on Runtime and Observation. Of the 171 remaining findings,
-106 link Application to Control. Desktop still reaches Policy (33), Windows readers
-(16) and Control (9). Host has two Policy references and five native fixture findings
-outside the component graph. Maintain zero cycles as these five directions retire.
-Recheck worker, resource and recovery ownership. Keep [performance certification](performance.md)
-separate from dependency retirement.
+The Workspace, tray and reader slice retired 200 findings, including the last Desktop
+references to Runtime and Observe. The remaining steps were verified independently.
+
+| Integration | Remaining | Change |
+| --- | ---: | --- |
+| [#120](https://github.com/TatshSiow/Winderust/pull/120) | 171 | Five forbidden component directions remained |
+| [#125](https://github.com/TatshSiow/Winderust/pull/125) | 62 | Removed all 106 Application references to Control and three Desktop references to Control |
+| [#130 at f38dac22ef](https://github.com/TatshSiow/Winderust/commit/f38dac22ef961bc287bccca9f6e698221a09e055) | 0 | Removed 45 production and 17 test findings across Desktop and Host |
+
+The final M8 tree has nine logical owners, 25 permitted directions in use and no component
+cycles in any of the eight checked configurations. The original 3,072 findings remain the
+historical denominator in the [integration report](restructuring-report.md). See the [acceptance register](restructuring-acceptance.md) for
+behavioral evidence and [performance certification](performance.md) for runtime criteria.
 
 ## Architecture checks
 
 Run `.\scripts\check_architecture_ownership.ps1` from the repository root with full Git history.
-Every run compares the candidate with the [reviewed source](../scripts/architecture/reviewed-base.txt).
-For local review, pass `-BaseCommit` with the last successful target revision to enforce removals since
-that checkpoint too. Changing the checkpoint requires architectural review.
+Local and CI runs require zero violations, zero component cycles and exactly one declaration
+in the correct module for each tracked resource owner. The checker applies this rule even
+if the selected Git revision predates M8 or its CI run is unavailable. An older checkpoint
+cannot grant permission to reintroduce a dependency.
+
+Every run also compares with the [reviewed source](../scripts/architecture/reviewed-base.txt).
+Use `-BaseCommit` with the last successful target revision to include its graph in the
+comparison report. Keep the historical reference intact.
 
 CI checks the proposed merge against the PR target. [Baseline selection](../scripts/architecture/baseline.ps1)
 walks the target's first-parent history. A checkpoint requires a successful `ci.yml` push attempt
@@ -507,9 +525,9 @@ The artifact also includes the checker test log. Run `.\scripts\architecture\obs
 capture the session recovery, visibility and parking diagnostics in `observation-traces.txt`.
 These tests log disputed outcomes so the traces can be compared after a separately reviewed correction.
 
-The check compares each forbidden caller and symbol, including its number of uses. Moving a line alone
-does not create debt. Removing an exception from the reviewed tree retires it. Keep policy, native writer
-and duplicate-owner tests active even when Cargo reports a single product package.
+The historical reports identify each forbidden caller, symbol and use count. Any such use in
+the candidate fails. Keep policy, native writer and duplicate-owner tests active even when
+Cargo reports a single product package.
 
 Direct OS access from the model fails even if the same call exists in a baseline. The
 [targeted checks](../scripts/architecture/src/policy.rs) include environment, filesystem, process and

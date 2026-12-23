@@ -39,12 +39,30 @@ enum FixtureState {
     Unsupported,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FixtureExit {
     Clean,
     KillParent,
     KillHelper,
     KillBoth,
+}
+
+#[derive(Debug)]
+enum NativeResult {
+    Verified,
+    SkippedUnsupported,
+}
+
+fn record_native(scenario: &str, exit: FixtureExit, result: NativeResult) -> Result<(), String> {
+    let evidence = format!("recovery-native {scenario} {exit:?} {result:?}");
+    // Write directly so passing tests cannot hide unsupported subcases in libtest's capture.
+    writeln!(std::io::stderr(), "{evidence}").map_err(|error| error.to_string())?;
+    if matches!(result, NativeResult::SkippedUnsupported)
+        && std::env::var_os("WINDERUST_REQUIRE_NATIVE_RECOVERY").is_some()
+    {
+        return Err(evidence);
+    }
+    Ok(())
 }
 
 #[test]
@@ -66,6 +84,12 @@ fn runtime_blocks_new_priority_and_restores_owned_priority_after_helper_terminat
 #[test]
 fn surviving_target_keeps_priority_after_both_recovery_owners_terminate() -> Result<(), String> {
     exercise(CLEAN_RUNTIME_EXIT, FixtureExit::KillBoth)
+}
+
+#[test]
+fn surviving_target_keeps_placement_after_both_recovery_owners_terminate() -> Result<(), String> {
+    exercise(CPU_SETS_RUNTIME_EXIT, FixtureExit::KillBoth)?;
+    exercise(AFFINITY_RUNTIME_EXIT, FixtureExit::KillBoth)
 }
 
 #[test]
@@ -140,10 +164,10 @@ fn exercise(scenario: &str, exit: FixtureExit) -> Result<(), String> {
             identity.id
         ));
     }
-    let original_affinity = (scenario == AFFINITY_RUNTIME_EXIT)
+    let mut expected_affinity = (scenario == AFFINITY_RUNTIME_EXIT)
         .then(|| target.affinity())
         .transpose()?;
-    let original_cpu_set = (scenario == CPU_SETS_RUNTIME_EXIT)
+    let mut expected_cpu_set = (scenario == CPU_SETS_RUNTIME_EXIT)
         .then(|| target.default_cpu_set())
         .transpose()?;
     let identity_json = serde_json::to_string(&identity).map_err(|error| error.to_string())?;
@@ -182,11 +206,10 @@ fn exercise(scenario: &str, exit: FixtureExit) -> Result<(), String> {
     };
     let spawned = next_state(&messages)?;
     if matches!(spawned, FixtureState::Unsupported)
-        && (original_affinity.is_some() || original_cpu_set.is_some())
+        && (expected_affinity.is_some() || expected_cpu_set.is_some())
         && wait_child(&mut parent.0)?.success()
     {
-        println!("This machine cannot exercise {scenario}.");
-        return Ok(());
+        return record_native(scenario, exit, NativeResult::SkippedUnsupported);
     }
     let FixtureState::Spawned { helper } = spawned else {
         return Err("Expected helper identity before readiness.".to_owned());
@@ -221,16 +244,25 @@ fn exercise(scenario: &str, exit: FixtureExit) -> Result<(), String> {
     if cpu_set_baseline.is_some() && target.default_cpu_set()?.is_some() {
         return Err("The target CPU Set was not cleared before parent termination.".to_owned());
     }
-    if let Some(original) = original_affinity {
-        if target.affinity()? == original {
+    // With neither owner alive the surviving child keeps its verified applied state.
+    if let Some(expected) = &mut expected_affinity {
+        let applied = target.affinity()?;
+        if applied == *expected {
             return Err(
                 "The target reached readiness without applying Processor Affinity.".to_owned(),
             );
         }
+        if exit == FixtureExit::KillBoth {
+            *expected = applied;
+        }
     }
-    if let Some(original) = original_cpu_set {
-        if target.default_cpu_set()? == original {
+    if let Some(expected) = &mut expected_cpu_set {
+        let applied = target.default_cpu_set()?;
+        if applied == *expected {
             return Err("The target reached readiness without applying CPU Sets.".to_owned());
+        }
+        if exit == FixtureExit::KillBoth {
+            *expected = applied;
         }
     }
     let kill_helper = matches!(exit, FixtureExit::KillHelper | FixtureExit::KillBoth);
@@ -290,25 +322,25 @@ fn exercise(scenario: &str, exit: FixtureExit) -> Result<(), String> {
         }
         println!("Restored default CPU Set {expected} after fixture parent termination.");
     }
-    if let Some(expected) = original_affinity {
+    if let Some(expected) = expected_affinity {
         let actual = target.affinity()?;
         if actual != expected {
             return Err(format!(
                 "Processor Affinity is {actual:#x}, expected {expected:#x}."
             ));
         }
-        println!("Restored Processor Affinity baseline {expected:#x} in {scenario}.");
+        println!("Verified Processor Affinity {expected:#x} in {scenario}.");
     }
-    if let Some(expected) = original_cpu_set {
+    if let Some(expected) = expected_cpu_set {
         let actual = target.default_cpu_set()?;
         if actual != expected {
             return Err(format!(
                 "Default CPU Set is {actual:?}, expected {expected:?}."
             ));
         }
-        println!("Restored default CPU Set baseline {expected:?} in {scenario}.");
+        println!("Verified default CPU Set {expected:?} in {scenario}.");
     }
-    Ok(())
+    record_native(scenario, exit, NativeResult::Verified)
 }
 
 fn read_fixture_messages(stdout: std::process::ChildStdout) -> Receiver<Result<String, String>> {

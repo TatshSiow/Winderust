@@ -226,6 +226,13 @@ impl Graph {
             .collect()
     }
 
+    fn check_candidate(&self, reviewed: &Graph) -> Vec<String> {
+        // A historical checkpoint can tighten the comparison but cannot authorize retired debt.
+        let mut failures = self.regressions(&Graph::default());
+        failures.extend(self.regressions(reviewed));
+        failures
+    }
+
     fn regressions(&self, base: &Graph) -> Vec<String> {
         let mut failures: Vec<_> = self.errors.iter().cloned().collect();
         for (id, lines) in &self.violations {
@@ -340,7 +347,7 @@ fn main() {
     println!("Architecture base {base}");
     let reviewed = analyze(source::reviewed_tree(&base), "base");
     let current = analyze(source::working_tree(Path::new(".")), "current");
-    let mut failures = current.regressions(&reviewed);
+    let mut failures = current.check_candidate(&reviewed);
     // Even a caller-supplied comparison or a successful revision cannot expand
     // the approved set. A repair only needs the current tree to pass both checks.
     if base != approved {
