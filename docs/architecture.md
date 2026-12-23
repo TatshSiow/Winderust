@@ -168,8 +168,8 @@ evidence and the current executable. Only request evidence after the correspondi
 5. Apply the [runtime cost review](performance.md#design-review). Identify how often the path
    runs, which observations it can reuse and what it retains after withdrawal.
 
-Feature work can continue while older violations are removed. Never add a caller to an inherited shortcut,
-swap one violation for another or duplicate an owner. Review behavioral corrections independently of moves.
+Review behavioral corrections independently of moves. Keep every supported configuration
+free of forbidden dependencies, component cycles and duplicate resource owners.
 
 ## Structural enforcement
 
@@ -180,10 +180,10 @@ same owner rules. Package access never grants a component extra permissions.
 
 The [ownership check](../scripts/check_architecture_ownership.ps1) restricts native writers and recovery mirrors,
 checks product entry points and runs the [component rules](../scripts/architecture/src/policy.rs). The checker
-compares source references with the reviewed Git tree. It rejects new forbidden uses, new mutually reachable
-components and misplaced or duplicate declarations of named owners. Existing violations must reach zero.
-The component graph is acyclic. CI compares mutually reachable pairs in every configuration
-against the verified checkpoint, including cycles that use otherwise permitted edges.
+rejects any forbidden reference, mutual reachability or misplaced or duplicate declaration
+of a tracked owner. This includes cycles formed from otherwise permitted edges. Local and CI
+checks also compare the candidate with the historical ceiling and selected checkpoints.
+An older comparison cannot grant an exception.
 
 See [architecture checks](development.md#architecture-checks) for the generated inventory, test fixtures
 and limits of source analysis.

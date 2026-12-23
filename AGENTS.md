@@ -50,8 +50,9 @@ the rules. Keep the map in sync with `Page` and run
 - Include [migration evidence](docs/development.md#migration-evidence) for each architecture PR.
 
 - Follow the [component dependency rules](docs/architecture.md#component-dependencies)
-  for every feature, test and fix. Route new work through existing owners. Add no
-  new callers to inherited violations. Review correctness fixes separately from moves.
+  for every feature, test and fix. Local and CI checks require zero forbidden dependencies,
+  component cycles and duplicate resource owners. Route work through existing owners.
+  Review correctness fixes separately from moves.
 - Trace all callers before renaming or removing a setting.
 - Keep `Page`, navigation sections, render dispatch, locale keys, settings fields, backend status, scripts, and docs aligned with the same UI term.
 - Follow the [design spec](docs/design.md) for UI changes and the

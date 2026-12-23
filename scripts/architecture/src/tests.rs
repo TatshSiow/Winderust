@@ -328,6 +328,42 @@ fn w1_follows_wildcard_reexports_to_the_writer() {
 }
 
 #[test]
+fn w4_historical_checkpoints_cannot_grant_exceptions_to_the_zero_gate() {
+    let retired = graph(
+        r#"
+        mod control { pub fn write() {} }
+        mod ui {
+            #[cfg(test)]
+            pub use crate::control::write;
+            #[cfg(feature = "runtime-benchmark")]
+            fn preview() { crate::control::write(); }
+        }
+        "#,
+    );
+    assert!(retired.regressions(&retired).is_empty());
+    let errors = retired.check_candidate(&retired);
+    for guard in ["test", "feature=runtime-benchmark"] {
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains(guard) && e.contains("control::write")),
+            "{errors:?}"
+        );
+    }
+    let cycle = graph(
+        "mod application { use crate::runtime::R; }
+         mod runtime { use crate::config::S; pub struct R; }
+         mod config { use crate::application; pub struct S; }",
+    );
+    assert!(cycle.regressions(&cycle).is_empty());
+    assert!(cycle
+        .check_candidate(&cycle)
+        .iter()
+        .any(|e| e.contains("new mutual dependency")));
+    assert!(graph("mod ui {}").check_candidate(&retired).is_empty());
+}
+
+#[test]
 fn w4_another_caller_or_an_equal_count_swap_fails_and_removal_is_permanent() {
     let scan = |body: &str| {
         graph(&format!(

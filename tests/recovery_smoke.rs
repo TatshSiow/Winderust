@@ -39,12 +39,30 @@ enum FixtureState {
     Unsupported,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FixtureExit {
     Clean,
     KillParent,
     KillHelper,
     KillBoth,
+}
+
+#[derive(Debug)]
+enum NativeResult {
+    Verified,
+    SkippedUnsupported,
+}
+
+fn record_native(scenario: &str, exit: FixtureExit, result: NativeResult) -> Result<(), String> {
+    let evidence = format!("recovery-native {scenario} {exit:?} {result:?}");
+    // Write directly so passing tests cannot hide unsupported subcases in libtest's capture.
+    writeln!(std::io::stderr(), "{evidence}").map_err(|error| error.to_string())?;
+    if matches!(result, NativeResult::SkippedUnsupported)
+        && std::env::var_os("WINDERUST_REQUIRE_NATIVE_RECOVERY").is_some()
+    {
+        return Err(evidence);
+    }
+    Ok(())
 }
 
 #[test]
@@ -191,8 +209,7 @@ fn exercise(scenario: &str, exit: FixtureExit) -> Result<(), String> {
         && (expected_affinity.is_some() || expected_cpu_set.is_some())
         && wait_child(&mut parent.0)?.success()
     {
-        println!("This machine cannot exercise {scenario}.");
-        return Ok(());
+        return record_native(scenario, exit, NativeResult::SkippedUnsupported);
     }
     let FixtureState::Spawned { helper } = spawned else {
         return Err("Expected helper identity before readiness.".to_owned());
@@ -323,7 +340,7 @@ fn exercise(scenario: &str, exit: FixtureExit) -> Result<(), String> {
         }
         println!("Verified default CPU Set {expected:?} in {scenario}.");
     }
-    Ok(())
+    record_native(scenario, exit, NativeResult::Verified)
 }
 
 fn read_fixture_messages(stdout: std::process::ChildStdout) -> Receiver<Result<String, String>> {

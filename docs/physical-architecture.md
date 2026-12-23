@@ -1,4 +1,4 @@
-# Physical boundaries after the Process List pilot
+# Physical architecture
 
 **Decision.** Keep the modular monolith, one product package and one executable.
 The priority and Efficiency Mode choice view can now compile independently. Its parent menu
@@ -134,6 +134,52 @@ Keep the package checks and repeat keyboard, pointer, accessibility, layout and 
 comparisons as the boundary grows.
 Keep provider construction explicit and review trait ownership before moving Observe.
 
+## Physical organization and capability review
+
+Find the editor and tests in the [feature map](features.md). Use the [source map](architecture.md#source-map)
+for the execution path and the [ownership rules](../scripts/architecture/src/policy.rs) for the precise
+module or symbol. Directory names alone can mislead.
+
+| M8 source directory | File owners in `sources.tsv`, including tests and optional features |
+| --- | --- |
+| `src/backend/` | Control 9, Winread 4, Desktop 3, App 2, Host 2, Runtime 2 |
+| `src/platform/` | Winread 32, Control 25, Desktop 3, Runtime 1 |
+
+For example, [Interrupt Timing](../src/application/interrupt_timing.rs) receives the result in App.
+[Host](../src/main.rs) supplies the launch function. The [Windows supervisor](../src/platform/windows/interrupt_timing.rs)
+owns the worker reservation and Control owns trace cleanup. Moving either directory wholesale
+would mix these responsibilities.
+
+Across configurations, `modules.tsv` contains 137 directed top-level references, including
+18 pairs with references in both directions. Inspect `references.tsv` before inferring a cycle.
+All 27 Runtime references into the Application module resolve to two Model contracts,
+`RuntimeSettingsSnapshot` and `AutoExclusionPatch`. All eight logical graphs are acyclic.
+
+Keep scheduling order visible in [the automation pass](../src/runtime/automation.rs).
+[RuntimeCore](../src/runtime/automation/runner.rs) checks shutdown and refreshes settings
+before dispatching each command. Policy decides eligibility and Control verifies native targets.
+Split when a responsibility needs separate tests or restricted access.
+The [workspace](../src/ui/workspace.rs) includes more test lines than production lines.
+Keep [Session](../src/application/workspace.rs) limited to lifecycle and typed access.
+
+### Where compiler isolation helps
+
+The M8 review counted 3,100 explicit `pub(crate)` modifiers across 450 source files under
+`src/`, including tests. Parent visibility also limits access. Review handle factories and
+re-exports first. The [thread-control opener](../src/control/process.rs) uses the safety-only
+[access mask](../src/platform/windows/verified_process.rs). Thread Priority and the
+[recovery fixture](../src/backend/crash_recovery/tests.rs) both use it. Narrowing it to
+`pub(super)` would block the latter's check without process-set rights. Keep process-set
+acquisition private to Control. Do not expand the safety-only opener's rights.
+
+The [menu](../src/ui/process_list/menu.rs) resolves borrowed tickets, while
+[Details](../src/ui/process_list/actions.rs) can construct setting requests directly.
+Both use [typed submission](../src/application/process_list_values/commands.rs) and require
+independent live authorization. A separate choices library would still leave both command
+callers in the executable. Reconsider extraction when both can consume typed values and return
+requests without native bindings or privileged callbacks. Repeat the
+[compiler trials](#desktop-checkpoint-after-m7) and measure the cost before changing packages.
+
 ## Placement and enforcement
 
 The [dependency rules](architecture.md#permitted-dependencies) hold regardless of package layout.
@@ -146,8 +192,8 @@ IPC or ownership transfer. Costs of untried splits remain unknown.
 | App | Model, Observe, Policy, Winread, Runtime | Module with typed requests and private read handles | Reject Control and raw opens. Check request latency and cancellation |
 | Winread | Model, Observe | Module with Windows-private acquisition | Track native entry points. Preserve query counts and lazy inventory |
 | Model | None | Leaf candidate after coherence and API review | Enforce zero outward edges and OS access restrictions. Measure rebuild fan-out |
-| Observe | Model | Private plan and scoped caches | Retire reverse dependencies. Measure sampling and invalidation |
-| Policy | Model, Observe | Keep feature-local functions until manager inputs are removed | Reject effects and scheduling. Measure decision cost with real inputs |
+| Observe | Model | Private plan and scoped caches | Preserve one-way reads. Measure sampling and invalidation |
+| Policy | Model, Observe | Keep feature decisions local over supplied observations | Reject effects and scheduling. Measure decision cost with real inputs |
 | Control | Model, Winread | Keep command construction, writers and restoration under one owner | Enforce sole writers and recovery ownership. Check apply and rollback cost |
 | Runtime | Model, Observe, Policy, Winread, Control | Keep dispatch and lifecycle together | Enforce direction and scheduling. Measure idle wakes and shutdown |
 | Host | Model, Desktop, App, Runtime, Control, Winread | Binary owns mode selection and wiring | Check release selection, helpers, startup and tray timing |

@@ -17,6 +17,8 @@ mod memory_trim_native;
 mod power_plan;
 mod priority_control_native;
 mod visibility_baseline;
+#[cfg(not(miri))]
+mod worker_lifecycle;
 
 // The Host visibility test runs in its own process with a single worker.
 pub(super) static CLASSIFIER_SAMPLES: AtomicU64 = AtomicU64::new(0);
