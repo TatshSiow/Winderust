@@ -407,6 +407,10 @@ All dependency inventories are clear. For M9 L2, distinguish [M8 elevated result
 from simulated faults. Verify [Interrupt Timing](runtime-cpu.md#interrupt-timing)
 during a real session end on an isolated Windows desktop. Confirm that an
 unconfirmed result reaches durable storage before diagnostics shut down.
+Run `cargo test --locked --bin winderust diagnostics::critical_tests` for the Host delivery checks.
+Repeat with an exclusive lock on `winderust-diagnostics.log`. Inspect the sibling
+`winderust-diagnostics.shutdown.log` after exit. Lock both files and check for an
+unconfirmed exit. The automated delivery tests do not exercise real Windows sign-out.
 Cancel a live capture, force helper timeout, exit
 during capture and restart with a pending lease. Confirm child exit and match both
 session name and logger GUID before stopping a session. Leave mismatches untouched.

@@ -220,5 +220,13 @@ the helper and owns native trace cleanup. Host receives failures when the result
 - The [exit worker](../src/ui/workspace/exit.rs) receives the capture only after it starts. If startup or
   handoff fails, the editor keeps the result. The worker reports cleanup failures before signalling completion.
   Windows can end the session before the exit dialog reads that signal. When the workspace closes with a
-  transferred capture still unconfirmed, it records `interrupt_timing.capture.finish_unconfirmed` before Host
+  transferred capture still unconfirmed, it reports `interrupt_timing.capture.finish_unconfirmed` before Host
   flushes diagnostics. The worker retains the result receiver and can still report a later cleanup failure.
+- Host requires a successful write and file sync for critical shutdown warnings. The primary writer has
+  100 ms to acknowledge the specific record. If the queue is full, the writer is unavailable or the
+  acknowledgement fails, a separate task tries `winderust-diagnostics.shutdown.log` beside the executable
+  using what remains of a 200 ms budget per warning. The recovery helper uses the same rule with
+  `winderust-recovery.shutdown.log`. A late write may leave copies in both files.
+  An unconfirmed delivery at process exit gives a failure exit status even if another warning succeeded.
+  Neither log confirms native cleanup. Ordinary diagnostics stay nonblocking and the final queue flush
+  remains a separate, bounded best effort.
