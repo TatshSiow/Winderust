@@ -90,8 +90,13 @@ checks in place.
 - [Integrated #138](https://github.com/TatshSiow/Winderust/actions/runs/51214578454)
   and [integrated #139](https://github.com/TatshSiow/Winderust/actions/runs/51218569235)
   repeated the Windows suites. On `0d4bacea66` the active-worker case also passed
-  13 local all-feature runs. Both shutdown callers agreed after closing intake,
-  draining queued commands and returning the action log. The test exercises active
+  13 local all-feature runs. On a clean export of `e0350d946c` all six tests
+  passed in each of 12 runs with four test threads. Use the all-feature binary
+  with filters `active_passes_order_observations`, `shutdown_during_sampling`
+  and `recovery_client_finish_`. The local L1 and L2 runs used separate Cargo
+  targets with the wildcard dependency optimization level set to zero.
+  Both shutdown callers agreed after closing intake, draining queued commands
+  and returning the action log. The test exercises active
   scans and an injected failure. It does not order every wake under contention.
 
 - The M8 tree at #130 passed the local all-feature run and a focused rerun of 212 tests
@@ -130,6 +135,15 @@ checks in place.
   both records even though `finish()` returned. Reopening the file did not replay
   them. A later failure can be written only while a writer is available. The
   bounded flush has no durable acknowledgement. Keep L2 open.
+- A fresh default test build of `e0350d946c` ran the Host probe in a separate
+  child per case. Five children kept the completion channel open. Five received
+  a late failure after the Host flush. All ten writable logs showed the warning
+  exactly once before the completion record. Five more children held an
+  exclusive lock on the initialized log from just before simulated session end
+  until `finish()` returned. All five raised the in-memory
+  write warning once but lost both records. The worker could log its delayed
+  failure after unlocking only because the fixture kept the child alive.
+  These tests check file contents after exit and do not simulate power loss.
 - [#132](https://github.com/TatshSiow/Winderust/pull/132) includes the second committed
   transition back to the original plan during an outage. It injects a broken acknowledgement
   after the watchdog accepts Begin or Commit on a real pipe. Both cases blocked further
@@ -239,13 +253,21 @@ original, intermediate, verified dev order. Cycles are in millions.
 AC had 324–333 processes at the end of each phase. All 12 Dashboard samples were
 visible in the background. Dashboard private bytes changed +1.01 / −0.30 /
 −0.09 MiB and handles changed 0 / −4 / 0. GDI and USER counts at both endpoints matched
-for every app window. Helper handles rose by one in each parked window and
-held steady in the following Dashboard window. Earlier 45-second AC controls on
-`bf2c6cb2fe` gained 0.57 and 0.81 MiB. Short periods cannot establish stability.
+for every app window. Helper handles held steady during Dashboard sampling.
+Earlier 45-second AC controls on `bf2c6cb2fe` gained 0.57 and 0.81 MiB.
+Short periods cannot establish stability.
 The helper and application both accumulated cycles during periods with zero
 reported CPU time. Switch counts use separate CIM reads around the sampler.
 They span a longer interval and include only matching thread IDs. They cannot
 establish wake counts or causes.
+
+Each of the twelve parked helpers accumulated cycles in only one of its two
+15-second intervals. Each helper gained one handle during that interval.
+Two new thread IDs appeared and two or three disappeared. It was the first
+interval in all six battery runs and one AC run. Aligning samples by helper
+creation time shows that all twelve intervals included process age 30 seconds.
+Profile thread creation and retirement around that age. These samples cannot
+locate the exact event or establish a repeating timer.
 
 Battery windows ended with 328–336 processes. Only the intermediate Dashboard
 was in the foreground at all four of its samples. The original and verified
