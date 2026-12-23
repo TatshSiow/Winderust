@@ -213,14 +213,16 @@ binary and settings hashes before and after each run. Start minimized, leave
 updates and startup registration off and use direct Exit confirmation. The
 disabled profile has master automation off. The active profile enables master
 automation and one read-only Instance Limits rule for an absent executable with
-notifications off. It exercises scanning without an eligible mutation. The AC
-profile hashes begin `414acb9df11e` and `9cfb857e9d29` respectively.
+notifications off. It exercises scanning without an eligible mutation. Both
+supplies used the same profiles with hashes starting `414acb9df11e` and
+`9cfb857e9d29` respectively.
 
-Run active in integrated, original, intermediate order. Reverse that order for
-disabled. Measure 30 seconds parked with each profile, then 45 seconds on the
-restored Dashboard with automation off. Wait six seconds before collecting
-endpoint counters. Sample the app and its verified helper every 15 seconds.
-Check the actual workspace title and PID. An auxiliary window can appear visible
+On AC run the active profile in verified dev, original, intermediate order.
+Reverse the order for the disabled profile. On battery reverse the build order
+within each profile relative to AC. Measure 30 seconds parked with each profile,
+then 45 seconds on the restored Dashboard with automation off. Wait six seconds
+before collecting endpoint counters. Sample the app and its verified helper
+every 15 seconds. Check the workspace title and PID. An auxiliary window can appear visible
 while the main workspace is hidden. Only use complete, single-generation windows.
 The table shows one window per build and condition. Values within each cell follow
 original, intermediate, verified dev order. Cycles are in millions.
@@ -230,34 +232,67 @@ original, intermediate, verified dev order. Cycles are in millions.
 | AC | Tray, off | 15.6 / 0 / 0 | 14.38 / 3.35 / 3.30 | 1.22 / 1.18 / 1.13 | 517 / 96 / 124 |
 | AC | Tray, Instance Limits | 15.6 / 15.6 / 0 | 45.15 / 49.38 / 38.59 | 1.36 / 1.45 / 1.19 | 276 / 294 / 69 |
 | AC | Visible Dashboard | 921.9 / 1,046.9 / 859.4 | 2,356 / 2,395 / 2,290 | 0.48 / 0.38 / 0.50 | 8,200 / 9,099 / 8,420 |
+| Battery | Tray, off | 0 / 0 / 0 | 1.30 / 0.83 / 1.22 | 3.42 / 1.60 / 2.28 | 3 / 1 / 2 |
+| Battery | Tray, Instance Limits | 31.25 / 31.25 / 0 | 74.33 / 61.54 / 83.20 | 1.62 / 1.61 / 1.48 | 195 / 159 / 239 |
+| Battery | Visible Dashboard | 1,968.75 / 1,250 / 2,406.25 | 5,611 / 3,660 / 5,945 | 0 / 0 / 0 | 12,161 / 10,161 / 11,517 |
 
-AC had 324–333 processes at phase endpoints. All 12 Dashboard samples were
+AC had 324–333 processes at the end of each phase. All 12 Dashboard samples were
 visible in the background. Dashboard private bytes changed +1.01 / −0.30 /
 −0.09 MiB and handles changed 0 / −4 / 0. GDI and USER counts at both endpoints matched
 for every app window. Helper handles rose by one in each parked window and
 held steady in the following Dashboard window. Earlier 45-second AC controls on
 `bf2c6cb2fe` gained 0.57 and 0.81 MiB. Short periods cannot establish stability.
 The helper and application both accumulated cycles during periods with zero
-reported CPU time. Switch deltas only include threads present at both endpoints.
-They cannot establish wake counts or causes.
+reported CPU time. Switch counts use separate CIM reads around the sampler.
+They span a longer interval and include only matching thread IDs. They cannot
+establish wake counts or causes.
 
-All six AC pairs exited with code zero. Tray host detection took 131–217 ms
-and restore visibility took 18–40 ms. UI Automation invocation through process
-exit took 2,041–2,048 ms. Application log timestamps from exit request to completion
-spanned only 16–19 ms. Keep the approximately two-second interaction delay separate
-from restoration. A separate startup probe could identify an enabled Search field
-but could not reliably identify the first populated percentage cell.
+Battery windows ended with 328–336 processes. Only the intermediate Dashboard
+was in the foreground at all four of its samples. The original and verified
+dev were in the background at all eight samples. Exclude the intermediate
+from matched Dashboard comparisons. Private bytes rose 0.71 / 1.29 / 0.69 MiB.
+Working sets rose 0.62 / 0.80 / 0.28 MiB. Each Dashboard lost two handles. GDI and
+USER counts were unchanged at the endpoints.
 
-The AC package meter reported 35.02–36.79 W during the windows and 35.50 and
-36.14 W in the two 60-second no-application controls. This includes other system
-activity and the observer. No application-only energy attribution is possible.
+On battery, verified dev used 22.22% more Dashboard CPU time and 5.94% more
+cycles than the original. Active tray cycles rose 11.94%. The corresponding
+AC changes were −6.78%, −2.82% and −14.54%. Repeat the battery measurements
+under the 5% investigation rule. With one window per condition, different
+process populations and opposite results across supplies, the direction of
+any sustained change remains unknown.
+
+All twelve app and helper pairs exited with code zero. Times below are ranges
+in milliseconds. First restore measures window visibility. A separate startup
+probe identified an enabled Search field but could not reliably identify the
+first populated percentage cell.
+
+| Supply | Tray host detected | First restore | Final Exit invocation to process exit | Logged exit request to completion |
+| --- | ---: | ---: | ---: | ---: |
+| AC | 131–217 | 18–40 | 2,041–2,048 | 16.2–18.3 |
+| Battery | 224–529 | 29–85 | 57–83 | 30.5–43.4 |
+
+Keep the roughly two-second AC interaction delay separate from restoration.
+On battery, the verified dev trial with automation off first restored in 56 ms.
+UI Automation later found no matching Exit control. The harness requested
+another restore and retried the prompt. The full interval from the first close
+attempt to confirmed pair exit was 6.57 seconds including harness waits.
+The final invocation alone took 83 ms.
+
+The package meter ranged from 35.02 to 36.79 W on AC and 8.60 to 11.32 W on
+battery. The 60-second controls without Winderust before and after each series
+measured 35.50 / 36.14 W on AC and 11.31 / 9.22 W on battery. Battery charge
+fell from 100% to 89% over the entire mixed run. These readings include other
+activity and the observer. Neither isolates Winderust energy consumption.
 
 Exclude the earlier master-disabled Instance Limits fixture from active comparisons.
 Two exploratory runs lost the Exit accessibility target after minimization and
 needed manual confirmation. Both logs confirmed cleanup. Treat this as an open
 interaction observation. The direct Exit runs avoided the minimize step.
-The separate #76 probe on `460c6bbe10` lacked foreground at 1,120 pixels and
-failed to open Search. Discard that trial from foreground comparisons.
+
+The #76 probe on `460c6bbe10` lacked foreground at 1,120 pixels and failed to
+open Search. Two AC attempts on verified dev timed out waiting for foreground
+after 30 and 90 seconds, before either width could be sampled. Both pairs
+exited cleanly. Exclude all three attempts from foreground comparisons.
 
 #### Read-only Dashboard and Process List
 
