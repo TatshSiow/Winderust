@@ -1,13 +1,13 @@
 # Restructuring acceptance register
 
-The integrated checkpoint is [1eea91bdf0](https://github.com/TatshSiow/Winderust/commit/1eea91bdf0313bf4b9b65e1c83d68acb65e6c8d4).
-The [Windows run](https://github.com/TatshSiow/Winderust/actions/runs/51218569235) used the locked
+The integrated checkpoint is [e0350d946c](https://github.com/TatshSiow/Winderust/commit/e0350d946cfc9156a52a93b188b6c7968567303c).
+The [Windows run](https://github.com/TatshSiow/Winderust/actions/runs/51231989992) used the locked
 workspace in the default and all-feature test configurations, with standalone and combined
 recovery tests. Local runs used Windows 11 Home 10.0.26300, Intel Core 5 210H, Rust 1.99.1
 x64 MSVC and separate Cargo targets. The [report](restructuring-report.md) identifies release
 runs, disposable source changes, reference builds and independent follow-ups. Unless a
-row states otherwise, enabled tests ran on this checkpoint. The earlier ignored live
-probes, full-shell comparisons and disposable source trials used [M8 at f38dac22ef](https://github.com/TatshSiow/Winderust/commit/f38dac22ef961bc287bccca9f6e698221a09e055).
+row states otherwise, enabled tests ran on this checkpoint. The original ignored live
+probes and the first elevated comparison used [M8 at f38dac22ef](https://github.com/TatshSiow/Winderust/commit/f38dac22ef961bc287bccca9f6e698221a09e055).
 
 A pass covers the stated fixture only. Automated results include offscreen interaction and
 checker tests. Simulated results inject observations or faults. Native results use live
@@ -30,7 +30,7 @@ before and after, and never run competing writers. Preserve the trace of any unr
 | W1 | [Checker tests](../scripts/architecture/src/tests.rs) filtered by `w1_` and [compiler trials](physical-architecture.md) | Allow a Desktop query. Reject controller imports, re-exports and setter references. Record Rust diagnostics separately because same-crate native references can still compile. Never invoke invalid writers. | Pass / compiler and CI. The two earlier trials each rejected nine forbidden references. The tested view was unchanged at integration. The retained package still relies on CI for raw native symbols. See the [physical review](physical-architecture.md). |
 | W2 | [Release package selection](../scripts/check_release_package.ps1) and [package fixtures](../scripts/architecture/src/packages/tests.rs) | Check reordered, absent and ambiguous roots, illegal or optional edges, missing roots, lint inheritance and safety comments. Verify product identity, resources, locales and executable modes in default, benchmark, smoke and combined builds. | Pass / automated. One product root remained under all feature combinations. Package, lint, optional edge and source-coverage fixtures rejected invalid layouts. No installation or release signing tested. |
 | W3 | [Pilot display-only extension](https://github.com/TatshSiow/Winderust/pull/66) | Repeat the six-file “Background work” / “In progress” mock experiment in English and Traditional Chinese on the final candidate. Toggle hidden → shown → hidden, count reads and inspect the diff for unrelated edits, controllers, workers or schedule changes. | Pass / simulated extension. Six files, both locales, hidden/shown/hidden opens and reads 0/0, 1/1, 0/0. The temporary column never shipped. See the report for the trial revision. |
-| W4 | [Checker tests](../scripts/architecture/src/tests.rs) filtered by `w4_` and [checkpoint fixtures](../scripts/architecture/tests/baseline.ps1) | Reject extra callers, swaps, indirect cycles and duplicate owners. Retire a finding and reject its return, including after a failed CI rerun. Check every configuration. | Pass / automated. All eight graphs stayed acyclic. Caller, ownership and checkpoint fixtures passed. The proposed unconditional zero gate also rejected two restored Host imports in a disposable copy. |
+| W4 | [Checker tests](../scripts/architecture/src/tests.rs) filtered by `w4_` and [checkpoint fixtures](../scripts/architecture/tests/baseline.ps1) | Reject extra callers, swaps, indirect cycles and duplicate owners. Retire a finding and reject its return, including after a failed CI rerun. Check every configuration. | Pass / automated. All eight graphs stayed acyclic. Caller, ownership and checkpoint fixtures passed. The unconditional zero gate also rejected two restored Host imports in a disposable copy. |
 
 ## Selection and visibility
 
