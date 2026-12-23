@@ -21,6 +21,21 @@ file for each run.
 ```
 
 The observer runs for eight hours by default. It never starts or stops either process.
+Full application runs require a recovery watchdog. The sampler waits up to five
+seconds for initial absence before starting the clock. Set `-WatchdogWaitSeconds`
+from 0 to 30 to adjust this grace period. A slow CIM query can extend the wait.
+Use `-Preview` only with `--cpui-preview`. It requires the helper to be absent.
+Exercise these paths with `.\benchmark\test_residency.ps1`.
+
+Check the initial state, wait, helper PID, creation time and epoch. Each sample
+queries the child list. Unavailable evidence, a wrong identity or command, an
+unexpected exit or a replacement ends the run as incomplete. Keep the partial
+records for diagnosis. Never combine helper deltas across epochs. A helper that
+appears and exits entirely between checks requires a separate event trace.
+Use the recorded helper elapsed time for its rates. Check `app.workspace_found`
+before interpreting visibility. The sampler matches the application PID and
+workspace or preview title. Windows can select an auxiliary window as the main
+window even when the workspace is hidden.
 Capture each 30-minute, one-hour, four-hour and eight-hour point in the same process.
 Keep the early samples and compare successive steady periods. Record page, logical width,
 Search, column selection, automation, foreground and supply changes separately. For
@@ -66,10 +81,41 @@ Run `--check` before timing. A separate untimed build records the actual
 controller requests in `requests.csv`. Each case always runs three passes,
 regardless of the timing options. It checks a full selection and both focus
 transitions against independently derived PIDs, creation times, operations,
-values and dispatch order. CPU Limiter requests a 50% duty cycle. The fixture
-does not exercise its affinity mode. Use the same mode, size and rule filters
+values and dispatch order. The transcript also checks the executable name,
+Unicode path, process guard, cross-session setting and applicable service
+account evidence. CPU Limiter requests a 50% duty cycle. The default
+`limiter` case measures **controlled dispatch failure**. It stops at the controller
+entry point with a known error. Existing three-checkpoint timings and heap results
+for CPU Limiter use that path. Use the same mode, size and rule filters
 as the timed workload. Only a complete match writes `check.json` in the result
 directory. Recording is absent from timing and heap builds.
+
+### CPU Limiter reconciliation
+
+Select `limiter-success` explicitly to measure successful target reconciliation.
+The default 18 cases stay unchanged. Verify both modes on the same source exports.
+Keep their timings separate.
+
+```powershell
+py -3 benchmark/catalog.py $original $intermediate $integrated --check --mode limiter --mode limiter-success
+py -3 benchmark/catalog.py $original $intermediate $integrated --mode limiter-success --rounds 6 --warmups 0 --passes 300 --order alternate
+```
+
+The first pass admits all targets. The next pass retains them. The third
+replaces the lowest PID with a new generation and retains its siblings.
+The untimed transcript records the final generation of each released job on
+separate `shutdown` rows. It checks that each release found its claim and
+that both the worker targets and shared suspension owner retain the expected
+generations. Shutdown stays outside the timed passes.
+Warmups advance this sequence. Only pass zero admits the full catalog.
+Subsequent passes retain every target except for the one replacement when
+`(warmups + measured_pass) % 3 == 2` with zero-based measured passes.
+The disposable export runs controller reconciliation against simulated job
+operations without a duty worker. The controller still creates and signals a
+local Windows event. The earlier failure fixture started a worker on first use.
+Repeat failure controls with the same harness before comparing cold costs.
+Neither mode measures real throttling, affinity enforcement, thread fallback,
+recovery journal cost, live target authorization or native target API latency.
 
 The default uses the release profile. For a shorter diagnostic build set
 `CARGO_PROFILE_RELEASE_LTO=off` and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`

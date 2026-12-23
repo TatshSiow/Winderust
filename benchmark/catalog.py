@@ -65,6 +65,76 @@ def launch_order(pairs, i):
     return pairs[::-1] if i % 2 else pairs
 
 
+def limiter_bindings(path, check):
+    """Keep synchronous reconciliation. Never start a duty worker or touch a target."""
+    replace(path, r"^    struct CoveragePlatform;$", "    pub(super) struct CoveragePlatform;")
+    replace(path, r"^(pub\(crate\) struct CpuLimiterController \{\n    suspension: Arc<Mutex<SuspensionController)>>,",
+            r"\1<tests::CoveragePlatform>>>,")
+    replace(path, r"^    pub\(crate\) fn new\(suspension: Arc<Mutex<SuspensionController>>\).*?^    \}",
+            """    pub(crate) fn new(_: Arc<Mutex<SuspensionController>>) -> Result<Self, String> {
+        Ok(Self {
+            suspension: Arc::new(Mutex::new(SuspensionController::new(tests::CoveragePlatform))),
+            state: Arc::new(Mutex::new(WorkerState::default())),
+            command_event: CommandEvent::new()?,
+            worker: None,
+        })
+    }""")
+    # Keep the existing controller test literal type-correct in the disposable test binary.
+    replace(path, r"^            suspension: Arc::new\(Mutex::new\(SuspensionController::default\(\)\)\),$",
+            "            suspension: Arc::new(Mutex::new(SuspensionController::new(CoveragePlatform))),")
+    replace(path, r"^                Err\(error\) if should_use_thread_fallback\(&error\) => \{.*?^                \}",
+            '                Err(error) if should_use_thread_fallback(&error) => panic!("unexpected thread fallback"),')
+    replace(path, r"^(    pub\(crate\) fn replace_targets_with_inventory\([^{]+?-> Result<Vec<ProcessTargetKey>, String> \{)",
+            r"""\1
+        use crate::runtime::automation::tests::catalog;
+        std::hint::black_box(&targets);
+        if !catalog::RECONCILE.get() {
+            if targets.is_empty() { return Ok(Vec::new()); }
+            assert!(targets.iter().all(|t| t.allowed_cpu_time_percent == 50));
+            return Err("benchmark stop".into());
+        }""")
+    if check:
+        # The outer limiter maps a missing suspension claim to Ok(true). Inspect the
+        # inner result and independently verify the shared owner's retained generations.
+        with path.with_name("suspension.rs").open("a", encoding="utf-8") as file:
+            file.write("""
+#[cfg(test)]
+impl<P: SuspensionPlatform> SuspensionController<P> {
+    pub(super) fn assert_catalog_jobs(&self, requested: &std::collections::BTreeSet<ProcessTargetKey>) {
+        assert!(self.managed.keys().eq(requested.iter()));
+        for (key, job) in &self.managed {
+            assert!(job.identity.matches_target_key(key));
+            assert_eq!(job.cpu_limiter_phase, Some(false));
+            assert_eq!(job.app_suspension_phase, None);
+            assert!(matches!(job.state, SuspensionState::Thawed));
+            assert!(!job.recovery_armed && job.retry.is_none());
+        }
+    }
+}
+""")
+        replace(path, r"^(            \.release_cpu_limiter_target\(&target.target.suspension_target, force\)\n)"
+                      r"            \.map\(\|_\| true\)$",
+                r'\1            .map(|released| { assert!(released, "missing simulated job"); released })')
+        replace(path, r"^(        if let Err\(error\) = self.command_event.signal\(\) \{)$",
+                r"""        if !std::thread::panicking() {
+            self.suspension.lock().unwrap().assert_catalog_jobs(&BTreeSet::new());
+        }
+\1""")
+        replace(path, r"^        std::hint::black_box\(&targets\);$",
+                "        catalog::record_limiter(&targets);")
+        replace(path, r"^(                let result = release_worker_target\(target, &mut suspension, true\);)$",
+                r'\1\n                if result == Ok(true) { catalog::transition(&target.target, "ReleaseJob"); }')
+        replace(path, r"^(                if can_retain_target\(current, &target\) \{)$",
+                r'\1\n                    catalog::transition(&target, "RetainJob");')
+        replace(path, r"^                Ok\(\(\)\) => CpuLimiterBackend::Job,$",
+                '                Ok(()) => { catalog::transition(&target, "AssignJob"); CpuLimiterBackend::Job },')
+        replace(path, r"^        drop\(suspension\);$",
+                """        assert!(state.targets.keys().eq(requested_keys.iter()));
+        assert!(state.targets.values().all(|t| t.backend.is_job() && !t.retiring && !t.applied_frozen));
+        suspension.assert_catalog_jobs(&requested_keys);
+        drop(suspension);""")
+
+
 def build(parent, rev, instrument, debug, profile, check):
     sha = checked("git", "rev-parse", "--verify", "--end-of-options", rev + "^{commit}")
     dest = parent / sha[:12]
@@ -114,20 +184,11 @@ fn profile_write(_: &mut impl std::io::Write, _: &str, _: usize, _: usize, _: us
         crate::runtime::automation::tests::catalog::CALLS.with(|n| n.set(n.get()+1));
         Ok(ThreadPriorityApplyOutcome { unchanged_threads: 1, ..Default::default() })
     }""")
-    replace(control / "cpu_limiter.rs",
-            r"^(    pub\(crate\) fn replace_targets_with_inventory\([^{]+?-> Result<Vec<ProcessTargetKey>, String> \{).*?^    \}",
-            r"""\1
-        std::hint::black_box(&targets);
-        if targets.is_empty() { return Ok(Vec::new()); }
-        assert!(targets.iter().all(|t| t.allowed_cpu_time_percent == 50));
-        Err("benchmark stop".into())
-    }""")
+    limiter_bindings(control / "cpu_limiter.rs", check)
     if check:
         # Keep recording and its allocation costs entirely out of measured exports.
         replace(control / "thread_priority.rs", r"^        std::hint::black_box\(&claim\);$",
-                "        crate::runtime::automation::tests::catalog::record_thread(&claim);")
-        replace(control / "cpu_limiter.rs", r"^        std::hint::black_box\(&targets\);$",
-                "        crate::runtime::automation::tests::catalog::record_limiter(&targets);")
+                "        crate::runtime::automation::tests::catalog::record_thread(&claim, allow_cross_session_process_control);")
     # Distinct binary names avoid accidental reuse across identical Cargo package metadata.
     name = f"catalog_{sha[:12]}_{parent.name}"
     with (dest / "Cargo.toml").open("a", encoding="utf-8") as f:
@@ -151,6 +212,7 @@ fn profile_write(_: &mut impl std::io::Write, _: &str, _: usize, _: usize, _: us
     exe = artifacts[0]
     metadata = {
         "sha": sha,
+        "modes": MODES,
         "check": check,
         "heap": instrument,
         "selection": profile,
@@ -174,14 +236,15 @@ fn profile_write(_: &mut impl std::io::Write, _: &str, _: usize, _: usize, _: us
     return dest
 
 
-MODES = ("thread", "focus", "limiter")
+DEFAULT_MODES = ("thread", "focus", "limiter")
+MODES = (*DEFAULT_MODES, "limiter-success")
 CASES = [(mode, n, k) for n in (100, 500, 1000) for mode in MODES
-         for k in ((1, 16) if mode == "limiter" else (0, 16))]
+         for k in ((1, 16) if mode.startswith("limiter") else (0, 16))]
 
 
 def ordered_cases(args, index):
     cases = [(m, n, k) for m, n, k in CASES
-             if (not args.mode or m in args.mode) and (not args.size or n in args.size)
+             if m in (args.mode or DEFAULT_MODES) and (not args.size or n in args.size)
              and (args.rules is None or k == args.rules)]
     if not cases:
         raise ValueError("No cases match the selected mode, size and rule count")
@@ -198,23 +261,44 @@ def key(row):
     return f"{row['mode']},{row['processes']},{row['rules']}", int(row["pass"])
 
 
+def expected_requests(mode, count, step):
+    # The controllers receive ascending PIDs, the reverse of input order.
+    if step == "shutdown":
+        if mode == "limiter-success":
+            for i in reversed(range(count)):
+                yield i, 1000 + i + (i == count - 1), "ReleaseJob", "50"
+        return
+    replacement = count - 1 if mode == "limiter-success" and step == 2 else None
+    for i in reversed(range(2 if mode == "focus" and step else count)):
+        if mode.startswith("limiter"):
+            yield i, 1000 + i + (i == replacement), "CpuLimiter", "50"
+        else:
+            yield i, 1000 + i, "ThreadPriority", "Normal" if i == step % 2 else "Lowest"
+    if mode == "limiter-success":
+        if replacement is not None:
+            yield replacement, 1000 + replacement, "ReleaseJob", "50"
+        for i in reversed(range(count)):
+            operation = "AssignJob" if step == 0 or i == replacement else "RetainJob"
+            yield i, 1000 + i + (i == replacement), operation, "50"
+
+
 def verify_requests(folder, cases):
     """Derive exact requests from the fixture inputs, independently of runtime selection."""
-    with (folder / "requests.csv").open() as stream:
+    with (folder / "requests.csv").open(encoding="utf-8", newline="") as stream:
         rows = csv.reader(stream)
         if next(rows, None) != ["mode", "processes", "rules", "pass", "pid", "creation_time",
-                                "operation", "value"]:
+                                "operation", "value", "name", "path", "service_account",
+                                "guard_disabled", "allow_cross_session"]:
             raise ValueError("Invalid request header")
         for case in cases:
             mode, size, rules = case.split(",")
-            for step in range(3):
-                count = 2 if mode == "focus" and step else int(size)
-                # The controllers receive ascending PIDs, the reverse of input order.
-                for i in reversed(range(count)):
-                    operation, value = ("CpuLimiter", "50") if mode == "limiter" else (
-                        "ThreadPriority", "Normal" if i == step % 2 else "Lowest")
+            for step in (0, 1, 2, "shutdown"):
+                for i, creation, operation, value in expected_requests(mode, int(size), step):
+                    name = f"probe{i:04}.exe"
+                    service = "Some(false)" if mode.startswith("limiter") else ""
                     expected = [mode, size, rules, str(step), str(0xFFFFFFFF - 4 * i),
-                                str(1000 + i), operation, value]
+                                str(creation), operation, value, name,
+                                rf"C:\Catalog\Applications\組件\{name}", service, "false", "true"]
                     actual = next(rows, None)
                     if actual != expected:
                         raise ValueError(f"Expected request {expected}, got {actual}")
@@ -255,6 +339,8 @@ def run(dirs, args):
     metadata = [json.loads((d / "build.json").read_text()) for d in dirs]
     if any(b.get("check", False) != args.check for b in metadata):
         raise ValueError("Untimed check builds cannot produce measurements")
+    if any(set(args.mode or DEFAULT_MODES) - set(b.get("modes", DEFAULT_MODES)) for b in metadata):
+        raise ValueError("Rebuild with support for the requested modes")
     for field in ["profile", "runner", "debug", "heap", "selection", "attribution",
                   "compiler", "os", "cpu", "logical", "plan", "fixture"]:
         if any(b[field] != metadata[0][field] for b in metadata):
@@ -355,7 +441,9 @@ def main():
     p.add_argument("--passes", type=int, default=100)
     p.add_argument("--rounds", type=int, default=4)
     p.add_argument("--warmups", type=int, default=10)
-    p.add_argument("--mode", choices=MODES, action="append")
+    p.add_argument("--mode", choices=MODES, action="append",
+                   help="limiter stops at dispatch with a controlled error. Opt in to limiter-success "
+                        "for synchronous reconciliation with simulated jobs and no duty worker.")
     p.add_argument("--size", type=int, choices=[100, 500, 1000], action="append")
     p.add_argument("--rules", type=int, choices=[0, 1, 16])
     p.add_argument("--order", choices=["original", "descending", "reverse", "alternate", "shuffle"],
