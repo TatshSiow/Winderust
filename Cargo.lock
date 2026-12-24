@@ -634,9 +634,9 @@ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "cpui"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e9b1ca18f8f4061d38b85621f4f344f917de4a046268ca49b2148c61ec75e0a"
+checksum = "84d00bfa1dcbe909d6ae939596cb83786968f9e6edbf2a396a1adf7562f338da"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -665,15 +665,15 @@ dependencies = [
 
 [[package]]
 name = "cpui-icons"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f63a7ea9b38a3a60225b4bcc35848dcb41e599135b6683959005cc82cd494d40"
+checksum = "8ccf4337ecee30083cf63be2bc59805b708d2466b1298ba06e1ba81e3bed8300"
 
 [[package]]
 name = "cpui-render"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae113b77cb5fc3362934cfba3c0bc26cdc66d2728eab865e3d5599ede0fee1bc"
+checksum = "eda992b4da2267af9122f86652979506c04db09d23554ece58d6700149b06ea2"
 dependencies = [
  "fontconfig",
  "harfrust",
@@ -700,15 +700,16 @@ dependencies = [
  "web-time",
  "windows-sys 0.59.0",
  "winit",
+ "x11rb",
  "yeslogic-fontconfig-sys",
  "zeno",
 ]
 
 [[package]]
 name = "cpui-test"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a51cfb538addd115e9aa87e008e071295d605fdc262d76d9aa9500a05c61403d"
+checksum = "a9db5524dca5424a936067d74dc47bcfa3b6860335c9ef9b1120e51e8ea99547"
 dependencies = [
  "cpui",
  "cpui-render",

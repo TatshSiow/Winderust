@@ -568,9 +568,12 @@ same crate-visible controllers. Keep the source checks and behavioral tests for 
 - CI and releases check architecture, legacy names, and documentation before Rust checks. CI supports manual runs
   and cancels superseded runs for the same PR or branch.
 
-Review dependency PRs individually against release notes and diffs. Keep `cpui-test` on the same version as
-`cpui` so interaction tests exercise the production widgets. Verify locally and in CI before merging. Separate
-unrelated updates. Use `chore(deps): ...` for dependencies and imperative subjects otherwise.
+Review dependency PRs against release notes and diffs. Dependabot groups `cpui` and `cpui-test`.
+Keep their versions equal and verify `cargo tree --locked --workspace --all-features -i cpui`
+shows one implementation shared by the app and its tests. Repeat the [Search and navigation
+checks](https://github.com/TatshSiow/Winderust/issues/76) before retiring the disabled tab workaround.
+Verify locally and in CI before merging. Separate unrelated updates. Use `chore(deps): ...` for
+dependencies and imperative subjects otherwise.
 
 Windows CI runs automatically on PRs and pushes to `restruct`, `dev`, `main` and `cpui-port`.
 It checks the default build and the combined `runtime-benchmark` and `recovery-smoke` build.
