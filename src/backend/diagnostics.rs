@@ -3,13 +3,13 @@ use std::{
     fmt::{self, Display},
     fs::{self, OpenOptions},
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, SyncSender},
-        OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
+        Arc, Mutex, OnceLock,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use jiff::{tz::Offset, Timestamp};
@@ -20,12 +20,35 @@ const MAX_LOG_BYTES: u64 = 1024 * 1024;
 const MAX_RECORD_BYTES: usize = 64 * 1024;
 const QUEUE_CAPACITY: usize = 32;
 const FLUSH_TIMEOUT: Duration = Duration::from_millis(200);
-static LOG: OnceLock<SyncSender<Command>> = OnceLock::new();
+static LOG: OnceLock<Log> = OnceLock::new();
 static WRITE_WARNING: AtomicBool = AtomicBool::new(false);
+static UNCONFIRMED: AtomicUsize = AtomicUsize::new(0);
+
+struct Log {
+    writer: Option<SyncSender<Command>>,
+    fallback: PathBuf,
+}
 
 enum Command {
     Record(Record),
+    Critical(Arc<Record>, SyncSender<io::Result<()>>),
     Flush(SyncSender<()>),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Failure {
+    Full,
+    Disconnected,
+    Timeout,
+    Write(io::ErrorKind),
+    Spawn(io::ErrorKind),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum Delivery {
+    Primary,
+    Fallback(Failure),
+    Unconfirmed { primary: Failure, fallback: Failure },
 }
 
 struct Record {
@@ -71,6 +94,7 @@ pub(crate) fn initialize(name: &str) {
     // Publish the warning reader even when the filesystem or writer is unavailable.
     if !install(Reporter {
         error: |name, text| error(name, text),
+        shutdown_warning: |name, text| shutdown_warning(name, text),
         event,
         take_write_warning,
     }) {
@@ -81,14 +105,21 @@ pub(crate) fn initialize(name: &str) {
         return;
     };
     let path = executable.with_file_name(format!("{name}.log"));
-    let Ok(writer) = start_writer(
-        move |record| append_record(&path, record),
+    let fallback = path.with_extension("shutdown.log");
+    let writer = start_writer(
+        move |record, critical| append_record(&path, record, critical),
         flag_write_failure,
-    ) else {
+    );
+    if writer.is_err() {
         flag_write_failure();
-        return;
-    };
-    if LOG.set(writer).is_err() {
+    }
+    if LOG
+        .set(Log {
+            writer: writer.ok(),
+            fallback,
+        })
+        .is_err()
+    {
         return;
     }
     let previous = std::panic::take_hook();
@@ -125,7 +156,7 @@ pub(crate) fn take_write_warning() -> bool {
 }
 
 fn start_writer(
-    mut write: impl FnMut(&Record) -> io::Result<()> + Send + 'static,
+    mut write: impl FnMut(&Record, bool) -> io::Result<()> + Send + 'static,
     mut report_failure: impl FnMut() + Send + 'static,
 ) -> io::Result<SyncSender<Command>> {
     let (sender, receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
@@ -134,17 +165,20 @@ fn start_writer(
         .spawn(move || {
             let mut failed = false;
             while let Ok(command) = receiver.recv() {
-                match command {
-                    Command::Record(record) => {
-                        let write_failed = write(&record).is_err();
-                        if write_failed && !failed {
-                            report_failure();
-                        }
-                        failed = write_failed;
-                    }
+                let (result, receipt) = match command {
+                    Command::Record(record) => (write(&record, false), None),
+                    Command::Critical(record, receipt) => (write(&record, true), Some(receipt)),
                     Command::Flush(done) => {
                         let _ = done.try_send(());
+                        continue;
                     }
+                };
+                if result.is_err() && !failed {
+                    report_failure();
+                }
+                failed = result.is_err();
+                if let Some(receipt) = receipt {
+                    let _ = receipt.try_send(result);
                 }
             }
         })?;
@@ -164,7 +198,9 @@ pub(crate) fn native_error(name: &'static str, message: &'static str, code: u32)
 }
 
 fn record(level: &'static str, name: &'static str, message: impl Display, code: Option<u32>) {
-    let Some(log) = LOG.get() else { return };
+    let Some(log) = LOG.get().and_then(|log| log.writer.as_ref()) else {
+        return;
+    };
     let mut record = Record::new(level, name, message);
     record.native_code = code;
     // Drop new records when full/disconnected; never wait for capacity or disk I/O.
@@ -174,19 +210,118 @@ fn record(level: &'static str, name: &'static str, message: impl Display, code: 
 /// Called only at process exit or panic, never on recovery/UI submission paths.
 /// No writer join: disk stalls must not hold the process open indefinitely.
 pub(crate) fn finish() {
-    if let Some(log) = LOG.get() {
-        flush(log);
+    if let Some(writer) = LOG.get().and_then(|log| log.writer.as_ref()) {
+        if flush(writer).is_err() {
+            flag_write_failure();
+        }
     }
 }
 
-fn flush(log: &SyncSender<Command>) {
+fn send_failure<T>(error: TrySendError<T>) -> Failure {
+    match error {
+        TrySendError::Full(_) => Failure::Full,
+        TrySendError::Disconnected(_) => Failure::Disconnected,
+    }
+}
+
+fn wait_failure(error: RecvTimeoutError) -> Failure {
+    match error {
+        RecvTimeoutError::Timeout => Failure::Timeout,
+        RecvTimeoutError::Disconnected => Failure::Disconnected,
+    }
+}
+
+// A barrier only confirms queue progress. It cannot certify a previous write.
+fn flush(log: &SyncSender<Command>) -> Result<(), Failure> {
     let (done, received) = mpsc::sync_channel(1);
-    if log.try_send(Command::Flush(done)).is_ok() {
-        let _ = received.recv_timeout(FLUSH_TIMEOUT);
+    log.try_send(Command::Flush(done)).map_err(send_failure)?;
+    received.recv_timeout(FLUSH_TIMEOUT).map_err(wait_failure)
+}
+
+pub(crate) fn shutdown_warnings_confirmed() -> bool {
+    UNCONFIRMED.load(Ordering::Acquire) == 0
+}
+
+pub(crate) fn shutdown_warning(name: &'static str, message: impl Display) {
+    track_confirmation(&UNCONFIRMED, || write_shutdown_warning(name, message));
+}
+
+fn track_confirmation(unconfirmed: &AtomicUsize, write: impl FnOnce() -> bool) {
+    // An in-flight or failed warning must survive another caller's success.
+    unconfirmed.fetch_add(1, Ordering::AcqRel);
+    if write() {
+        unconfirmed.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
-fn append_record(path: &Path, record: &Record) -> io::Result<()> {
+fn write_shutdown_warning(name: &'static str, message: impl Display) -> bool {
+    let Some(log) = LOG.get() else {
+        flag_write_failure();
+        return false;
+    };
+    let delivery = deliver(
+        log.writer.as_ref(),
+        Record::new("ERROR", name, message),
+        move |record, done| {
+            // The fallback must remain usable even if the primary thread stalls.
+            // Serialize rotation here, never on the submitting thread.
+            std::thread::Builder::new()
+                .name("winderust-shutdown-log".into())
+                .spawn(move || {
+                    static FALLBACK: Mutex<()> = Mutex::new(());
+                    let _guard = FALLBACK
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let _ = done.try_send(append_record(&log.fallback, &record, true));
+                })
+                .map(drop)
+        },
+    );
+    if !matches!(delivery, Delivery::Primary) {
+        flag_write_failure();
+    }
+    !matches!(delivery, Delivery::Unconfirmed { .. })
+}
+
+// Reserve half of the shutdown warning budget for an independent file.
+// A late primary completion can leave a copy in both files.
+fn deliver(
+    writer: Option<&SyncSender<Command>>,
+    record: Record,
+    start_fallback: impl FnOnce(Arc<Record>, SyncSender<io::Result<()>>) -> io::Result<()>,
+) -> Delivery {
+    let start = Instant::now();
+    let record = Arc::new(record);
+    let (done, received) = mpsc::sync_channel(1);
+    let primary = writer
+        .ok_or(Failure::Disconnected)
+        .and_then(|writer| {
+            writer
+                .try_send(Command::Critical(record.clone(), done))
+                .map_err(send_failure)
+        })
+        .and_then(|()| receipt(received, FLUSH_TIMEOUT / 2));
+    let Err(primary) = primary else {
+        return Delivery::Primary;
+    };
+    let (done, received) = mpsc::sync_channel(1);
+    let result = start_fallback(record, done)
+        .map_err(|error| Failure::Spawn(error.kind()))
+        .and_then(|()| receipt(received, FLUSH_TIMEOUT.saturating_sub(start.elapsed())));
+    match result {
+        Ok(()) => Delivery::Fallback(primary),
+        Err(fallback) => Delivery::Unconfirmed { primary, fallback },
+    }
+}
+
+fn receipt(received: mpsc::Receiver<io::Result<()>>, budget: Duration) -> Result<(), Failure> {
+    received
+        .recv_timeout(budget)
+        .map_err(wait_failure)?
+        .map_err(|error| Failure::Write(error.kind()))
+}
+
+fn append_record(path: &Path, record: &Record, critical: bool) -> io::Result<()> {
     let suffix = if record.truncated {
         "\n[truncated]\n"
     } else {
@@ -223,8 +358,15 @@ fn append_record(path: &Path, record: &Record) -> io::Result<()> {
     }
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     file.write_all(line.as_bytes())?;
-    file.flush()
+    file.flush()?;
+    if critical {
+        file.sync_all()?;
+    }
+    Ok(())
 }
+
+#[cfg(test)]
+mod critical_tests;
 
 #[cfg(test)]
 mod tests {
@@ -235,7 +377,7 @@ mod tests {
         let (started, observed) = mpsc::sync_channel(1);
         let (release, blocked) = mpsc::sync_channel(1);
         let writer = start_writer(
-            move |_| {
+            move |_, _| {
                 let _ = started.try_send(());
                 let _ = blocked.recv_timeout(Duration::from_secs(5));
                 Ok(())
@@ -249,7 +391,7 @@ mod tests {
         observed.recv_timeout(Duration::from_secs(2)).unwrap();
         // Even a queued flush returns while the sink remains blocked.
         let before = std::time::Instant::now();
-        flush(&writer);
+        assert_eq!(flush(&writer), Err(Failure::Timeout));
         assert!(before.elapsed() < Duration::from_secs(2));
         for _ in 1..QUEUE_CAPACITY {
             writer
@@ -268,7 +410,7 @@ mod tests {
             ))),
             Err(mpsc::TrySendError::Full(_))
         ));
-        flush(&writer); // A full queue is also nonblocking.
+        assert_eq!(flush(&writer), Err(Failure::Full));
         release.send(()).unwrap();
         drop(release);
         drop(writer);
@@ -279,7 +421,7 @@ mod tests {
         let (seen, records) = mpsc::channel();
         let (reported, warnings) = mpsc::channel();
         let writer = start_writer(
-            move |record| {
+            move |record, _| {
                 seen.send(record.message.clone()).unwrap();
                 if record.message == "recovered" {
                     Ok(())
@@ -311,6 +453,7 @@ mod tests {
             initialize(&name);
             assert!(!client::install(client::Reporter {
                 error: |_, _| panic!("duplicate diagnostic reporter"),
+                shutdown_warning: |_, _| unreachable!(),
                 event: |_, _| unreachable!(),
                 take_write_warning: || false,
             }));
@@ -356,7 +499,7 @@ mod tests {
         let message = format!("a{}", "\u{1f980}".repeat(MAX_RECORD_BYTES / 4));
         let record = Record::new("ERROR", "test.record", &message);
         assert_eq!(record.message.len(), MAX_RECORD_BYTES - 3);
-        append_record(&path, &record).unwrap();
+        append_record(&path, &record, false).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.starts_with(&format!(
             "{:.precision$} [ERROR] pid={} event=test.record ",
@@ -369,7 +512,7 @@ mod tests {
         assert_eq!(fs::metadata(&backup).unwrap().len(), MAX_LOG_BYTES);
         let mut next = Record::new("ERROR", "test.native_error", "next entry");
         next.native_code = Some(0x8007_0005);
-        append_record(&path, &next).unwrap();
+        append_record(&path, &next, false).unwrap();
         assert!(fs::read_to_string(&path)
             .unwrap()
             .ends_with(" event=test.native_error error.code=0x80070005 next entry\n"));

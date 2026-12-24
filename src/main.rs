@@ -118,7 +118,16 @@ fn report_effective_mode_unregister_error(code: u32) {
     );
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
+    run();
+    if backend::diagnostics::shutdown_warnings_confirmed() {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
+    }
+}
+
+fn run() {
     if backend::interrupt_timing::run_worker_if_requested() {
         return;
     }
@@ -131,7 +140,7 @@ fn main() {
         report_recovery
     }) {
         if let Err(error) = recovery {
-            backend::diagnostics::error(
+            backend::diagnostics::shutdown_warning(
                 "recovery.watchdog.failed",
                 format_args!("Crash recovery failed: {error}"),
             );
@@ -279,7 +288,7 @@ fn main() {
         backend::diagnostics::error("ui.workspace.failed", error);
     }
     if let Err(error) = session.shutdown() {
-        backend::diagnostics::error("recovery.watchdog.shutdown_failed", &error);
+        backend::diagnostics::shutdown_warning("recovery.watchdog.shutdown_failed", &error);
     }
     backend::diagnostics::event("application.exit.completed", "Application exit completed.");
     backend::diagnostics::finish();

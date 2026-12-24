@@ -31,7 +31,7 @@ pub(super) enum Shutdown {
 }
 
 fn report_unconfirmed_capture() {
-    crate::application::diagnostics::error(
+    crate::application::diagnostics::shutdown_warning(
         "interrupt_timing.capture.finish_unconfirmed",
         "Exit worker did not confirm Interrupt Timing cleanup before workspace shutdown.",
     );
@@ -51,7 +51,10 @@ impl Workspace {
                 report_unconfirmed_capture();
             }
         } else if let Err(error) = self.interrupt_timing.finish() {
-            crate::application::diagnostics::error("interrupt_timing.capture.finish_failed", error);
+            crate::application::diagnostics::shutdown_warning(
+                "interrupt_timing.capture.finish_failed",
+                error,
+            );
         }
     }
 
@@ -70,7 +73,7 @@ impl Workspace {
                     }
                     Err(mpsc::TryRecvError::Empty) => {}
                     Ok(Err(error)) => {
-                        crate::application::diagnostics::error(
+                        crate::application::diagnostics::shutdown_warning(
                             "application.exit.unconfirmed",
                             error,
                         );
@@ -80,7 +83,7 @@ impl Workspace {
                         if *capture_handed_off {
                             report_unconfirmed_capture();
                         }
-                        crate::application::diagnostics::error(
+                        crate::application::diagnostics::shutdown_warning(
                             "application.exit.unconfirmed",
                             "The shutdown worker exited before confirming cleanup.",
                         );
@@ -213,7 +216,7 @@ impl Workspace {
                         Err(error) => Err(format!("Interrupt Timing handoff failed: {error}")),
                     };
                     if let Err(error) = &capture {
-                        crate::application::diagnostics::error(
+                        crate::application::diagnostics::shutdown_warning(
                             "interrupt_timing.capture.finish_failed",
                             error,
                         );
@@ -297,7 +300,8 @@ fn session_end_after_capture_handoff_records_uncertainty_before_host_exit() {
     let (log, errors) = mpsc::channel();
     LOG.set(log).unwrap();
     assert!(diagnostics::install(diagnostics::Reporter {
-        error: |name, message| {
+        error: |name, _| assert!(!name.starts_with("interrupt_timing.capture.")),
+        shutdown_warning: |name, message| {
             if name.starts_with("interrupt_timing.capture.") {
                 LOG.get()
                     .unwrap()
