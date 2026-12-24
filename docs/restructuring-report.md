@@ -6,10 +6,10 @@ The approved M8 integration retired all tracked dependency findings. Keep one Wi
 executable with nine logical owners. A clean inventory establishes the dependency checkpoint.
 Behavioral, recovery and performance certification remain separate release decisions.
 
-**Hold release promotion.** [Integrated dev at c5cabce6e7](https://github.com/TatshSiow/Winderust/commit/c5cabce6e727d37db673f00e12ccb316a6c6fcc9)
-includes the worker and recovery tests. Of 24 scenarios, 23 pass at their stated
-scope. R2 records the limit of single-owner recovery. L2 still lacks a real elevated
-session end and the diagnostic writer can lose records. See the
+**Hold release promotion.** [Integrated dev at 43262356b1](https://github.com/TatshSiow/Winderust/commit/43262356b1e4efed24bca7b0a39b7e57c9ccff9c)
+includes the critical shutdown diagnostic fix. Of 24 scenarios, 23 pass at their
+stated scope. R2 records the limit of single-owner recovery. L2 still requires
+verification during a real elevated session end. See the
 [acceptance register](restructuring-acceptance.md). Keep CPUI and cpui-test on 0.3.0
 for the performance comparison.
 
@@ -66,6 +66,8 @@ The comparison used separate Cargo targets for the independent and combined buil
 | [#133](https://github.com/TatshSiow/Winderust/pull/133) | [0dbae42e58](https://github.com/TatshSiow/Winderust/commit/0dbae42e5880b93b84107c91118c2372627de23b) | 2054 | 2068 | 33 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/51227857098) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/51227857098/artifacts/17618543816) |
 | [#140](https://github.com/TatshSiow/Winderust/pull/140) | [e0350d946c](https://github.com/TatshSiow/Winderust/commit/e0350d946cfc9156a52a93b188b6c7968567303c) | 2054 | 2068 | 33 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/51231989992) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/51231989992/artifacts/17619324790) |
 | [#141](https://github.com/TatshSiow/Winderust/pull/141) | [c5cabce6e7](https://github.com/TatshSiow/Winderust/commit/c5cabce6e727d37db673f00e12ccb316a6c6fcc9) | 2054 | 2068 | 33 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/51301812849) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/51301812849/artifacts/17650306684) |
+| [#142](https://github.com/TatshSiow/Winderust/pull/142) | [4328f01259](https://github.com/TatshSiow/Winderust/commit/4328f0125934e93f76c737bf37c88b586534e394) | 2060 | 2074 | 33 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/51480375670) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/51480375670/artifacts/17726125516) |
+| [#143](https://github.com/TatshSiow/Winderust/pull/143) | [43262356b1](https://github.com/TatshSiow/Winderust/commit/43262356b1e4efed24bca7b0a39b7e57c9ccff9c) | 2060 | 2074 | 33 | [Windows](https://github.com/TatshSiow/Winderust/actions/runs/51484584712) · [inventory](https://github.com/TatshSiow/Winderust/actions/runs/51484584712/artifacts/17727990289) |
 
 The recovery suites ran 15 cases each through #131 and 16 each from #132.
 From #139, both suites emitted all 16 distinct native verification markers.
@@ -123,28 +125,11 @@ checks in place.
   rule, the power check replaced the ordinary decision clear. The other markers kept their
   order. These are entry markers, including paths for disabled features. They do not show
   that every feature was active or that Windows calls completed.
-- [#131](https://github.com/TatshSiow/Winderust/pull/131) reproduces session end after a
-  successful handoff. Before the fix the diagnostic sink was empty at the simulated Host
-  flush boundary. The delayed failure arrived later. The fix reports unconfirmed cleanup
-  synchronously to the sink while the worker keeps the result. It passed 35 focused cases
-  and five extra repetitions. The test drops the workspace after the callback. It does
-  not force a Windows logoff, exercise disk failure or guarantee delivery to disk.
-- A separate Windows subprocess probe on `0d4bacea66` simulated the same session
-  end with the real Host writer. In three pending and three delayed-failure runs
-  the log contained `interrupt_timing.capture.finish_unconfirmed` before
-  `application.exit.completed`. With an exclusive file lock, all three runs lost
-  both records even though `finish()` returned. Reopening the file did not replay
-  them. A later failure can be written only while a writer is available. The
-  bounded flush has no durable acknowledgement. Keep L2 open.
-- A fresh default test build of `e0350d946c` ran the Host probe in a separate
-  child per case. Five children kept the completion channel open. Five received
-  a late failure after the Host flush. All ten writable logs showed the warning
-  exactly once before the completion record. Five more children held an
-  exclusive lock on the initialized log from just before simulated session end
-  until `finish()` returned. All five raised the in-memory
-  write warning once but lost both records. The worker could log its delayed
-  failure after unlocking only because the fixture kept the child alive.
-  These tests check file contents after exit and do not simulate power loss.
+- [#131](https://github.com/TatshSiow/Winderust/pull/131) corrected a missing report
+  during simulated session end. After handoff, the worker retains cleanup
+  ownership while Host reports uncertainty before flushing diagnostics.
+  The subsequent [L2 checks](#l2-shutdown-evidence)
+  distinguish reporting, storage acknowledgement and capture cleanup.
 - [#132](https://github.com/TatshSiow/Winderust/pull/132) includes the second committed
   transition back to the original plan during an outage. It injects a broken acknowledgement
   after the watchdog accepts Begin or Commit on a real pipe. Both cases blocked further
@@ -155,6 +140,61 @@ checks in place.
   With the parent blocked, killing the helper and then the parent left CPU Set 256 or
   affinity `0x1` in the surviving child. The priority case retained Idle. This deliberately
   removes both opportunities for recovery. It does not simulate exact simultaneous timing.
+
+### L2 shutdown evidence
+
+Before #142, ten simulated session ends on `e0350d946c` logged the warning
+before completion on writable storage. An exclusive file lock lost both
+records in all five trials despite a completed flush.
+[#142](https://github.com/TatshSiow/Winderust/pull/142) requires a receipt
+for the individual warning after write and sync. Ordinary submission remains
+nonblocking. Verify three distinct outcomes.
+
+1. **Shipping binary.** Run the unmodified `4328f01259` release in recovery
+   mode. On a system without another instance or a managed plan, keep one
+   disposable helper on an empty pipe. Let four isolated copies time out
+   waiting for the recovery handoff. Check `recovery.watchdog.failed` after
+   each exits. With writable logs the primary held one record. With only
+   `winderust-recovery.log` locked, `winderust-recovery.shutdown.log` held
+   one record in both trials. With both locked, neither retained a record.
+   All four returned 2 after 5.09–5.14 s including the 5 s handoff wait.
+   This fatal path always exits 2, regardless of delivery.
+2. **Host exit status.** Two unoptimized test exports of `c81eb3eb4c`
+   (same tree as `4328f01259`) kept the exit decision in `main()`. One
+   replaced startup with a warning sequence. The other exercised the
+   offscreen handoff and session-end callback with simulated capture and
+   recovery. Another process locked the files and checked them after exit.
+   Across five repetitions of 14 cases, all 40 expected successes returned
+   0 and all 30 unconfirmed deliveries returned 1. A locked primary sent
+   warnings to the fallback. After unlocking both files, a later successful
+   write did not clear the earlier failure.
+3. **Native cleanup.** The desktop executable still needs the same lock
+   trials during real elevated session termination in an isolated session.
+   Verify cancellation, ETW session and lease identity, helper exit, failed
+   stop or clear, mismatched ownership, restart and competing capture.
+   Inspect the logs after termination. A persisted warning can report
+   unconfirmed cleanup. A successful cleanup cannot prove delivery.
+
+Use three consecutive warnings for unconfirmed capture, unconfirmed exit
+and failed recovery, then a separate final queue flush. Times below sum
+the measured calls, excluding fixture coordination, in five processes per
+condition. Storage stalls are injected. Locks are real.
+
+| Condition | Median ms | Range ms | Exit |
+| --- | ---: | ---: | ---: |
+| Writable | 3.95 | 3.42–4.55 | 0 |
+| Primary locked | 4.30 | 3.96–4.78 | 0 |
+| Both locked | 1.27 | 1.18–1.36 | 1 |
+| Both locked until third warning | 2.35 | 2.28–3.17 | 1 |
+| Primary stalled for 20 s | 541.43 | 530.32–632.17 | 0 |
+| Both stalled for 20 s | 817.43 | 812.96–825.75 | 1 |
+
+With both sinks stalled, the median sum for warnings alone was 614.23 ms.
+Individual calls took 200.40–214.09 ms. The 200 ms wait budget is per
+warning and excludes scheduling overhead. The final flush took a median
+202.50 ms. External time from the test gate to exit was 826.87–838.26 ms.
+Ordinary submission during the dual stall took 8–22 µs. These timings
+exclude forced termination and power loss.
 
 ### Recovery after owner loss
 
@@ -213,14 +253,14 @@ for the application. Hashes below identify the local binaries.
 | Original | `070f534031b329ceec1c1e00f72d4f590b7866c3` | `0947a99f5a43` |
 | Intermediate | `e4c1f818f38ef2a000da74a4a5eb0722b015c568` | `516753744adc` |
 | Earlier integrated control | `bf2c6cb2fec4fcec7fb2b730328bb9b7494775ec` | `d62694034bbc` |
-| Verified dev | `e0350d946cfc9156a52a93b188b6c7968567303c` | `1b50d0b3caf6` |
+| Earlier dev, #140 | `e0350d946cfc9156a52a93b188b6c7968567303c` | `1b50d0b3caf6` |
+| Integrated helper, #142 | `4328f0125934e93f76c737bf37c88b586534e394` | `669a239c7913` |
 
-The full-shell comparison below uses verified dev built in a clean checkout and
-a fresh Cargo target. #141 changed only documentation. The preview and initial
-synthetic catalog tables use the earlier integrated control. From that control to
-#140 the only product-tree changes are under `#[cfg(test)]`. The lockfile and
-shipping code are unchanged. Keep the
-different binary hashes and benchmark exports separate.
+The full application measurements below refer to #140 as verified dev.
+#141 and #143 changed documentation only. #142 changed shutdown diagnostics.
+The preview and first synthetic comparisons use the earlier integrated control.
+Between that build and #140, product changes were confined to `#[cfg(test)]`.
+Keep their binary hashes and benchmark exports separate.
 
 #### Full application and helper on verified dev
 
@@ -374,6 +414,36 @@ Build monitoring missed part of the second block before the pulse. The
 test harness also showed this activity without the watchdog. It did not
 reproduce the extra handle or the two new thread IDs in production.
 Trace the real pair before attributing those differences to any component.
+
+#### Isolated production recovery helpers
+
+Use the original, intermediate and #142 release images on AC. Check for
+other instances and managed plans first. Start each isolated copy with
+`--winderust-recovery-watchdog` and an empty command pipe. Sample from
+age 5 s, then close the pipe and verify clean exit and unchanged plans.
+Repeat with thread counters and Windows process snapshots. Each cycle
+count below represents one launch. #143 has the same product sources as #142.
+
+| Image | Process only to 43 s | Snapshots to 43 s | Snapshots to 130 s | Handles |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 1,517,913 | 2,768,908 | 2,570,537 | 207 → 208 |
+| Intermediate | 2,332,108 | 2,065,459 | 1,612,803 | 207 → 208 |
+| #142 | 2,506,290 | 2,365,977 | 2,164,377 | 207 → 208 |
+
+Every launch gained one handle near 30 s and recorded measurable cycles
+despite a zero CPU time delta. In all profiled runs one ALPC port disappeared
+and a manual-reset event and a handle to a new thread appeared. Three
+startup threads exited and two started. Threads with entry points in
+`ntdll.dll` accounted for the cycle deltas. Entry addresses cannot identify
+the caller.
+
+Repeat for 130 s in intermediate, #142, original order without competing
+builds. Handles stayed at 208 after the transition. A fourth thread retired near
+67 s on the original and #142, using 842,957 and 741,081 cycles respectively.
+It remained alive on the intermediate build. A separate #142 pilot also
+observed this exit at 67 s. Compilation overlapped the pilot and some
+short trials. Trace the full application and helper together to assess
+sustained growth, CPU cost and energy.
 
 #### Read-only Dashboard and Process List
 
@@ -676,7 +746,9 @@ Failure P95 changes in the same order were +5.35%, +4.15%, +4.45%, +4.56%,
 +15.21% and +6.82%. Including first dispatch and warmup gave +5.19%. Warm
 CPU time rose 4.91% and cycles rose 5.48%. All six warm P99 pairs exceeded
 +5% against the intermediate. Against the original, warm P95 and P99 rose
-2.90% and 4.07%.
+2.90% and 4.07% in the first six pairs. Both figures also hold across all
+12 pairs. For P99 the middle two changes in both sets were +3.76582% and
++4.36863%. The reversed six alone gave +4.31669% against the original.
 
 Reverse each launch order and repeat failure alone with the same binaries.
 The next six warm P95 changes against I were +1.77%, +5.84%, +7.65%,
@@ -702,11 +774,113 @@ per pass in the late window. Median late-to-early latency ratios were
 1.256. All controlled failures finished within 1.41 seconds of their catalog
 epoch, before the earlier three-second transition. That epoch excludes startup.
 
-The 500-row fixture still performs 15 name misses and one wildcard match per
-row, builds ordered target maps and copies 500 failed paths. Dispatch fails
-before per-target classification, suspension, journal or job work. Source review
-found no additional scan. Measure these stages separately before attributing
-the timing difference.
+#### CPU Limiter controlled failure after #142
+
+Repeat the 500-row, 16-rule failure command above. C now denotes #142,
+which has the same product sources as integrated #143. Each row misses
+15 names and matches the wildcard. Dispatch fails before classification,
+suspension, job work or journal updates. In separate untimed runs, six
+exports agreed on 1,500 ordered 50% requests across three passes, including
+PID, generation and path. Each pass returned 500 failed paths, zero
+admissions and no automatic exclusions.
+
+The table shows paired changes for uninstrumented release test binaries
+with the full test list. Average process CPU time and thread cycles within
+each launch. Take elapsed P95 and P99 at ranks 570 and 594 of its 600 warm
+passes. Compute each paired change before taking the median.
+
+| Order | CPU vs O | Cycles vs O | P95 vs O | P99 vs O | CPU vs I | Cycles vs I | P95 vs I | P99 vs I |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| OIC | +7.14% | +7.08% | +19.63% | +28.59% | +7.14% | +6.68% | +17.40% | +17.78% |
+| CIO | +2.41% | +3.21% | +2.40% | −11.70% | +3.66% | +2.89% | +1.30% | +5.77% |
+| ICO | −8.60% | −4.01% | −15.08% | −22.07% | 0.00% | +1.59% | +7.65% | +5.49% |
+| OCI | +6.10% | +3.67% | +7.86% | +10.40% | +2.35% | +4.07% | +3.78% | +4.49% |
+| COI | −4.55% | −4.22% | −6.48% | −12.02% | −1.18% | −2.07% | +1.89% | −2.41% |
+| IOC | −5.32% | −6.11% | −43.99% | −55.52% | −4.30% | −1.70% | −4.96% | −9.58% |
+| Median | −1.07% | −0.40% | −2.04% | −11.86% | +1.18% | +2.24% | +2.84% | +4.99% |
+
+Against I, two P95 pairs and three P99 pairs exceeded +5%. The P95
+interquartile range was +1.30% to +7.65%. Against O, one P99 of 6.842 ms
+contributed to a wide spread. Keep the 5% CPU and P95 investigation
+threshold and report P99 separately.
+
+The second series paired I and C alone, with each harness first in
+three of six blocks. Each block used two control and two instrumented
+launches. Keep the original test lists in both builds (1,996 for I and
+2,135 for C). Removing unrelated test registrations in an exploratory
+build shifted mean elapsed time by 15–24%. The full controls reused the
+same binaries as the first series. First dispatch medians were 2.58 ms
+for I and 2.61 ms for C. The following changes compare C with I after
+warmup. Only the last two columns include stage clocks.
+
+| Block | CPU | Cycles | P95 | P99 | Probe P95 | Probe P99 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 IC | −1.20% | −0.65% | +0.23% | +2.71% | −4.57% | −12.64% |
+| 2 CI | 0.00% | +2.00% | +3.97% | +10.12% | +2.46% | +10.01% |
+| 3 CI | +2.41% | +2.28% | +4.43% | +15.99% | +1.32% | −5.43% |
+| 4 IC | −2.35% | −2.92% | −6.20% | −12.68% | −4.77% | +1.59% |
+| 5 IC | +1.19% | 0.00% | +1.54% | +2.80% | −4.24% | −12.98% |
+| 6 CI | −2.27% | −1.02% | −1.12% | +2.63% | −5.71% | −6.25% |
+| Median | −0.60% | −0.32% | +0.88% | +2.76% | −4.40% | −5.84% |
+
+No uninstrumented CPU or P95 pair in this repeat exceeded +5%. Two
+P99 pairs did. Retain the 9.079 ms maximum in the last C launch.
+That pass used 5.945 million thread cycles. Its elapsed time alone
+cannot distinguish scheduling delay from computation.
+
+In disposable exports, take 2,008 monotonic timestamps per pass, sum
+disjoint intervals and write the counters outside the measured operation.
+Check the ordered requests separately. Means below are across 3,600 warm
+passes per revision in microseconds. The last column compares the mean
+contributions on each launch's six slowest **whole passes**. Individual
+stage percentiles can occur on different passes.
+
+| Stage | Mean I | Mean C | Paired P95 | Paired P99 | Slowest passes Δ µs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rule selection and filter | 1,158.1 | 1,138.3 | +1.86% | −1.25% | +61.48 |
+| Path and candidate preparation | 644.5 | 567.9 | −11.42% | −5.73% | −87.23 |
+| Ordered target insertion | 90.9 | 89.1 | −8.33% | +6.49% | +20.87 |
+| Copy targets for dispatch | 67.4 | 71.9 | +8.22% | −3.32% | −7.08 |
+| Collect failed paths | 28.5 | 27.6 | −0.45% | −5.18% | +6.07 |
+| Sort and deduplicate failures | 3.88 | 3.92 | +4.04% | −0.68% | +0.16 |
+| Build status snapshot | 0.13 | 0.19 | Clock limited | Clock limited | +0.61 |
+
+Candidate preparation includes path conversion, key construction,
+eligibility, suppression and ancestor checks. Lookup and loop bookkeeping
+added 31.39 µs on the slowest passes and the remaining time increased by
+47.88 µs. Snapshot construction measured zero in 1,720 of 7,200 samples.
+
+Instrumentation shifted whole-pass P99 by +5.67% on I and −1.85% on C.
+It reversed the comparison between revisions. Target insertion and
+copying merit follow-up, but these probes cannot assign the control
+tail to either stage. Keep production behavior unchanged.
+
+#### Allocation costs of the same failed dispatch
+
+Use separate optimized exports with the [allocation counter](../benchmark/catalog_heap.rs)
+and unrelated tests omitted. For each revision, verify all 1,500 ordered
+requests and the failed paths in a separate process. Alternate I and C
+over six pairs. Discard 20 passes per launch and measure 20 more. All 120
+warm passes per revision agreed across 25 allocation categories.
+
+| Per pass | Intermediate | #142 |
+| --- | ---: | ---: |
+| Rust allocation requests | 6,717 | 5,717 |
+| Cumulative requested bytes | 599,562 | 555,562 |
+| Peak live requested bytes across the test process | 603,516 | 603,532 |
+
+[#96](https://github.com/TatshSiow/Winderust/pull/96) folds ASCII case
+in place for two identity keys per row. That accounts for all 1,000 fewer
+requests and 44,000 fewer cumulative bytes. The peaks include existing
+test data. They give no evidence of a working-set reduction.
+
+Cached lookup, UTF-8 decoding and rule selection allocated nothing in this
+fixture. Each normalized key, owned candidate path, failure key, target
+path and failed-path copy cost 22,000 bytes across 500 rows in both builds.
+The selected map requested 182,768 bytes in 82 allocations. Control clones
+requested 28,500 bytes plus 56,000 for their vector. The failure vector
+requested 12,000 bytes in addition to its path copies. These accounting
+runs provide no latency evidence.
 
 ### Uninstrumented Windows application
 
@@ -893,7 +1067,9 @@ those columns can give a different sign from the median of the paired changes.
 - Repeat [foreground and accessibility checks](https://github.com/TatshSiow/Winderust/issues/76)
   with narrow and wide layouts, Search open and closed, keyboard navigation and overflowing
   tabs. Keep the localized workaround under review during CPUI upgrades.
-- Repeat matched full-shell runs on AC and battery. Capture cold and warm
+- Run six counterbalanced blocks on each power source. The launch plan passed
+  eight offline checks for the three pinned images. The planned 36 launches per
+  power source still require a supervised desktop. Capture cold and warm
   startup, first usable data, input latency, owned restoration and clean exit. Match
   foreground time and process populations. Keep untraced controls alongside traces.
 - Follow one process through 30 minutes, one, four and eight hours. Cover Dashboard,
