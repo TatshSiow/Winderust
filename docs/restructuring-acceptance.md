@@ -1,7 +1,8 @@
 # Restructuring acceptance register
 
-The integrated checkpoint is [e0350d946c](https://github.com/TatshSiow/Winderust/commit/e0350d946cfc9156a52a93b188b6c7968567303c).
-The [Windows run](https://github.com/TatshSiow/Winderust/actions/runs/51231989992) used the locked
+The integrated checkpoint is [c5cabce6e7](https://github.com/TatshSiow/Winderust/commit/c5cabce6e727d37db673f00e12ccb316a6c6fcc9).
+It changes only documentation from [e0350d946c](https://github.com/TatshSiow/Winderust/commit/e0350d946cfc9156a52a93b188b6c7968567303c).
+The [Windows run](https://github.com/TatshSiow/Winderust/actions/runs/51301812849) used the locked
 workspace in the default and all-feature test configurations, with standalone and combined
 recovery tests. Local runs used Windows 11 Home 10.0.26300, Intel Core 5 210H, Rust 1.99.1
 x64 MSVC and separate Cargo targets. The [report](restructuring-report.md) identifies release
