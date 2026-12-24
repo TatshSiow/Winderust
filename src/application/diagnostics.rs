@@ -4,6 +4,7 @@ use std::{fmt, sync::OnceLock};
 
 pub(crate) struct Reporter {
     pub(crate) error: fn(&'static str, fmt::Arguments<'_>),
+    pub(crate) shutdown_warning: fn(&'static str, fmt::Arguments<'_>),
     pub(crate) event: fn(&'static str, &'static str),
     pub(crate) take_write_warning: fn() -> bool,
 }
@@ -17,6 +18,13 @@ pub(crate) fn install(reporter: Reporter) -> bool {
 pub(crate) fn error(name: &'static str, message: impl fmt::Display) {
     if let Some(reporter) = REPORTER.get() {
         (reporter.error)(name, format_args!("{message}"));
+    }
+}
+
+/// Only for shutdown paths where a best-effort queue submission is insufficient.
+pub(crate) fn shutdown_warning(name: &'static str, message: impl fmt::Display) {
+    if let Some(reporter) = REPORTER.get() {
+        (reporter.shutdown_warning)(name, format_args!("{message}"));
     }
 }
 
