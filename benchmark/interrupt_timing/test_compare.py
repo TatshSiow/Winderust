@@ -76,8 +76,48 @@ class ComparisonTests(unittest.TestCase):
         data["per_cpu"].append({"cpu": 2, "dpc_count": 0, "isr_count": 0, "dpc_ms": 0, "isr_ms": 0})
         self.assertIn("counts differ", compare.compare(before, read(data), same_topology=True))
 
+    def test_per_cpu_counts_are_required_and_only_include_positive_intervals(self):
+        for field, value in (("dpc_count", None), ("isr_count", None), ("dpc_count", True),
+                             ("dpc_count", 1.0), ("dpc_count", -1), ("dpc_count", 0),
+                             ("isr_count", 1), ("dpc_count", 262_144)):
+            data = fixture()
+            row = data["per_cpu"][0]
+            if value is None:
+                del row[field]
+            else:
+                row[field] = value
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                read(data)
+
+    def test_inclusive_times_fit_counts_and_the_shared_capture_limit(self):
+        data = fixture()
+        data["timeline"][0]["dpc_ms"] = 1000.25
+        data["per_cpu"][0]["dpc_ms"] = 1000.75
+        with self.assertRaises(ValueError):
+            read(data)  # One DPC cannot contribute more than 1000 ms to one bucket.
+        data["per_cpu"][0]["dpc_count"] = 2
+        self.assertEqual(read(data).totals[0], 1000.75)
+
+        for bucket in data["timeline"]:
+            bucket["dpc_ms"] = 1000.2
+        data["per_cpu"][0].update(dpc_count=1, dpc_ms=5000.5)
+        data["per_cpu"][1].update(dpc_count=1, dpc_ms=0.5)
+        with self.assertRaises(ValueError):
+            read(data)  # Matching totals cannot justify a single DPC longer than five seconds.
+
+        data = fixture(per_cpu=None)
+        data["timeline"][0]["dpc_ms"] = 262_142 * 1000
+        read(data)  # Also one ISR and one Threaded DPC, in different buckets.
+        with self.assertRaises(ValueError):
+            read(dict(data, incomplete_intervals=1))
+        data["timeline"][0]["dpc_ms"] += 1
+        with self.assertRaises(ValueError):
+            read(data)
+
     def test_reject_malformed_or_unsupported_reports(self):
         for changes in ({"version": 2}, {"events_lost": True}, {"invalid_intervals": -1},
+                        {"events_lost": 2**32}, {"buffers_lost": 2**32},
+                        {"modules": [None]}, {"capture_start": 42},
                         {"per_cpu": []}, {"timeline": fixture()["timeline"][:-1]}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 read(fixture(**changes))
