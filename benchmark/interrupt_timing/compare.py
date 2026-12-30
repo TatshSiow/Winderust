@@ -106,7 +106,9 @@ def read_report(stream):
             if not math.isclose(totals[i], math.fsum(row[i] for row in cpu_times), abs_tol=1e-9):
                 raise ValueError("per-CPU times disagree with the timeline")
         cpus = cpu_times
-    if sum(counts) + quality["incomplete_intervals"] > MAX_INTERVALS:
+    # Unresolved events can overlap timed intervals and include zero-duration events.
+    retained = max(sum(counts), quality["unresolved_attribution"])
+    if retained + quality["incomplete_intervals"] > MAX_INTERVALS:
         raise ValueError("intervals exceed capture capacity")
     return Report(quality, totals, cpus)
 
