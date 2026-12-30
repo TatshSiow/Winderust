@@ -219,6 +219,8 @@ pub(in crate::ui) struct List {
     preferences: ProcessListSettings,
     guard: ProcessGuardSettings,
     column_widths: [f32; Column::COUNT],
+    scroll: (f32, f32),
+    restore_scroll: bool,
     sort: Option<(Column, SortDirection)>,
     expanded: BTreeSet<OsString>,
     selected: Option<RowKey>,
@@ -238,6 +240,8 @@ impl Default for List {
             preferences: ProcessListSettings::default(),
             guard: ProcessGuardSettings::default(),
             column_widths: [-1.0; Column::COUNT],
+            scroll: (0.0, 0.0),
+            restore_scroll: false,
             sort: Some((Column::Name, SortDirection::Ascending)),
             expanded: BTreeSet::new(),
             selected: None,
@@ -279,7 +283,8 @@ impl List {
         }
     }
 
-    pub(in crate::ui) fn clear_snapshot(&mut self) {
+    pub(in crate::ui) fn clear_snapshot(&mut self, on_dashboard: bool) {
+        self.restore_scroll = on_dashboard;
         self.snapshot = None;
         self.icons = ExecutableIcons::default();
         self.projection = RowProjection::default();
@@ -504,6 +509,19 @@ impl List {
                 table_empty_state(ui, ROW_HEIGHT, t!("process_list.no_filter_matches"));
             }
             let table = result.response();
+            // CPUI drops both scroll offsets when the loading frame omits the table.
+            // Restore them once on fresh rows. CPUI still owns focus and clamps the offsets.
+            if std::mem::take(&mut self.restore_scroll) {
+                let (x, y) = self.scroll;
+                if x != 0.0 {
+                    ui.set_scroll_offset_x(&table, x);
+                }
+                if y != 0.0 {
+                    ui.set_scroll_offset(&table, y);
+                }
+            } else {
+                self.scroll = (ui.scroll_offset_x(&table), ui.scroll_offset(&table));
+            }
             if table_interactive {
                 // Buttons and icons own their clicks instead of forwarding them to the row.
                 let right_clicked = if table.secondary_clicked() {
@@ -649,11 +667,17 @@ impl List {
         };
         let label = t!("process_list.settings");
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.text_input(&mut self.search)
+            if ui
+                .text_input(&mut self.search)
                 .aria_label(t!("process_list.search_placeholder"))
                 .placeholder(search_placeholder(count))
                 .w(280)
-                .clearable();
+                .clearable()
+                .response()
+                .changed()
+            {
+                self.scroll = (0.0, 0.0);
+            }
             ui.spacer();
             if ui.button(&label).icon(IconName::Settings).clicked() {
                 ui.open_dialog(SETTINGS_DIALOG);
@@ -1716,7 +1740,7 @@ mod interaction_tests {
         snapshot.population.processes[1].creation_time = Some(suspended.1 + 1);
         list.record(Ok(snapshot));
         assert_eq!(order(&mut list, &status), [1, 0]);
-        list.clear_snapshot();
+        list.clear_snapshot(false);
         assert!(order(&mut list, &status).is_empty());
     }
 
@@ -2432,9 +2456,7 @@ mod interaction_tests {
         test.app.stop();
     }
 
-    #[test]
-    fn process_menu_keyboard_reveals_a_scrolled_off_row_before_opening() {
-        let mut test = process_list(560.0, 470.0);
+    fn scrolling_fixture() -> LiveSnapshot {
         let mut snapshot = grouped_fixture().expect("process list fixture");
         let template = snapshot.population.processes[0].clone();
         snapshot.population.processes.extend((3..=80).map(|id| {
@@ -2446,9 +2468,88 @@ mod interaction_tests {
                 ..template.clone()
             }
         }));
+        Ok(snapshot)
+    }
+
+    fn long_process_list() -> Harness<Fixture> {
+        let mut test = process_list(560.0, 470.0);
+        test.app.list.record(scrolling_fixture());
+        test.frame();
+        test.frame();
+        test
+    }
+
+    #[test]
+    fn parked_table_recovers_viewport_after_loading() {
+        crate::ui::test_both_languages(|_| {
+            let mut test = long_process_list();
+            let first = "grouped.exe (2)";
+            let at = test.get(Role::Label, first).center();
+            test.click(Role::Label, "worker-10.exe");
+            test.scroll_at(at, 0.0, 800.0);
+            test.scroll_at(at, 280.0, 0.0);
+            test.frame();
+            let row = test
+                .all(Role::Label)
+                .into_iter()
+                .find(|row| row.name().is_some_and(|name| name.starts_with("worker-")))
+                .unwrap();
+            let name = row.name().unwrap();
+            let position = row.node.bounds().unwrap();
+            assert!(position.x1 < 0.0 && bounds(&test, Role::Label, first).is_none());
+            assert_eq!(test.focused(), Some(test.only(Role::Table)));
+
+            // Retain the same CPUI context while the Dashboard waits for a fresh sample.
+            test.app.list.clear_snapshot(true);
+            test.frame();
+            test.frame();
+            assert!(test.all(Role::Table).is_empty());
+            test.app.list.record(scrolling_fixture());
+            test.frame();
+            test.frame();
+            assert_eq!(bounds(&test, Role::Label, name), Some(position));
+            assert!(bounds(&test, Role::Label, first).is_none());
+            assert_eq!(test.focused(), Some(test.only(Role::Table)));
+            test.app.stop();
+        });
+    }
+
+    #[test]
+    fn parked_table_respects_search_edits_and_pid_reuse() {
+        let mut test = long_process_list();
+        let name = "worker-10.exe";
+        let pid = u32::MAX - 10;
+        test.click(Role::Label, name);
+        assert!(test.app.list.selected == Some(RowKey::Process(pid, Some(1))));
+        test.scroll_at(test.get(Role::Label, name).center(), 0.0, 800.0);
+        test.frame();
+        assert!(bounds(&test, Role::Label, name).is_none());
+
+        test.app.list.clear_snapshot(true);
+        test.frame();
+        let search = t!("process_list.search_placeholder");
+        test.click(Role::TextInput, &search);
+        test.type_text("worker");
+        let mut snapshot = scrolling_fixture().unwrap();
+        let replacement = snapshot
+            .population
+            .processes
+            .iter_mut()
+            .find(|p| p.id == pid)
+            .unwrap();
+        replacement.creation_time = Some(2);
         test.app.list.record(Ok(snapshot));
         test.frame();
         test.frame();
+        assert!(bounds(&test, Role::Label, name).is_some());
+        assert!(test.app.list.selected.is_none());
+        assert_eq!(test.focused(), Some(test.get(Role::TextInput, &search)));
+        test.app.stop();
+    }
+
+    #[test]
+    fn process_menu_keyboard_reveals_a_scrolled_off_row_before_opening() {
+        let mut test = long_process_list();
         let name = "grouped.exe (2)";
         test.secondary_click(Role::Label, name);
         test.key(Key::Escape);

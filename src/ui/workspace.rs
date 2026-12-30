@@ -585,7 +585,7 @@ impl Workspace {
     fn park_readings(&mut self) {
         self.reader.park();
         self.metrics_reader.park();
-        self.processes.clear_snapshot();
+        self.processes.clear_snapshot(self.page == Page::Dashboard);
         self.power_pages.invalidate_catalog();
     }
 
