@@ -406,6 +406,25 @@ buckets with the engine decisions and Action Log. Check the event loss and
 invalid interval counts before interpreting the result. Keep diagnostic runs
 separate from performance measurements because capture adds work to the system.
 
+Compare two completed Interrupt Timing JSON exports offline with Python 3.
+
+```powershell
+python -B benchmark/interrupt_timing/compare.py before.json after.json
+python -B benchmark/interrupt_timing/test_compare.py
+```
+
+Use matched workloads. The tool reads the current five one-second buckets and
+reports inclusive milliseconds for DPC, ISR and Threaded DPC separately. It
+accepts at most 1 MiB per file. Lost events, lost buffers or invalid intervals
+withhold deltas. Review excluded boundary intervals and missing module names
+separately. A change in inclusive time does not identify a device or a cause.
+
+Add `--same-topology` only after verifying that both captures used the same
+machine and logical processor mapping. The export has no topology identifier.
+Per-CPU comparisons also require compatible, complete processor rows on both
+sides. Threaded DPC has no per-CPU breakdown. The comparison starts no trace
+and leaves both files unchanged.
+
 For placement/power diagnostics, include `DefaultPCores` and use `-Telemetry`.
 `DefaultPCores` uses the same disabled-engine settings as Default, but restricts
 the benchmark process to the discovered performance-core mask during ST only.
