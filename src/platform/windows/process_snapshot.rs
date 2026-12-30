@@ -29,6 +29,10 @@ impl ProcessSnapshot {
         let mut required = 0;
         for _ in 0..3 {
             let capacity = u32::try_from(size_of_val(buffer.as_slice())).ok()?;
+            #[cfg(test)]
+            if self.class == SYSTEM_BASIC_PROCESS_INFORMATION {
+                super::native_demand::record(|counts| counts.basic_queries += 1);
+            }
             // SAFETY: the buffer is aligned and writable for capacity bytes. The zero-length
             // call only requests the required size. required is a writable ULONG.
             let status = unsafe {
