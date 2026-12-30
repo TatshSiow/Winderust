@@ -125,10 +125,14 @@ pub(crate) fn open_safety_only(process_id: u32) -> Result<WinHandle, ProcessOpen
 pub(super) fn open(process_id: u32, access: ProcessAccess) -> Result<WinHandle, ProcessOpenError> {
     let mut last_open_error = ERROR_ACCESS_DENIED;
     for desired_access in desired_access_masks(access) {
+        #[cfg(test)]
+        super::native_demand::record(|counts| counts.open_attempts += 1);
         // SAFETY: process_id came from a captured process observation or typed command target and
         // the returned handle is not inheritable.
         let handle = unsafe { OpenProcess(*desired_access, 0, process_id) };
         if !handle.is_null() {
+            #[cfg(test)]
+            super::native_demand::record(|counts| counts.opens += 1);
             return Ok(WinHandle::new(handle));
         }
         last_open_error = last_error();

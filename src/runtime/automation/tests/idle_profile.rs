@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     config::InstanceLimitsRule,
+    platform::windows::native_demand::NativeDemand,
     process_values::instance_limits::{CountObservation, PathCounts},
     runtime::scheduler::ALL_REFRESH_DOMAINS,
 };
@@ -24,6 +25,7 @@ impl PassTrigger {
 struct PassCounts {
     passes: u64,
     scans: u64,
+    native: NativeDemand,
     due: [u64; ALL_REFRESH_DOMAINS.len()],
     starts: u64,
     changes: u64,
@@ -90,7 +92,9 @@ pub(in crate::runtime::automation) fn record_pass(due: u32) {
     TOTALS.with(|slot| {
         if let Some(totals) = slot.get() {
             // Publish the scan and its deadline together, even across a sampling boundary.
-            lock_unpoisoned(totals).record(due, PASS_SCANS.take());
+            let mut totals = lock_unpoisoned(totals);
+            totals.record(due, PASS_SCANS.take());
+            totals.native.collect_pass();
         }
     });
 }
@@ -151,12 +155,22 @@ fn due_checks_count_each_requested_domain_once_per_pass() {
 #[test]
 #[ignore = "Measures idle automation admission with default settings"]
 fn native_idle_automation_default() {
-    measure("default", Settings::default());
+    measure("default", Settings::default(), false);
 }
 
 #[test]
 #[ignore = "Measures idle automation with one read-only Instance Limits rule"]
 fn native_idle_automation_instance_limits() {
+    measure("instance_limits", instance_limits_settings(), false);
+}
+
+#[test]
+#[ignore = "Injects one session event into the read-only Instance Limits fixture"]
+fn native_idle_session_change() {
+    measure("session_change", instance_limits_settings(), true);
+}
+
+fn instance_limits_settings() -> Settings {
     let mut settings = Settings::default();
     assert!(!automation_worker_required(&settings));
     settings.general.windows_notifications = false;
@@ -169,10 +183,10 @@ fn native_idle_automation_instance_limits() {
         .push(InstanceLimitsRule::with_selector(
             ExecutableSelector::from_name(&name).unwrap(),
         ));
-    measure("instance_limits", settings);
+    settings
 }
 
-fn measure(case: &str, settings: Settings) {
+fn measure(case: &str, settings: Settings, inject_session_change: bool) {
     let enabled = settings.instance_limits.enabled;
     assert_eq!(automation_worker_required(&settings), enabled);
     // The fixture supplies stable watcher coverage, AC power and visibility without starting hooks.
@@ -194,6 +208,7 @@ fn measure(case: &str, settings: Settings) {
             let totals = Arc::clone(&totals);
             let wakes = Arc::clone(&wakes);
             thread::Builder::new().spawn(move || {
+                NativeDemand::start();
                 TOTALS.with(|slot| slot.set(totals).unwrap());
                 WAKES.with(|slot| slot.set(wakes).unwrap());
                 run_background_automation(
@@ -216,11 +231,15 @@ fn measure(case: &str, settings: Settings) {
     assert_eq!(warmup.scans > 0, enabled);
     println!("\nidle_start case={case} duration_ms=5500");
     let start = Instant::now();
+    if inject_session_change {
+        notify_windows_event(&runtime.shared, WindowsAutomationEvent::SessionChanged);
+    }
     thread::sleep(Duration::from_millis(5500));
     let elapsed_ms = start.elapsed().as_millis();
     let PassCounts {
         passes,
         scans,
+        native,
         due,
         starts,
         changes,
@@ -234,6 +253,11 @@ fn measure(case: &str, settings: Settings) {
     );
     println!(
         "idle_trigger case={case} start={starts} changed={changes} deadline={deadlines} immediate={immediate} max_queued_at_change={max_queued_at_change}"
+    );
+    println!(
+        "idle_native case={case} basic_queries={} toolhelp_snapshots={} toolhelp_first={} toolhelp_next={} open_attempts={} opens={}",
+        native.basic_queries, native.toolhelp_snapshots, native.toolhelp_first, native.toolhelp_next,
+        native.open_attempts, native.opens
     );
     for domain in ALL_REFRESH_DOMAINS {
         println!(
@@ -249,16 +273,26 @@ fn measure(case: &str, settings: Settings) {
     assert!(state.idle_action_log.is_some());
     assert_eq!(warmup.starts, u64::from(enabled));
     assert_eq!(passes, starts + changes + deadlines + immediate);
-    assert_eq!(deadlines, passes);
+    assert_eq!(changes, u64::from(inject_session_change));
+    assert_eq!(deadlines + changes, passes);
+    assert_eq!(deadlines > 0, enabled);
+    assert!(native.basic_queries + native.toolhelp_snapshots >= scans);
+    assert_eq!(native.toolhelp_first, native.toolhelp_snapshots);
+    assert!(native.opens <= native.open_attempts);
+    if !enabled {
+        assert_eq!(native, NativeDemand::default());
+    }
     assert_eq!(max_queued_at_change, 0);
     assert_eq!(passes > 0, enabled);
     assert_eq!(wakes > 0, enabled);
     assert_eq!(scans > 0, enabled);
     for domain in ALL_REFRESH_DOMAINS {
-        let expected = if domain == RefreshDomain::InstanceLimits {
-            scans
-        } else {
-            0
+        let expected = match domain {
+            RefreshDomain::InstanceLimits => scans,
+            // Session invalidation schedules one release check even when balancing is
+            // disabled. The disabled branch returns before collecting membership.
+            RefreshDomain::InstanceBalancing if inject_session_change => 1,
+            _ => 0,
         };
         assert_eq!(due[domain as usize], expected, "{domain:?}");
     }

@@ -217,6 +217,8 @@ fn count_catalog(snapshot: Option<Vec<Row>>) -> Result<Vec<Row>> {
 }
 
 fn toolhelp_catalog() -> Result<Vec<Row>> {
+    #[cfg(test)]
+    super::native_demand::record(|counts| counts.toolhelp_snapshots += 1);
     // SAFETY: the process snapshot flag is read-only; its PID argument is ignored.
     let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if raw == INVALID_HANDLE_VALUE {
@@ -227,6 +229,8 @@ fn toolhelp_catalog() -> Result<Vec<Row>> {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
+    #[cfg(test)]
+    super::native_demand::record(|counts| counts.toolhelp_first += 1);
     // SAFETY: entry has the required size and the snapshot remains retained.
     let mut present = unsafe { Process32FirstW(snapshot.raw(), &mut entry) };
     let mut rows = Vec::new();
@@ -240,6 +244,8 @@ fn toolhelp_catalog() -> Result<Vec<Row>> {
             id: entry.th32ProcessID,
             name,
         });
+        #[cfg(test)]
+        super::native_demand::record(|counts| counts.toolhelp_next += 1);
         // SAFETY: entry remains writable with its required size and snapshot remains retained.
         present = unsafe { Process32NextW(snapshot.raw(), &mut entry) };
     }
@@ -706,6 +712,10 @@ mod tests {
 
     #[test]
     fn counts_require_idle_and_self_or_fall_back_to_toolhelp() {
+        use crate::platform::windows::native_demand::NativeDemand;
+
+        NativeDemand::start();
+        let mut demand = NativeDemand::default();
         let current = std::process::id();
         for snapshot in [
             None,
@@ -714,12 +724,19 @@ mod tests {
             Some(vec![basic_row(current, &[])]),
         ] {
             let rows = count_catalog(snapshot).unwrap();
+            let mut pass = NativeDemand::default();
+            pass.collect_pass();
+            assert_eq!(pass.toolhelp_snapshots, 1);
+            assert_eq!(pass.toolhelp_first, 1);
+            assert_eq!(pass.toolhelp_next, rows.len() as u64);
             assert!(rows
                 .iter()
                 .any(|row| row.id == current && row.name.is_some()));
             assert!(rows.iter().any(|row| row.id == 0));
         }
         let rows = count_catalog(Some(vec![basic_row(0, &[]), basic_row(current, &[])])).unwrap();
+        demand.collect_pass();
+        assert_eq!(demand, NativeDemand::default());
         assert_eq!(rows.len(), 2);
         assert!(rows[1].name.is_none());
     }
