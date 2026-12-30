@@ -701,16 +701,17 @@ mod tests {
 
     use super::super::tests::{compact_dialog_geometry, invoke};
 
+    struct LimiterRules(Editor, SettingsEditor);
+
+    impl App for LimiterRules {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0
+                .limiter(ui, &mut self.1, &CpuLimiterSnapshot::default());
+        }
+    }
+
     #[test]
     fn limiter_rule_toolbar_and_table_keep_dialog_edits_isolated() {
-        struct Fixture(Editor, SettingsEditor);
-        impl App for Fixture {
-            fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.0
-                    .limiter(ui, &mut self.1, &CpuLimiterSnapshot::default());
-            }
-        }
-
         for width in [560.0, 1400.0] {
             let mut settings = Settings::default();
             let other = new_cpu_limiter_rule(r"C:\Apps\other.exe".into());
@@ -722,7 +723,7 @@ mod tests {
             let mut editor = Editor::default();
             editor.tabs.insert(Page::CpuLimiter, Tab::Rules);
             editor.topology = Some(Ok(crate::cpu_topology::test_topology()));
-            let mut fixture = Fixture(editor, SettingsEditor::with_settings(settings));
+            let mut fixture = LimiterRules(editor, SettingsEditor::with_settings(settings));
             let mut surface = Offscreen::new(width, 470.0, 1.0).expect("create rules surface");
             let mut theme = Theme::dark();
             theme.motion = 0.0;
@@ -1008,14 +1009,6 @@ mod tests {
 
     #[test]
     fn limiter_method_cell_edits_only_the_affinity_limit() {
-        struct Fixture(Editor, SettingsEditor);
-        impl App for Fixture {
-            fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.0
-                    .limiter(ui, &mut self.1, &CpuLimiterSnapshot::default());
-            }
-        }
-
         let topology = crate::cpu_topology::test_topology();
         let path = r"C:\Apps\restrict.exe";
         let mut rule = new_cpu_limiter_rule(path.into());
@@ -1031,7 +1024,7 @@ mod tests {
             let mut editor = Editor::default();
             editor.tabs.insert(Page::CpuLimiter, Tab::Rules);
             editor.topology = Some(Ok(topology.clone()));
-            let mut fixture = Fixture(editor, SettingsEditor::with_settings(settings));
+            let mut fixture = LimiterRules(editor, SettingsEditor::with_settings(settings));
             let mut surface = Offscreen::new(width, 470.0, 1.0).expect("create rules surface");
             let mut theme = Theme::dark();
             theme.motion = 0.0;

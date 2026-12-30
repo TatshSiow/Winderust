@@ -8,6 +8,45 @@ alongside each local run.
 
 See the [performance contract](../docs/performance.md) for workloads and review thresholds.
 
+## Tray window placement
+
+[tray_window.rs](tray_window.rs) compares keeping a hidden CPUI window with closing
+and recreating it in the same process. On AC, run this from the repository root
+in PowerShell. The disposable build uses the locked dependencies and release
+profile. It has no Winderust startup, settings, tray registration or elevation.
+
+```powershell
+$probe = "target/tray-$([guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Path $probe -ErrorAction Stop | Out-Null
+Copy-Item Cargo.toml,Cargo.lock,benchmark/tray_window.rs -Destination $probe
+Add-Content "$probe/Cargo.toml" -Encoding ascii -Value @('','[[bin]]','name = "tray_window"','path = "tray_window.rs"')
+cargo build --locked --release --manifest-path "$probe/Cargo.toml" --target-dir "$probe/build"
+if ($LASTEXITCODE) { throw 'Probe build failed' }
+$i = 0
+foreach ($mode in (@('hide','recreate','recreate','hide') * 2)) {
+    & "$probe/build/release/tray_window.exe" $mode 24 | Set-Content "$probe/$i-$mode.csv" -Encoding ascii
+    if ($LASTEXITCODE) { throw "Invalid trial $i" }
+    $i++
+}
+```
+
+Each launch creates a private Win32 desktop without switching the input desktop.
+A driver wakes CPUI every 150 ms to simulate tray requests. The probe alternates
+windowed and maximized views, moves and resizes the normal bounds, and checks
+the old HWND while parked. It saves [window placement](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowplacement)
+and [reapplies the normal rectangle](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowplacement)
+before CPUI shows the replacement. It checks the restored layout, maximize state
+and Restore Down rectangle. Reject incomplete runs, including a transition
+still pending at the next driver tick.
+
+Expect four rows per cycle. Discard the first four cycles of each launch for
+steady-state comparisons. Group by mode and maximized state. Compare private
+bytes, working set and handle counts from `before` to `parked` and back to
+`restored`. The `frame` row measures microseconds from the restore request
+to the first CPUI update after a matching-size UI pass. This synthetic text
+layout cannot measure display presentation, real tray input, draft preservation
+or full-application memory savings.
+
 ## Sustained Windows residency
 
 Use an isolated executable directory with reviewed portable settings. Open the intended
@@ -456,12 +495,30 @@ both readers to finish. These times exclude drawing. Keep GPU PID counts
 and process sample counts alongside the timings.
 
 To measure idle automation, run
-`cargo test --locked --bin winderust native_idle_automation_ -- --ignored --test-threads=1 --nocapture`.
+`cargo test --locked --release --bin winderust native_idle_automation_ -- --ignored --test-threads=1 --nocapture`.
 The default case checks that no worker starts. The second case counts one
-absent executable with a read-only Instance Limits rule. After warmup, compare
-loop passes, returns from the worker wait (including spurious wakes) and
-completed scans during each 5.5-second window. The fixture supplies stable
-power and watcher state and excludes the UI, tray and native event hooks.
+absent executable with a read-only Instance Limits rule. The fixture supplies
+stable power and watcher state and excludes the UI, tray and native event hooks.
+
+After warmup, `idle_end` reports completed passes, returns from the worker wait
+(including spurious wakes) and completed Instance Limits scans over 5.5 seconds.
+Each completed pass contributes once to `idle_trigger`. The worker starts with
+`start`. A changed intake generation (`changed`) takes precedence over an
+expired deadline (`deadline`). A pass entered again without waiting counts as
+`immediate`. The active fixture expects only deadline passes after warmup.
+`max_queued_at_change` samples command depth when a generation change ends
+the wait. Commands can arrive or be drained between those observations.
+Wait returns and pass triggers are independent. A retry can wake the workspace
+alone, and a deadline can already be due before the worker sleeps.
+
+Each `idle_due` row counts passes in which that domain's deadline was checked
+and found due at least once. Several domains can be due in one pass. A positive
+check alone does not prove dispatch, a native read or the cause of a wake.
+The default case requires zeros for all 27 domains. With the rule enabled,
+only Instance Limits should be due and its count must match the scans.
+The counters compile only into tests. Run
+`cargo test --locked --bin winderust idle_profile`
+to verify the accounting without a live catalog.
 
 To exercise Thread Priority on focus changes, run
 `cargo test --locked --bin winderust thread_priority_follows_focus_and_restores_on_exit -- --ignored --nocapture --test-threads=1`.

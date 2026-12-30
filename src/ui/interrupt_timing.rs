@@ -675,6 +675,37 @@ mod tests {
         context.frame(&mut surface, &mut editor);
         assert!(editor.capture.is_none());
         assert_eq!(editor.report, Some(report(true)));
+
+        // The worker can start and drop the handoff receiver before accepting ownership.
+        for queued in [
+            None,
+            Some(InterruptTimingError::Cleanup("failed stop".into())),
+        ] {
+            let (capture, result) = InterruptTimingCapture::expired_for_test();
+            editor.capture = Some(capture);
+            editor.error = None;
+            if let Some(error) = &queued {
+                result.send(Err(error.clone())).unwrap();
+            }
+            assert!(editor
+                .take_capture(|handoff| {
+                    drop(handoff.expect("capture handoff receiver"));
+                    Ok(())
+                })
+                .is_err());
+            assert!(editor.capture.is_some() && editor.cancelling);
+            if queued.is_none() {
+                result.send(Ok(report(false))).unwrap();
+            }
+            surface.invalidate();
+            context.frame(&mut surface, &mut editor);
+            assert!(editor.capture.is_none() && !editor.cancelling);
+            assert_eq!(
+                editor.error,
+                Some(queued.unwrap_or(InterruptTimingError::Cancelled))
+            );
+            assert_eq!(editor.report, Some(report(true)));
+        }
     }
 
     #[test]
