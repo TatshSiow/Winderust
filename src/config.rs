@@ -1,5 +1,7 @@
 mod adaptive_engine_exclusion;
 pub use adaptive_engine_exclusion::AdaptiveEngineExclusionRule;
+mod adaptive_game;
+pub use adaptive_game::AdaptiveGameProfile;
 mod keyboard_shortcuts;
 pub use keyboard_shortcuts::{KeyboardShortcut, SearchShortcut, ShowWinderustShortcut};
 pub(crate) use keyboard_shortcuts::{

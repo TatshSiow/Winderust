@@ -16,10 +16,14 @@ use std::{
 };
 
 mod episodes;
+mod game;
 mod placement;
 mod policy;
 
 pub(crate) use episodes::{refresh_allocation_settings, PressureRestraintEpisode};
+pub(crate) use game::{
+    game_requires_foreground, game_workload, same_game_profiles, BackgroundThresholds, GameWorkload,
+};
 pub(crate) use placement::{PlacementHistory, PlacementPolicies, PlacementSelections};
 pub(crate) use policy::*;
 
@@ -132,16 +136,12 @@ impl TrackedProcess {
     pub(crate) fn sample(
         &mut self,
         settings: &AdaptiveEngineProcessSettings,
+        thresholds: BackgroundThresholds,
         current: ProcessCpuSample,
     ) -> Option<AdaptiveEngineProcessDecision> {
         let now = current.sampled_at;
-        let threshold = f32::from(settings.background_app_cpu_threshold_percent.min(100));
-        let recovery_threshold = f32::from(
-            settings
-                .cpu_recovery_threshold_percent
-                .min(settings.background_app_cpu_threshold_percent)
-                .min(100),
-        );
+        let threshold = f32::from(thresholds.background.min(100));
+        let recovery_threshold = f32::from(thresholds.recovery.min(thresholds.background).min(100));
         let minimum_restraint_time = Duration::from_millis(settings.minimum_restraint_time_ms);
         let cpu_recovery_time = Duration::from_secs(settings.cpu_recovery_time_seconds);
         let usage = self

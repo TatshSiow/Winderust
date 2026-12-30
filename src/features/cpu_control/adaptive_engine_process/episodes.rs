@@ -1,5 +1,5 @@
 //! CPU Pressure Restraint qualification and placement invalidation.
-use super::{policy::pressure_gate_changed, TrackedProcess};
+use super::{policy::pressure_gate_changed, BackgroundThresholds, GameWorkload, TrackedProcess};
 use crate::config::AdaptiveEngineProcessSettings;
 use std::{
     collections::BTreeMap,
@@ -46,6 +46,7 @@ impl PressureRestraintEpisode {
     pub(crate) fn qualifies(
         &mut self,
         settings: &AdaptiveEngineProcessSettings,
+        thresholds: BackgroundThresholds,
         now: Instant,
         usage_tenths: u16,
     ) -> bool {
@@ -58,7 +59,7 @@ impl PressureRestraintEpisode {
             self.reset();
             return false;
         }
-        let threshold = u16::from(settings.background_app_cpu_threshold_percent.min(100)) * 10;
+        let threshold = u16::from(thresholds.background.min(100)) * 10;
         if usage_tenths >= threshold {
             self.below_since = None;
             let hot_since = *self.hot_since.get_or_insert(now);
@@ -72,8 +73,7 @@ impl PressureRestraintEpisode {
         let Some(selected_since) = self.selected_since else {
             return false;
         };
-        let recovery_threshold =
-            (u16::from(settings.cpu_recovery_threshold_percent) * 10).min(threshold);
+        let recovery_threshold = (u16::from(thresholds.recovery) * 10).min(threshold);
         if usage_tenths > recovery_threshold
             || now.duration_since(selected_since)
                 < Duration::from_millis(settings.minimum_restraint_time_ms)
@@ -98,9 +98,18 @@ pub(crate) fn refresh_allocation_settings(
     tracked_processes: &mut BTreeMap<u32, TrackedProcess>,
     settings: &AdaptiveEngineProcessSettings,
     foreground_changed: bool,
+    previous_game: Option<GameWorkload>,
+    game: Option<GameWorkload>,
 ) -> bool {
+    let game_changed = previous_game != game;
     if let Some(previous) = allocation_settings.as_mut() {
-        if previous.placement_only_restraint_enabled()
+        // Changes to the saved pair underneath an unchanged overlay are inactive.
+        if game.is_some() {
+            previous.background_app_cpu_threshold_percent =
+                settings.background_app_cpu_threshold_percent;
+            previous.cpu_recovery_threshold_percent = settings.cpu_recovery_threshold_percent;
+        }
+        let reset_restraint = previous.placement_only_restraint_enabled()
             != settings.placement_only_restraint_enabled()
             || previous.cpu_pressure_restraint_enabled != settings.cpu_pressure_restraint_enabled
             || previous.background_app_cpu_threshold_percent
@@ -114,15 +123,22 @@ pub(crate) fn refresh_allocation_settings(
             || previous.restraint_idle_timeout_seconds != settings.restraint_idle_timeout_seconds
             || previous.minimum_restraint_time_ms != settings.minimum_restraint_time_ms
             || previous.cpu_recovery_threshold_percent != settings.cpu_recovery_threshold_percent
-            || previous.cpu_recovery_time_seconds != settings.cpu_recovery_time_seconds
-        {
+            || previous.cpu_recovery_time_seconds != settings.cpu_recovery_time_seconds;
+        if reset_restraint || game_changed || pressure_gate_changed(previous, settings) {
             for process in tracked_processes.values_mut() {
-                process.pressure_restraint.reset();
-            }
-        } else if pressure_gate_changed(previous, settings) {
-            for process in tracked_processes.values_mut() {
-                process.pressure_restraint.hot_since = None;
-                process.pressure_restraint.below_since = None;
+                let restraint = &mut process.pressure_restraint;
+                if reset_restraint {
+                    restraint.reset();
+                } else {
+                    // Recheck qualification while retaining the original verified hold deadline.
+                    restraint.hot_since = None;
+                    restraint.below_since = None;
+                }
+                if game_changed && !process.selected && !restraint.is_selected() {
+                    // Either active owner needs a valid next delta for live revalidation.
+                    process.previous_cpu_time = None;
+                    process.last_usage_tenths = None;
+                }
             }
         }
         // Restraint-only changes leave the chosen processor masks in place.
@@ -138,7 +154,7 @@ pub(crate) fn refresh_allocation_settings(
             previous.foreground_cpu_threshold_percent = settings.foreground_cpu_threshold_percent;
         }
     }
-    if allocation_settings.as_ref() == Some(settings) && !foreground_changed {
+    if allocation_settings.as_ref() == Some(settings) && !foreground_changed && !game_changed {
         return false;
     }
     *allocation_settings = Some(settings.clone());
