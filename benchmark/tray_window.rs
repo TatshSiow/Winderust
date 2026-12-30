@@ -21,7 +21,10 @@ use windows_sys::Win32::{
             GR_USEROBJECTS,
         },
     },
-    UI::WindowsAndMessaging::*,
+    UI::{
+        Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_VSC, VK_F1},
+        WindowsAndMessaging::*,
+    },
 };
 
 fn private_desktop() {
@@ -116,10 +119,12 @@ enum Phase {
     Opening(Instant),
     Layout(Instant),
     Painted(Instant),
+    Input(Instant, u128),
     Restored,
 }
 
 struct Probe {
+    input: bool,
     destroy: bool,
     cycles: usize,
     cycle: usize,
@@ -150,6 +155,17 @@ impl App for Probe {
         }
         self.hwnd = hwnd;
         self.size = ui.window_size();
+        if self.input && ui.key_pressed(cpui::Key::F1) {
+            let Phase::Input(start, frame_us) = self.phase else {
+                panic!("unexpected or duplicate activation")
+            };
+            // Keep resource queries and CSV output off the frame-to-input path.
+            let input_us = start.elapsed().as_micros();
+            let zoomed = self.cycle % 2 == 1;
+            println!("{},frame,{zoomed},{frame_us},,,,,", self.cycle);
+            sample(self.cycle, "input", zoomed, input_us);
+            self.phase = Phase::Restored;
+        }
         ui.column().w_fill().h_fill().gap(8).p(12).children(|ui| {
             ui.text("Dashboard");
             for _ in 0..15 {
@@ -188,8 +204,21 @@ impl App for Probe {
             let now = placement(hwnd);
             assert_eq!(now.showCmd, self.saved.showCmd);
             assert_eq!(bounds(&now), bounds(&self.saved));
-            sample(self.cycle, "frame", zoomed, latency);
-            self.phase = Phase::Restored;
+            if self.input {
+                self.phase = Phase::Input(start, latency);
+                // SAFETY: Translate a fixed virtual key without changing keyboard state.
+                let scan = unsafe { MapVirtualKeyW(VK_F1.into(), MAPVK_VK_TO_VSC) };
+                assert_ne!(scan, 0);
+                for (message, flags) in [(WM_KEYDOWN, 0), (WM_KEYUP, 3u32 << 30)] {
+                    let data = (flags | (scan << 16) | 1) as isize;
+                    // SAFETY: Post only to this probe's HWND on its private desktop.
+                    let posted = unsafe { PostMessageW(hwnd, message, VK_F1.into(), data) };
+                    assert_ne!(posted, 0);
+                }
+            } else {
+                sample(self.cycle, "frame", zoomed, latency);
+                self.phase = Phase::Restored;
+            }
             return;
         }
         if clock.try_recv().is_err() {
@@ -279,6 +308,7 @@ impl App for Probe {
                 }
                 self.phase = Phase::Prepare;
             }
+            Phase::Input(..) => panic!("restored view did not handle F1"),
             Phase::Opening(_) | Phase::Layout(_) | Phase::Painted(_) => panic!(
                 "restore exceeded one probe interval, wanted {:?}, got {:?}",
                 self.visible_size, self.size
@@ -295,6 +325,12 @@ fn main() {
         _ => panic!("expected hide or recreate"),
     };
     let cycles: usize = args.next().unwrap().parse().unwrap();
+    let input = match args.next().as_deref() {
+        None => false,
+        Some("input") => true,
+        _ => panic!("expected optional input mode"),
+    };
+    assert!(args.next().is_none());
     assert!((2..=500).contains(&cycles));
     require_ac();
     private_desktop();
@@ -302,6 +338,7 @@ fn main() {
     cpui::run(
         options(),
         Probe {
+            input,
             destroy,
             cycles,
             cycle: 0,

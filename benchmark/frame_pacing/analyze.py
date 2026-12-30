@@ -73,6 +73,8 @@ def analyze(source, *, app, pid, chain, stream, budget, start_ms=0, end_ms=None)
     required = {"Application", "ProcessID", "SwapChainAddress", metric}
     if len(fields) != len(header) or not required <= fields.keys() or clocks != {"TimeInMs"}:
         raise ValueError("expected unique PresentMon 2.6.1 columns with default TimeInMs")
+    if "MsBetweenPresents" not in fields:
+        raise ValueError("display continuity requires MsBetweenPresents")
     clock = fields["TimeInMs"]
     result = Report(labeled="FrameType" in fields)
     if "MsBetweenDisplayChange" in fields:
@@ -138,8 +140,12 @@ def analyze(source, *, app, pid, chain, stream, budget, start_ms=0, end_ms=None)
                 finish()
                 result.resets += 1
             continue
-        # Only present intervals share this clock. Each timestamp is rounded to 0.0001 ms.
-        gap = stream == "present" and not math.isclose(interval, stamp - last, abs_tol=0.00011)
+        # TimeInMs follows presents even when measuring the separate display cadence.
+        present = interval
+        if stream == "display":
+            value = row[fields["MsBetweenPresents"]]
+            present = float(value) if value not in ("", "NA") else math.nan
+        gap = present <= 0 or not math.isclose(present, stamp - last, abs_tol=0.00011)
         if not valid or gap:
             finish()
             result.invalid += 1
