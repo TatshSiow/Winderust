@@ -47,6 +47,18 @@ class FramePacingTests(unittest.TestCase):
                 span, = result.spans
                 self.assertEqual((span["count"], span["ms"]), (2, ms))
 
+    def test_missing_present_breaks_display_continuity(self):
+        # The display clock can differ from the present clock even without loss.
+        for stamp, present in [(40, 10), (30, "NA")]:
+            rows = [row(0), row(10), row(20), row(stamp, present), row(stamp + 10)]
+            with self.subTest(stamp=stamp):
+                result = report(rows, stream="display")
+                self.assertEqual(result.invalid, 1)
+                self.assertEqual([span["ms"] for span in result.spans], [40, 20])
+        with self.assertRaisesRegex(ValueError, "MsBetweenPresents"):
+            report([row(0), row(10)], stream="display",
+                   header=HEADER.replace("MsBetweenPresents", "Other"))
+
     def test_unlabeled_millisecond_clock_and_alternating_intervals(self):
         header = HEADER.removesuffix(",FrameType")
         rows = ["game.exe,42,0x10,0,NA,NA"]
