@@ -37,6 +37,16 @@ behavior.
 
 ## Tray restoration
 
+`src/ui/lifecycle.rs` asks CPUI to close the main view only after the
+[tray safeguards](runtime-contracts.md#application-boundaries) pass.
+`TrayPlacement` in `src/platform/windows/window_dpi.rs` captures the normal rectangle
+and normal or maximized state with [GetWindowPlacement](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowplacement).
+Keep the [WINDOWPLACEMENT](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-windowplacement)
+in memory for this session. On the replacement HWND, [SetWindowPlacement](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowplacement)
+uses `SW_HIDE` to set the Restore Down rectangle before CPUI shows the window in its saved state.
+Windows adjusts wholly offscreen placements when monitor configuration changes.
+Passing workspace coordinates directly to `SetWindowPos` can cause drift.
+
 `src/platform/windows/window_dpi.rs::ensure_visible` checks a restored GUI window's physical
 screen rectangle with [GetWindowRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowrect)
 and [MonitorFromRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-monitorfromrect)
@@ -44,8 +54,7 @@ on Winit's DPI-aware UI thread. A wholly off-screen window is moved to the neare
 monitor's work-area origin from [GetMonitorInfoW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmonitorinfow).
 [SetWindowPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos)
 uses `SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE`. Visible placements and window dimensions
-remain unchanged. `src/ui/lifecycle.rs` checks the existing window on tray restore when Windows
-reports it as restored. Failures are reported. No undocumented Windows contract is used.
+remain unchanged. This check applies to normal windows. Failures are reported.
 
 `src/backend/tray.rs` owns a hidden native top-level window and message thread independently of
 the application window. It registers [TaskbarCreated](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar#taskbar-creation-notification)
@@ -77,12 +86,14 @@ the workspace leaves registration intact. Windows controls foreground activation
 
 `src/backend/tray.rs` wakes the workspace on tray actions, visibility changes, TaskbarCreated, and WM_POWERBROADCAST/PBT_APMPOWERSTATUSCHANGE. The power-status event refreshes the tray's AC/battery feature profile through GetSystemPowerStatus. Reference: https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmpowerstatuschange . No undocumented contract.
 
-`src/ui/lifecycle.rs` gets the window's HWND from CPUI's `Ui::window_handle`.
-Tray and duplicate-launch restore requests signal CPUI's waker. The CPUI update
-callback drains the requests while the workspace window is hidden or minimized.
-[`AppControl`](https://docs.rs/cpui/0.3.0/cpui/struct.AppControl.html) hides the native
-window and restores and focuses the same window. Start minimized verifies the
-tray registration before leaving the window hidden.
+Tray and duplicate-launch requests wake CPUI's application update callback even
+when no workspace window exists. [`AppControl`](https://docs.rs/cpui/0.3.0/cpui/struct.AppControl.html)
+opens the main view on demand or focuses the existing one. `src/ui/lifecycle.rs`
+gets each HWND from `Ui::window_handle` and attaches the icon and subclass again.
+The next update checks once for a failed reopen and logs it. A new restore request can retry.
+If the tray icon also failed, the surviving UI message loop schedules one retry in five
+seconds. Recovery of either surface or shutdown cancels the timer.
+Start minimized keeps the initial window hidden only after tray registration succeeds.
 
 CPUI delivers Back and Forward input. The owner-thread
 [subclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass)
@@ -117,7 +128,7 @@ exits while the elevated replacement waits for its mutex ownership to end. `Shel
 the private elevated-relaunch argument. `SEE_MASK_NOASYNC` completes process creation before the
 standard process exits, and `SEE_MASK_NOCLOSEPROCESS` confirms that Windows returned a live
 replacement-process handle. If an instance already owns the mutex, an ordinary duplicate instead
-signals the session-local auto-reset event that restores the existing window through
+signals the session-local auto-reset event that restores the running workspace through
 `src/backend/tray.rs`; it does not open another UAC prompt or elevated waiter. The primary waits on
 that event from a blocked listener thread, so the handoff adds no polling wake source. A failed
 mutex wait is reported separately from an occupied mutex. The relaunch code treats

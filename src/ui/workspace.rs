@@ -103,20 +103,23 @@ pub(crate) fn run_workspace(
     start_capture: StartCapture,
 ) -> Result<(), cpui::Error> {
     let general = &settings.persisted().general;
-    let title = t!("app.name", locale = general.language.locale()).into_owned();
     rust_i18n::set_locale(general.language.locale());
-    let options = Options::new(&title)
-        .size(1120, 760)
-        .min_size(560, 470)
-        .decorations(false)
-        .visible(!general.start_minimized)
-        .locale(super::locale(general.language))
-        .appearance(appearance(general.theme_mode));
+    let options = window_options(&settings).visible(!general.start_minimized);
     report_restore_listener(start_restore_listener(), &mut startup_warnings);
     cpui::run(
         options,
         Workspace::new(settings, session, startup_warnings, advanced, start_capture),
     )
+}
+
+pub(super) fn window_options(settings: &SettingsEditor) -> Options {
+    let general = &settings.global().general;
+    Options::new(t!("app.name", locale = general.language.locale()).as_ref())
+        .size(1120, 760)
+        .min_size(560, 470)
+        .decorations(false)
+        .locale(super::locale(general.language))
+        .appearance(appearance(general.theme_mode))
 }
 
 impl Workspace {
@@ -162,6 +165,7 @@ impl Workspace {
             request_exit: false,
             exit_after_tuning_review: false,
             log_export: None,
+            settings_dialog: None,
             search: search::Editor::default(),
             history: History::default(),
         }
@@ -199,6 +203,7 @@ struct Workspace {
     request_exit: bool,
     exit_after_tuning_review: bool,
     log_export: Option<String>,
+    settings_dialog: Option<&'static str>,
     search: search::Editor,
     history: History,
 }
@@ -221,6 +226,7 @@ impl App for Workspace {
         self.exit_dialog(ui);
         self.tuning_review(ui);
         self.show_pending_toasts(ui);
+        self.finish_frame(ui);
         if self.page == Page::Dashboard
             || self.power_pages.switch_pending()
             || self.lifecycle.tray_registration_pending()
@@ -247,6 +253,13 @@ impl App for Workspace {
         self.settings_pages
             .startup_update_check(app.waker(), &self.settings);
         let events = self.lifecycle.update(app, &self.settings);
+        if events.parked {
+            self.park_readings();
+            if self.lifecycle.view_released() {
+                self.settings_pages.invalidate_appearance();
+                self.processes.dismiss_context_menu();
+            }
+        }
         self.request_exit |= events.exit;
         if let Some(error) = events.error {
             self.pending_toasts.push((Tone::Danger, error));
@@ -263,7 +276,6 @@ impl App for Workspace {
             return false;
         }
         if self.settings.global().general.hide_to_tray && self.lifecycle.request_hide() {
-            self.park_readings();
             return false;
         }
         self.request_exit = true;
@@ -273,6 +285,16 @@ impl App for Workspace {
 }
 
 impl Workspace {
+    fn finish_frame(&mut self, ui: &Ui<'_>) {
+        // Rule filters, sort order, editor scroll positions and undo history live in CPUI.
+        // Only the Dashboard can be rebuilt from the workspace and a fresh process sample.
+        let retain = self.page != Page::Dashboard
+            || self.settings_dialog.is_some()
+            || self.log_export.is_some()
+            || !self.navigation_available(ui);
+        self.lifecycle.finish_frame(ui, retain);
+    }
+
     fn workspace(&mut self, ui: &mut Ui<'_>) {
         if !self.navigation_available(ui) {
             // A dialog can raise the toast stack above its footer during layout.
@@ -353,7 +375,7 @@ impl Workspace {
         let search_available = self.title_search_available(ui);
         let right_width = ui.window_size().0 - search_left - search_width;
         let show_name = search_left > TITLE_LOGO_SPACE;
-        let ((input, field), title) = ui
+        let ((input, field, close), title) = ui
             .row()
             .w_fill()
             .h(height)
@@ -375,8 +397,9 @@ impl Workspace {
                             ui.text(t!("app.name")).text_sm().w_fill().truncate();
                         }
                     });
-                let search = self.search.field(ui, search_width, search_available);
-                ui.row()
+                let (input, field) = self.search.field(ui, search_width, search_available);
+                let close = ui
+                    .row()
                     .w(right_width)
                     .pl(SEARCH_CAPTION_GAP)
                     .justify_end()
@@ -398,17 +421,25 @@ impl Workspace {
                                 self.navigate(Page::About);
                             }
                         }
-                        self.caption_controls(ui, search_available);
+                        self.caption_controls(ui, search_available)
                     });
-                search
+                (input, field, close)
             });
-        if self.search.is_open() && ui.input().pressed && title.hovered() && !field.hovered() {
+        lifecycle::keep_widget_state(ui, &input, input.changed());
+        // A title-bar press normally dismisses Search before Close fires on release.
+        let tray_close = close.hovered() && self.settings.global().general.hide_to_tray;
+        if self.search.is_open()
+            && ui.input().pressed
+            && title.hovered()
+            && !field.hovered()
+            && !tray_close
+        {
             self.search.close(ui);
         }
         input
     }
 
-    fn caption_controls(&mut self, ui: &mut Ui<'_>, native_hit_test: bool) {
+    fn caption_controls(&mut self, ui: &mut Ui<'_>, native_hit_test: bool) -> Response {
         let maximized = ui.window_maximized();
         let control = |ui: &mut Ui<'_>, key, icon, maximize_button| {
             let label = t!(key);
@@ -448,6 +479,7 @@ impl Workspace {
         } else if close.clicked() {
             ui.request_close();
         }
+        close
     }
 
     fn workspace_body(&mut self, ui: &mut Ui<'_>, navbar_height: f32) {
@@ -585,7 +617,7 @@ impl Workspace {
     fn park_readings(&mut self) {
         self.reader.park();
         self.metrics_reader.park();
-        self.processes.clear_snapshot();
+        self.processes.clear_snapshot(self.page == Page::Dashboard);
         self.power_pages.invalidate_catalog();
     }
 
@@ -652,10 +684,11 @@ impl Workspace {
             ui.window_size().0 < WORKSPACE_TABS_MIN_WIDTH,
             self.search.is_open(),
         );
-        if layout == TabLayout::Compact {
+        let navigation = if layout == TabLayout::Compact {
             ui.select(&mut section, &sections)
                 .w_fill()
-                .aria_label(t!("nav.workspace"));
+                .aria_label(t!("nav.workspace"))
+                .response()
         } else {
             let mut theme = ui.theme();
             if !self.settings_pages.contrast_theme_active {
@@ -663,9 +696,12 @@ impl Workspace {
                 theme.foreground = theme.foreground.mix(theme.accent, 0.75);
             }
             ui.with_theme(theme, |ui| {
-                layout.show_tabs(ui, &mut section, &sections, true);
-            });
-        }
+                layout.show_tabs(ui, &mut section, &sections, true)
+            })
+        };
+        let scrolled =
+            navigation.hovered() && (ui.input().scroll != 0.0 || ui.input().scroll_x != 0.0);
+        lifecycle::keep_widget_state(ui, &navigation, scrolled);
         if section != self.page.section_landing_page() {
             self.navigate(section);
         }
@@ -1333,6 +1369,9 @@ impl Workspace {
     fn settings_notice(&mut self, ui: &mut Ui<'_>) {
         let available = self.navigation_available(ui);
         let unsaved = available && self.pending_changes();
+        if unsaved {
+            lifecycle::keep_window_draft();
+        }
         let exit =
             Motion::new(if available { 0.125 } else { 0.0 }).cubic_bezier(0.4, 0.0, 1.0, 1.0);
         let save_reveal = reveal_progress_with_exit(ui, "unsaved-settings-notice", unsaved, exit);
@@ -1521,10 +1560,17 @@ impl Workspace {
                 (SETTINGS_EXPORT, dialog)
             }
         };
+        self.settings_dialog = Some(key);
         ui.show_file_dialog(key, dialog.filter(t!("settings.settings_files"), &["toml"]));
     }
 
     fn file_results(&mut self, ui: &mut Ui<'_>) {
+        if self
+            .settings_dialog
+            .is_some_and(|key| ui.file_dialog_outcome(key).is_some())
+        {
+            self.settings_dialog = None;
+        }
         if ui.input().file_dialog_unavailable.is_some() {
             notifications::error(ui, t!("status.file_dialog_unavailable"));
         }
@@ -2010,6 +2056,41 @@ mod tests {
                     }));
                     ctx.frame(&mut surface, &mut app);
                     assert_eq!(app.0.page, Page::Watchdog);
+                }
+
+                app.0.search.open();
+                ctx.frame(&mut surface, &mut app);
+                ctx.input.text.push_str("cpu");
+                ctx.frame(&mut surface, &mut app);
+                let close = ctx
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| {
+                        node.role() == Role::Button && node.label() == Some(&t!("common.close"))
+                    })
+                    .and_then(|(_, node)| node.bounds())
+                    .expect("Close button");
+                ctx.input.pointer = Some((
+                    close.x0.midpoint(close.x1) as f32,
+                    close.y0.midpoint(close.y1) as f32,
+                ));
+                for hide in [true, false] {
+                    app.0
+                        .settings
+                        .edit_global(|draft| draft.general.hide_to_tray = hide);
+                    (ctx.input.pressed, ctx.input.down) = (true, true);
+                    ctx.frame(&mut surface, &mut app);
+                    assert_eq!(app.0.search.is_open(), hide);
+                    (ctx.input.released, ctx.input.down) = (true, false);
+                    assert!(ctx.frame(&mut surface, &mut app).request_close);
+                    assert_eq!(app.0.search.is_open(), hide);
+                    assert_eq!(
+                        ctx.accessibility().nodes.iter().any(|(_, node)| {
+                            node.role() == Role::TextInput && node.value() == Some("cpu")
+                        }),
+                        hide
+                    );
                 }
             }
         });
@@ -3190,6 +3271,99 @@ mod tests {
                 assert!(test.find(Role::Status, error).is_some());
             }
         }
+    }
+
+    #[test]
+    fn tray_retains_rule_filter_sort_scroll_focus_undo_and_navigation() {
+        use crate::application::process_rules::new_app_suspension_rule;
+
+        struct View(Workspace);
+        impl App for View {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.0.workspace(ui);
+                self.0.settings_notice(ui);
+                self.0.finish_frame(ui);
+            }
+        }
+
+        crate::ui::test_both_languages(|language| {
+            let mut saved = Settings::default();
+            saved.general.enabled = false;
+            saved.general.language = language;
+            saved.app_suspension.suspendable_apps = (0..40)
+                .rev()
+                .map(|id| new_app_suspension_rule(format!(r"C:\Apps\Fixture{id:02}.exe").into()))
+                .collect();
+            saved
+                .app_suspension
+                .suspendable_apps
+                .insert(0, new_app_suspension_rule(r"C:\Apps\Excluded.exe".into()));
+            let mut settings = SettingsEditor::with_memory_storage(saved);
+            let session = Session::for_test(&mut settings);
+            let mut test = Harness::with(
+                Setup::new().size(1400, 800).theme(cpui::Theme::dark()),
+                View(Workspace::new(
+                    settings,
+                    session,
+                    Vec::new(),
+                    AdvancedEditors::for_test(),
+                    interrupt_timing::unexpected_capture,
+                )),
+            );
+            test.frame();
+            assert!(!test.app.0.lifecycle.keeps_view());
+            let toggle = |settings: &mut Settings| {
+                settings.general.show_feature_status_on_cards =
+                    !settings.general.show_feature_status_on_cards;
+            };
+            test.app.0.settings.edit_global(toggle);
+            test.frame();
+            assert!(test.app.0.lifecycle.keeps_view());
+            test.app.0.settings.edit_global(toggle);
+            test.app.0.navigate(Page::AppSuspension);
+            test.frame();
+            test.click(Role::Tab, &t!("common.rules"));
+            test.frame();
+            let search = t!("common.search_rules");
+            test.click(Role::TextInput, &search);
+            test.type_text("Fixture");
+            test.frame();
+            assert!(test.find(Role::Label, "Excluded.exe").is_none());
+            assert!(test.find(Role::Label, "Fixture39.exe").is_some());
+            let header = test.get(Role::ColumnHeader, &t!("process_list.app_name"));
+            test.click_at(header.center());
+            test.frame();
+            let first = test.get(Role::Label, "Fixture00.exe");
+            test.scroll_at(first.center(), 0.0, 800.0);
+            test.frame();
+            assert!(test.find(Role::Label, "Fixture00.exe").is_none());
+            test.click(Role::TextInput, &search);
+            let rows = |test: &Harness<View>| {
+                test.all(Role::Label)
+                    .into_iter()
+                    .filter(|row| row.name().is_some_and(|name| name.starts_with("Fixture")))
+                    .map(|row| (row.name().unwrap().to_owned(), row.node.bounds()))
+                    .collect::<Vec<_>>()
+            };
+            let before = rows(&test);
+            assert!(!before.is_empty());
+            assert!(test.app.0.lifecycle.keeps_view());
+            test.app.0.park_readings();
+            test.frame();
+            assert_eq!(rows(&test), before);
+            assert_eq!(
+                test.ctx.accessibility().focus,
+                test.get(Role::TextInput, &search).id
+            );
+            test.shortcut(Shortcut::new('z').ctrl());
+            test.frame();
+            assert!(test.find(Role::Label, "Excluded.exe").is_some());
+            assert_eq!(test.app.0.page, Page::AppSuspension);
+            test.app.0.navigate_history(false);
+            assert_eq!(test.app.0.page, Page::Dashboard);
+            test.app.0.navigate_history(true);
+            assert_eq!(test.app.0.page, Page::AppSuspension);
+        });
     }
 
     #[test]

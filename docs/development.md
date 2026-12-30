@@ -374,9 +374,14 @@ measurements in the review. Keep profiling and optimizations independently revie
 - Compare the reported interaction before and after a performance change. Scrolling benchmarks do not establish
   tab-switch or expansion performance. Raster timings exclude layout and event handling.
 
-CPUI retains its native window while hidden. Use a release build to measure working set, private commit, and CPU
-time in each visibility state. Use the interactive build to verify tray restore, Start minimized, and the Show
-Winderust shortcut. The read-only Dashboard is available for telemetry and layout checks.
+For [tray restoration](windows-desktop.md#tray-restoration), keep native acceptance open until an interactive
+Windows run verifies normal and maximized placement, Restore Down, mixed DPI and monitor removal. Repeat with
+an open dialog, a quick edit and active IME composition. Check keyboard focus and accessibility in both
+languages. Sort, filter and scroll a rule table, then verify the same rows, text selection and Undo on
+return. Check both Process List scroll axes after fresh data arrives. Check Start minimized, tray activation,
+Show Winderust, duplicate launch, Explorer restart and Exit cancellation. Confirm that drafts survive and readers resume.
+Measure working set, private commit, handles, CPU time and restore latency across repeated release-build cycles.
+Record hidden and destroyed windows separately. The read-only Dashboard covers telemetry and layout only.
 
 ## Research before custom implementation
 

@@ -61,6 +61,7 @@ pub(super) fn quick_edit_popover<'a, T>(
         .align(Align::End)
         .w(300)
         .children(|ui| {
+            super::lifecycle::keep_window_draft();
             let session = ui.local_mut(
                 "quick-edit-session",
                 || 0_u64,

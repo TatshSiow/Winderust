@@ -30,8 +30,10 @@ In compact windows, use Select controls for workspace, page, editor view, and po
   square Minimize, Maximize/Restore and Close targets. Update available opens About from a download badge before
   Minimize. Shrink Search first.
 - Support caption drag, double-click maximize/restore, restored edge/corner resize and Snap Layouts on maximize
-  hover. Close turns red on hover and darker on press. Respect Windows contrast colors. Both close paths preserve
-  tray, draft and shutdown handling.
+  hover. Close turns red on hover and darker on press. Respect Windows contrast colors.
+- Keep the current page, navigation history, Search query, rule filters, sort order, scroll position and
+  editing context across Hide to tray. Restore the previous window size, position and maximized state within
+  the running session. Follow the [tray safeguards](runtime-contracts.md#application-boundaries).
 
 ### Workspace navigation
 

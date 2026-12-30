@@ -210,6 +210,15 @@ struct RowProjection {
     user_locale: Option<String>,
 }
 
+// Parking drops the snapshot. Even a retained CPUI view forgets a table which
+// disappears for the loading frame. Carry only presentation state across it.
+#[derive(Default)]
+struct TablePosition {
+    offset: (f32, f32),
+    focused: bool,
+    parked: bool,
+}
+
 pub(in crate::ui) struct List {
     snapshot: Option<LiveSnapshot>,
     icons: ExecutableIcons,
@@ -219,6 +228,7 @@ pub(in crate::ui) struct List {
     preferences: ProcessListSettings,
     guard: ProcessGuardSettings,
     column_widths: [f32; Column::COUNT],
+    position: TablePosition,
     sort: Option<(Column, SortDirection)>,
     expanded: BTreeSet<OsString>,
     selected: Option<RowKey>,
@@ -238,6 +248,7 @@ impl Default for List {
             preferences: ProcessListSettings::default(),
             guard: ProcessGuardSettings::default(),
             column_widths: [-1.0; Column::COUNT],
+            position: TablePosition::default(),
             sort: Some((Column::Name, SortDirection::Ascending)),
             expanded: BTreeSet::new(),
             selected: None,
@@ -279,7 +290,8 @@ impl List {
         }
     }
 
-    pub(in crate::ui) fn clear_snapshot(&mut self) {
+    pub(in crate::ui) fn clear_snapshot(&mut self, on_dashboard: bool) {
+        self.position.parked = on_dashboard;
         self.snapshot = None;
         self.icons = ExecutableIcons::default();
         self.projection = RowProjection::default();
@@ -297,6 +309,11 @@ impl List {
         self.context_requested = true;
     }
 
+    pub(in crate::ui) fn dismiss_context_menu(&mut self) {
+        self.context = None;
+        self.context_requested = false;
+    }
+
     pub(in crate::ui) fn view(
         &mut self,
         ui: &mut Ui<'_>,
@@ -311,6 +328,16 @@ impl List {
             self.preferences.clone_from(saved);
         }
         self.tools(ui, settings, commands);
+        if self.position.parked {
+            let input = ui.input();
+            if input.pressed
+                || input.secondary
+                || !input.keys.is_empty()
+                || !input.shortcuts.is_empty()
+            {
+                self.position.focused = false;
+            }
+        }
         let guard = &settings.persisted().advanced.process_guard;
         if &self.guard != guard {
             self.guard.clone_from(guard);
@@ -504,6 +531,21 @@ impl List {
                 table_empty_state(ui, ROW_HEIGHT, t!("process_list.no_filter_matches"));
             }
             let table = result.response();
+            if std::mem::take(&mut self.position.parked) {
+                let (x, y) = self.position.offset;
+                if x != 0.0 {
+                    ui.set_scroll_offset_x(&table, x);
+                }
+                if y != 0.0 {
+                    ui.set_scroll_offset(&table, y);
+                }
+                if self.position.focused && table_interactive {
+                    ui.focus(&table);
+                }
+            } else {
+                self.position.offset = (ui.scroll_offset_x(&table), ui.scroll_offset(&table));
+                self.position.focused = table.focused();
+            }
             if table_interactive {
                 // Buttons and icons own their clicks instead of forwarding them to the row.
                 let right_clicked = if table.secondary_clicked() {
@@ -649,13 +691,21 @@ impl List {
         };
         let label = t!("process_list.settings");
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.text_input(&mut self.search)
+            let search = ui
+                .text_input(&mut self.search)
                 .aria_label(t!("process_list.search_placeholder"))
                 .placeholder(search_placeholder(count))
                 .w(280)
-                .clearable();
+                .clearable()
+                .response();
+            crate::ui::lifecycle::keep_widget_state(ui, &search, search.changed());
             ui.spacer();
-            if ui.button(&label).icon(IconName::Settings).clicked() {
+            let button = ui.button(&label).icon(IconName::Settings).response();
+            if search.focused() || button.focused() {
+                self.position.focused = false;
+                crate::ui::lifecycle::keep_window_draft();
+            }
+            if button.clicked() {
                 ui.open_dialog(SETTINGS_DIALOG);
             }
         });
@@ -1716,7 +1766,7 @@ mod interaction_tests {
         snapshot.population.processes[1].creation_time = Some(suspended.1 + 1);
         list.record(Ok(snapshot));
         assert_eq!(order(&mut list, &status), [1, 0]);
-        list.clear_snapshot();
+        list.clear_snapshot(false);
         assert!(order(&mut list, &status).is_empty());
     }
 
@@ -2432,9 +2482,7 @@ mod interaction_tests {
         test.app.stop();
     }
 
-    #[test]
-    fn process_menu_keyboard_reveals_a_scrolled_off_row_before_opening() {
-        let mut test = process_list(560.0, 470.0);
+    fn scrolling_fixture() -> LiveSnapshot {
         let mut snapshot = grouped_fixture().expect("process list fixture");
         let template = snapshot.population.processes[0].clone();
         snapshot.population.processes.extend((3..=80).map(|id| {
@@ -2446,7 +2494,44 @@ mod interaction_tests {
                 ..template.clone()
             }
         }));
-        test.app.list.record(Ok(snapshot));
+        Ok(snapshot)
+    }
+
+    #[test]
+    fn tray_restore_waits_for_fresh_rows_before_restoring_both_scroll_axes() {
+        let mut test = process_list(560.0, 470.0);
+        test.app.list.record(scrolling_fixture());
+        test.frame();
+        test.frame();
+        let name = "grouped.exe (2)";
+        let at = test.get(Role::Label, name).center();
+        test.scroll_at(at, 0.0, 800.0);
+        test.scroll_at(at, 280.0, 0.0);
+        test.frame();
+        let (x, y) = test.app.list.position.offset;
+        assert!(x > 0.0 && y > 0.0);
+        assert!(bounds(&test, Role::Label, name).is_none());
+
+        test.app.list.clear_snapshot(true);
+        let mut test = Harness::with(Setup::new().size(560, 470).theme(Theme::dark()), test.app);
+        test.frame();
+        assert!(test.all(Role::Table).is_empty());
+        test.app.list.record(scrolling_fixture());
+        test.frame();
+        test.frame();
+        assert_eq!(test.app.list.position.offset, (x, y));
+        assert!(bounds(&test, Role::Label, name).is_none());
+        test.scroll_at(at, -x, -y);
+        test.frame();
+        assert_eq!(test.app.list.position.offset, (0.0, 0.0));
+        assert!(bounds(&test, Role::Label, name).is_some());
+        test.app.stop();
+    }
+
+    #[test]
+    fn process_menu_keyboard_reveals_a_scrolled_off_row_before_opening() {
+        let mut test = process_list(560.0, 470.0);
+        test.app.list.record(scrolling_fixture());
         test.frame();
         test.frame();
         let name = "grouped.exe (2)";

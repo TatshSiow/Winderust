@@ -43,10 +43,14 @@ evidence lives in [Windows API reference](windows-api-reference.md); UI presenta
 - Runtime feature status is one semantically stable `Arc<RuntimeFeatureStatus>` segment. Process catalog/list,
   dashboard history, update state, and shell navigation remain plain UI read models. Process queries, icons,
   monitors, runtime status subscriptions, tray, dialogs, and focus remain at the UI composition boundary.
-- Closing to the tray keeps the CPUI window alive and hidden alongside settings drafts, Action Log, tray host, and
-  runtime owners. Tray restoration and duplicate launches reveal the same window with its previous size, position,
-  and maximized state. Explicit Exit completes managed-state restoration before stopping the application. A failed
-  tray registration keeps or reopens the GUI for recovery.
+- Hide to tray requires a registered tray icon. Only a foreground Dashboard with restorable state may release
+  the window and renderer. Keep other pages hidden so CPUI retains rule filters, sort order, scrolling and
+  undo history. Also retain the view on placement failure, open Search, a dialog, pending edits, active IME
+  composition or retained input history. Both paths preserve the workspace, Action Log and background owners.
+  Discard live process data when parked. Reapply Process List offsets once fresh rows arrive, bounded by
+  the new table dimensions. A restored position never identifies a process or authorizes an action.
+  Registration loss requests [tray restoration](windows-desktop.md#tray-restoration). Explicit Exit still
+  runs managed-state restoration.
 - Show Winderust and feature toggles are opt-in, system-wide keyboard shortcuts shared by both power profiles. Show
   Winderust uses the tray restore path independently of the master automation switch. Toggles use the tray switch
   settings patch for the active power source where applicable and preserve window visibility and unrelated drafts.
