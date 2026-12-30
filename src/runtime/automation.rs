@@ -2500,6 +2500,8 @@ fn run_background_automation(
             cpu_allocation_reconciliation_retry_interval,
             runner.temporary_sleep_watcher.is_some(),
         );
+        #[cfg(test)]
+        tests::idle_profile::record_pass(scheduler.take_due_checks());
         if automation_worker_can_exit(
             wait_for,
             || automation_worker_required(configured_settings.as_ref()),
