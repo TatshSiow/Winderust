@@ -6,17 +6,46 @@ use crate::{
 };
 use std::cell::{Cell, OnceCell};
 
+#[derive(Clone, Copy)]
+pub(in crate::runtime::automation) enum PassTrigger {
+    Start,
+    Changed(usize),
+    Deadline,
+    Immediate,
+}
+
+impl PassTrigger {
+    pub(in crate::runtime::automation) fn record(self) {
+        NEXT_PASS.set(self);
+    }
+}
+
 #[derive(Debug, Default)]
 struct PassCounts {
     passes: u64,
     scans: u64,
     due: [u64; ALL_REFRESH_DOMAINS.len()],
+    starts: u64,
+    changes: u64,
+    deadlines: u64,
+    immediate: u64,
+    max_queued_at_change: usize,
 }
 
 impl PassCounts {
     fn record(&mut self, mut due: u32, scans: u64) {
         self.passes += 1;
         self.scans += scans;
+        // A worker can abandon retirement and start the next pass without waiting.
+        match NEXT_PASS.replace(PassTrigger::Immediate) {
+            PassTrigger::Start => self.starts += 1,
+            PassTrigger::Changed(queued) => {
+                self.changes += 1;
+                self.max_queued_at_change = self.max_queued_at_change.max(queued);
+            }
+            PassTrigger::Deadline => self.deadlines += 1,
+            PassTrigger::Immediate => self.immediate += 1,
+        }
         while due != 0 {
             self.due[due.trailing_zeros() as usize] += 1;
             due &= due - 1;
@@ -25,9 +54,36 @@ impl PassCounts {
 }
 
 thread_local! {
+    static NEXT_PASS: Cell<PassTrigger> = const { Cell::new(PassTrigger::Start) };
     static TOTALS: OnceCell<Arc<Mutex<PassCounts>>> = const { OnceCell::new() };
     static PASS_SCANS: Cell<u64> = const { Cell::new(0) };
     static WAKES: OnceCell<Arc<AtomicU64>> = const { OnceCell::new() };
+}
+
+#[test]
+fn pass_trigger_counts_generation_before_expired_deadline_without_sleeping() {
+    let shared = shared_automation_state(Settings::default());
+    let mut totals = PassCounts::default();
+    PassTrigger::Start.record();
+    totals.record(0, 0);
+    totals.record(0, 0);
+    assert!(!wait_for_wake(&shared, Some(Duration::ZERO), 0));
+    totals.record(0, 0);
+    {
+        let mut state = shared.lock_state();
+        state.change_generation += 1;
+        state
+            .process_control_commands
+            .push_back(ProcessControlCommand::StopTreeIntent { roots: Vec::new() });
+    }
+    assert!(!wait_for_wake(&shared, Some(Duration::ZERO), 0));
+    totals.record(0, 0);
+    assert_eq!(totals.passes, 4);
+    assert_eq!(totals.starts, 1);
+    assert_eq!(totals.immediate, 1);
+    assert_eq!(totals.deadlines, 1);
+    assert_eq!(totals.changes, 1);
+    assert_eq!(totals.max_queued_at_change, 1);
 }
 
 pub(in crate::runtime::automation) fn record_pass(due: u32) {
@@ -162,10 +218,22 @@ fn measure(case: &str, settings: Settings) {
     let start = Instant::now();
     thread::sleep(Duration::from_millis(5500));
     let elapsed_ms = start.elapsed().as_millis();
-    let PassCounts { passes, scans, due } = std::mem::take(&mut *lock_unpoisoned(&totals));
+    let PassCounts {
+        passes,
+        scans,
+        due,
+        starts,
+        changes,
+        deadlines,
+        immediate,
+        max_queued_at_change,
+    } = std::mem::take(&mut *lock_unpoisoned(&totals));
     let wakes = wakes.load(Ordering::Relaxed) - initial_wakes;
     println!(
         "idle_end case={case} elapsed_ms={elapsed_ms} passes={passes} wakes={wakes} scans={scans}"
+    );
+    println!(
+        "idle_trigger case={case} start={starts} changed={changes} deadline={deadlines} immediate={immediate} max_queued_at_change={max_queued_at_change}"
     );
     for domain in ALL_REFRESH_DOMAINS {
         println!(
@@ -179,6 +247,10 @@ fn measure(case: &str, settings: Settings) {
     let state = runtime.shared.lock_state();
     assert_eq!(state.status.worker_error, None);
     assert!(state.idle_action_log.is_some());
+    assert_eq!(warmup.starts, u64::from(enabled));
+    assert_eq!(passes, starts + changes + deadlines + immediate);
+    assert_eq!(deadlines, passes);
+    assert_eq!(max_queued_at_change, 0);
     assert_eq!(passes > 0, enabled);
     assert_eq!(wakes > 0, enabled);
     assert_eq!(scans > 0, enabled);

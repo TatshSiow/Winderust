@@ -444,13 +444,22 @@ stable power and watcher state and excludes the UI, tray and native event hooks.
 
 After warmup, `idle_end` reports completed passes, returns from the worker wait
 (including spurious wakes) and completed Instance Limits scans over 5.5 seconds.
+Each completed pass contributes once to `idle_trigger`. The worker starts with
+`start`. A changed intake generation (`changed`) takes precedence over an
+expired deadline (`deadline`). A pass entered again without waiting counts as
+`immediate`. The active fixture expects only deadline passes after warmup.
+`max_queued_at_change` samples command depth when a generation change ends
+the wait. Commands can arrive or be drained between those observations.
+Wait returns and pass triggers are independent. A retry can wake the workspace
+alone, and a deadline can already be due before the worker sleeps.
+
 Each `idle_due` row counts passes in which that domain's deadline was checked
 and found due at least once. Several domains can be due in one pass. A positive
 check alone does not prove dispatch, a native read or the cause of a wake.
 The default case requires zeros for all 27 domains. With the rule enabled,
 only Instance Limits should be due and its count must match the scans.
 The counters compile only into tests. Run
-`cargo test --locked --bin winderust due_checks_count_each_requested_domain_once_per_pass`
+`cargo test --locked --bin winderust idle_profile`
 to verify the accounting without a live catalog.
 
 To exercise Thread Priority on focus changes, run
