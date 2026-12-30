@@ -437,12 +437,21 @@ both readers to finish. These times exclude drawing. Keep GPU PID counts
 and process sample counts alongside the timings.
 
 To measure idle automation, run
-`cargo test --locked --bin winderust native_idle_automation_ -- --ignored --test-threads=1 --nocapture`.
+`cargo test --locked --release --bin winderust native_idle_automation_ -- --ignored --test-threads=1 --nocapture`.
 The default case checks that no worker starts. The second case counts one
-absent executable with a read-only Instance Limits rule. After warmup, compare
-loop passes, returns from the worker wait (including spurious wakes) and
-completed scans during each 5.5-second window. The fixture supplies stable
-power and watcher state and excludes the UI, tray and native event hooks.
+absent executable with a read-only Instance Limits rule. The fixture supplies
+stable power and watcher state and excludes the UI, tray and native event hooks.
+
+After warmup, `idle_end` reports completed passes, returns from the worker wait
+(including spurious wakes) and completed Instance Limits scans over 5.5 seconds.
+Each `idle_due` row counts passes in which that domain's deadline was checked
+and found due at least once. Several domains can be due in one pass. A positive
+check alone does not prove dispatch, a native read or the cause of a wake.
+The default case requires zeros for all 27 domains. With the rule enabled,
+only Instance Limits should be due and its count must match the scans.
+The counters compile only into tests. Run
+`cargo test --locked --bin winderust due_checks_count_each_requested_domain_once_per_pass`
+to verify the accounting without a live catalog.
 
 To exercise Thread Priority on focus changes, run
 `cargo test --locked --bin winderust thread_priority_follows_focus_and_restores_on_exit -- --ignored --nocapture --test-threads=1`.

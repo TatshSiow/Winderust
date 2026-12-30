@@ -2,12 +2,41 @@ use super::*;
 use crate::{
     config::InstanceLimitsRule,
     process_values::instance_limits::{CountObservation, PathCounts},
+    runtime::scheduler::ALL_REFRESH_DOMAINS,
 };
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
+
+#[derive(Debug, Default)]
+struct PassCounts {
+    passes: u64,
+    scans: u64,
+    due: [u64; ALL_REFRESH_DOMAINS.len()],
+}
+
+impl PassCounts {
+    fn record(&mut self, mut due: u32, scans: u64) {
+        self.passes += 1;
+        self.scans += scans;
+        while due != 0 {
+            self.due[due.trailing_zeros() as usize] += 1;
+            due &= due - 1;
+        }
+    }
+}
 
 thread_local! {
-    static SCANS: OnceCell<Arc<AtomicU64>> = const { OnceCell::new() };
+    static TOTALS: OnceCell<Arc<Mutex<PassCounts>>> = const { OnceCell::new() };
+    static PASS_SCANS: Cell<u64> = const { Cell::new(0) };
     static WAKES: OnceCell<Arc<AtomicU64>> = const { OnceCell::new() };
+}
+
+pub(in crate::runtime::automation) fn record_pass(due: u32) {
+    TOTALS.with(|slot| {
+        if let Some(totals) = slot.get() {
+            // Publish the scan and its deadline together, even across a sampling boundary.
+            lock_unpoisoned(totals).record(due, PASS_SCANS.take());
+        }
+    });
 }
 
 pub(in crate::runtime::automation) fn record_wake() {
@@ -19,14 +48,48 @@ pub(in crate::runtime::automation) fn record_wake() {
 }
 
 pub(in crate::runtime::automation) fn record_scan(observed: &[PathCounts]) {
-    SCANS.with(|counter| {
-        if let Some(counter) = counter.get() {
+    TOTALS.with(|slot| {
+        if slot.get().is_some() {
             assert_eq!(observed.len(), 1);
             assert!(matches!(observed[0].absent, CountObservation::Complete(0)));
             assert!(observed[0].present.is_empty());
-            counter.fetch_add(1, Ordering::Relaxed);
+            PASS_SCANS.set(PASS_SCANS.get() + 1);
         }
     });
+}
+
+#[test]
+fn due_checks_count_each_requested_domain_once_per_pass() {
+    let now = Instant::now();
+    let mut scheduler = RefreshScheduler::new(now);
+    let mut schedule = RefreshSchedule::default();
+    let mut totals = PassCounts::default();
+    for domain in ALL_REFRESH_DOMAINS {
+        assert!(!schedule.is_due(&scheduler, domain, now));
+        schedule.set_required(domain, true);
+        scheduler.wait_for_event(domain);
+        assert!(!schedule.is_due(&scheduler, domain, now));
+        assert_eq!(scheduler.take_due_checks(), 0);
+
+        scheduler.schedule_now(domain, now);
+        assert!(schedule.is_due(&scheduler, domain, now));
+        assert!(scheduler.is_due(domain, now));
+        scheduler.schedule_after(domain, now, Duration::from_secs(1));
+        assert!(!scheduler.is_due(domain, now));
+        let due = scheduler.take_due_checks();
+        assert_eq!(due, 1 << domain as usize);
+        totals.record(due, 0);
+        assert_eq!(scheduler.take_due_checks(), 0);
+    }
+    assert_eq!(totals.due, [1; ALL_REFRESH_DOMAINS.len()]);
+    scheduler.invalidate(SchedulerEvent::SettingsChanged, now);
+    for domain in ALL_REFRESH_DOMAINS {
+        assert!(schedule.is_due(&scheduler, domain, now));
+    }
+    totals.record(scheduler.take_due_checks(), 1);
+    assert_eq!(totals.passes, ALL_REFRESH_DOMAINS.len() as u64 + 1);
+    assert_eq!(totals.scans, 1);
+    assert_eq!(totals.due, [2; ALL_REFRESH_DOMAINS.len()]);
 }
 
 #[test]
@@ -68,23 +131,18 @@ fn measure(case: &str, settings: Settings) {
         tray_visibility_watcher: Mutex::default(),
         is_hidden: || false,
     };
-    let passes = Arc::new(AtomicU64::new(0));
-    let scans = Arc::new(AtomicU64::new(0));
+    let totals = Arc::new(Mutex::new(PassCounts::default()));
     let wakes = Arc::new(AtomicU64::new(0));
     runtime
         .sync_worker_with_spawn(None, |shared| {
-            let passes = Arc::clone(&passes);
-            let scans = Arc::clone(&scans);
+            let totals = Arc::clone(&totals);
             let wakes = Arc::clone(&wakes);
             thread::Builder::new().spawn(move || {
-                SCANS.with(|slot| slot.set(scans).unwrap());
+                TOTALS.with(|slot| slot.set(totals).unwrap());
                 WAKES.with(|slot| slot.set(wakes).unwrap());
                 run_background_automation(
                     shared,
-                    || {
-                        passes.fetch_add(1, Ordering::Relaxed);
-                        Some(true)
-                    },
+                    || Some(true),
                     || false,
                     RuntimeCore::run_bottleneck_classifier_update,
                 )
@@ -94,23 +152,27 @@ fn measure(case: &str, settings: Settings) {
     assert_eq!(lock_unpoisoned(&runtime.thread).is_some(), enabled);
     thread::sleep(Duration::from_millis(1200));
     let deadline = Instant::now() + Duration::from_secs(5);
-    while enabled && scans.load(Ordering::Relaxed) == 0 && Instant::now() < deadline {
+    while enabled && lock_unpoisoned(&totals).scans == 0 && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }
-    let initial_passes = passes.load(Ordering::Relaxed);
-    let initial_scans = scans.load(Ordering::Relaxed);
+    let warmup = std::mem::take(&mut *lock_unpoisoned(&totals));
     let initial_wakes = wakes.load(Ordering::Relaxed);
-    assert_eq!(initial_scans > 0, enabled);
+    assert_eq!(warmup.scans > 0, enabled);
     println!("\nidle_start case={case} duration_ms=5500");
     let start = Instant::now();
     thread::sleep(Duration::from_millis(5500));
     let elapsed_ms = start.elapsed().as_millis();
-    let passes = passes.load(Ordering::Relaxed) - initial_passes;
-    let scans = scans.load(Ordering::Relaxed) - initial_scans;
+    let PassCounts { passes, scans, due } = std::mem::take(&mut *lock_unpoisoned(&totals));
     let wakes = wakes.load(Ordering::Relaxed) - initial_wakes;
     println!(
         "idle_end case={case} elapsed_ms={elapsed_ms} passes={passes} wakes={wakes} scans={scans}"
     );
+    for domain in ALL_REFRESH_DOMAINS {
+        println!(
+            "idle_due case={case} domain={domain:?} passes={}",
+            due[domain as usize]
+        );
+    }
     // Let the external sampler read the process before cleanup.
     thread::sleep(Duration::from_millis(150));
     runtime.shutdown().unwrap();
@@ -120,4 +182,12 @@ fn measure(case: &str, settings: Settings) {
     assert_eq!(passes > 0, enabled);
     assert_eq!(wakes > 0, enabled);
     assert_eq!(scans > 0, enabled);
+    for domain in ALL_REFRESH_DOMAINS {
+        let expected = if domain == RefreshDomain::InstanceLimits {
+            scans
+        } else {
+            0
+        };
+        assert_eq!(due[domain as usize], expected, "{domain:?}");
+    }
 }
