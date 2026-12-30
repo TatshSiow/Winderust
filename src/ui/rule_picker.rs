@@ -759,10 +759,9 @@ fn option(
 ) -> bool {
     let highlight = ui.theme().muted;
     let path = candidate.info.image_path.to_string_lossy();
-    let name = group.map_or_else(
-        || Cow::Borrowed(candidate.info.name.as_str()),
-        |(count, _)| Cow::Owned(format!("{} ({count})", candidate.info.name)),
-    );
+    let name = group.map_or(Cow::Borrowed(candidate.info.name.as_str()), |(count, _)| {
+        Cow::Owned(format!("{} ({count})", candidate.info.name))
+    });
     let label = match group {
         Some((_, true)) => t!("process_list.collapse_group"),
         Some((_, false)) => t!("process_list.expand_group"),
