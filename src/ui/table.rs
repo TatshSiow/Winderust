@@ -2,7 +2,7 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     cmp::Reverse,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fmt::Display,
     path::{Path, PathBuf},
     rc::Rc,
@@ -169,9 +169,13 @@ fn rule_target_name(target: &ExecutableSelector) -> &str {
         .unwrap_or_else(|| target.value())
 }
 
+// Two alternate sizes for a typical viewport, at most 768 KiB of RGBA per view.
+const ALTERNATE_ICON_LIMIT: usize = 48;
+
 #[derive(Default)]
 pub(super) struct ExecutableIcons {
     by_path: HashMap<PathBuf, CachedIcon>,
+    alternates: VecDeque<(PathBuf, Bitmap)>,
     queued: Vec<PathBuf>,
     load: Job<Vec<(PathBuf, Option<Bitmap>)>>,
     size: IconSize,
@@ -194,12 +198,15 @@ impl ExecutableIcons {
                         continue;
                     };
                     if let Some(image) = icon {
+                        cached.requested = None;
                         if image.size().0 == self.size.edge() {
-                            cached.image = Some(image);
-                            cached.requested = Some(self.size);
-                        } else if cached.image.is_some() {
-                            cached.requested = None;
-                        } else {
+                            if let Some(previous) = cached.image.replace(image) {
+                                if self.alternates.len() == ALTERNATE_ICON_LIMIT {
+                                    self.alternates.pop_front();
+                                }
+                                self.alternates.push_back((path, previous));
+                            }
+                        } else if cached.image.is_none() {
                             // The first load crossed a scale boundary. Let visible rows ask again.
                             self.by_path.remove(&path);
                         }
@@ -238,7 +245,12 @@ impl ExecutableIcons {
     }
 
     pub(super) fn retain(&mut self, mut is_present: impl FnMut(&Path) -> bool) {
+        let before = self.by_path.len();
         self.by_path.retain(|path, _| is_present(path));
+        if self.by_path.len() != before {
+            self.alternates
+                .retain(|(path, _)| self.by_path.contains_key(path));
+        }
         self.queued.retain(|path| self.by_path.contains_key(path));
     }
 
@@ -283,10 +295,18 @@ impl ExecutableIcons {
             return None;
         }
         let cached = self.by_path.get_mut(path)?;
-        let image = cached.image.as_ref()?;
+        let image = cached.image.as_mut()?;
         if image.size().0 != self.size.edge() && cached.requested != Some(self.size) {
-            cached.requested = Some(self.size);
-            self.queued.push(path.to_path_buf());
+            if let Some((_, alternate)) = self
+                .alternates
+                .iter_mut()
+                .find(|(key, bitmap)| bitmap.size().0 == self.size.edge() && key == path)
+            {
+                std::mem::swap(image, alternate);
+            } else {
+                cached.requested = Some(self.size);
+                self.queued.push(path.to_path_buf());
+            }
         }
         Some(image)
     }
@@ -1008,6 +1028,49 @@ mod tests {
         icons.poll(3.0, RULE_ICON_SIZE);
         assert_eq!(icons.get(path).unwrap().size(), (48, 48));
         assert_eq!(icons.queued, [path]);
+    }
+
+    #[test]
+    fn revisiting_display_sizes_reuses_only_live_images_within_the_view_budget() {
+        let mut icons = ExecutableIcons::default();
+        let paths: Vec<_> = (0..=ALTERNATE_ICON_LIMIT)
+            .map(|index| PathBuf::from(format!(r"C:\Apps\{index}.exe")))
+            .collect();
+        let complete = |icons: &mut ExecutableIcons, scale| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            icons.load = Job::from_receiver(rx);
+            let n = icons.size.edge();
+            let image = Bitmap::from_rgba(n, n, vec![255; (n * n * 4) as usize]);
+            tx.send(Ok(icons
+                .queued
+                .drain(..)
+                .map(|p| (p, image.clone()))
+                .collect()))
+                .unwrap();
+            icons.poll(scale, RULE_ICON_SIZE);
+        };
+        for scale in [1.0, 2.0, 3.0] {
+            icons.poll(scale, RULE_ICON_SIZE);
+            for path in &paths {
+                assert_eq!(icons.get(path).is_none(), scale == 1.0);
+            }
+            assert_eq!(icons.queued, paths);
+            complete(&mut icons, scale);
+            assert!(icons.alternates.len() <= ALTERNATE_ICON_LIMIT);
+        }
+        for scale in [2.0, 3.0, 2.0] {
+            icons.poll(scale, RULE_ICON_SIZE);
+            for path in &paths[1..] {
+                assert_eq!(icons.get(path).unwrap().size().0, icons.size.edge());
+            }
+            assert!(icons.queued.is_empty());
+        }
+        assert_eq!(icons.get(&paths[0]).unwrap().size(), (64, 64));
+        assert_eq!(icons.queued, paths[..1]);
+        icons.retain(|_| false);
+        assert!(icons.alternates.is_empty());
+        assert!(icons.get(&paths[1]).is_none());
+        assert_eq!(icons.queued, paths[1..2]);
     }
 
     #[test]

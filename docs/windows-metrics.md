@@ -164,9 +164,11 @@ use 18 logical pixels. The rule picker and its match preview use 20.
 size argument, renders to a matching bitmap and releases the HICON with
 DestroyIcon. No undocumented contract is used.
 
-Each view caches one bitmap per requested path. When the display scale changes,
-visible rows keep their last image while the existing background job loads a
-replacement. A late image at the wrong size cannot replace it. Failed lookups
+Each view caches one bitmap per requested path and up to 48 alternate sizes
+across those paths (at most 768 KiB of extra RGBA pixels). On a scale change,
+visible rows reuse a matching image or keep the last image while the existing
+background job loads a replacement. Removing a path discards its alternates.
+A late image at the wrong size cannot replace the current image. Failed lookups
 stay cached, and a failed resize keeps the previous image without a repaint retry.
 The picker and preview load icons for visible rows independently of process discovery.
 
