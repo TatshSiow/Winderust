@@ -51,9 +51,9 @@ Workspace ------ Application session ------------> RuntimeHandle
 worker calls Windows outside the intake lock. [Instance Limits](runtime-watchdog.md#instance-limits) samples
 read-only counts every second, even hidden, releasing handles before publication.
 
-Tray close hides the window and releases Dashboard and Process List readers. Keep navigation, drafts, background
-owners and tray callback alive. Restore readers on return. The
-[tray host](windows-desktop.md#system-tray-lifecycle) handles shell messages. Explicit exit restores managed state.
+The workspace outlives its CPUI window. The [tray host](windows-desktop.md#system-tray-lifecycle) handles
+shell messages while Desktop parks Dashboard and Process List readers. Desktop resumes them on demand after
+[tray restoration](windows-desktop.md#tray-restoration). Automation and recovery continue in the same session.
 
 ## State classes
 

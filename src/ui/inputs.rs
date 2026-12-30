@@ -210,6 +210,9 @@ pub(super) fn bounded_number_input<N: cpui::Num + Ord + FromStr + ToString>(
         }
         response
     });
+    if response.focused() {
+        super::lifecycle::keep_window_draft();
+    }
     ui.local_mut(
         "numeric-input",
         || None::<String>,

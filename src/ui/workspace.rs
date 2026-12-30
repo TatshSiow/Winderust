@@ -103,20 +103,23 @@ pub(crate) fn run_workspace(
     start_capture: StartCapture,
 ) -> Result<(), cpui::Error> {
     let general = &settings.persisted().general;
-    let title = t!("app.name", locale = general.language.locale()).into_owned();
     rust_i18n::set_locale(general.language.locale());
-    let options = Options::new(&title)
-        .size(1120, 760)
-        .min_size(560, 470)
-        .decorations(false)
-        .visible(!general.start_minimized)
-        .locale(super::locale(general.language))
-        .appearance(appearance(general.theme_mode));
+    let options = window_options(&settings).visible(!general.start_minimized);
     report_restore_listener(start_restore_listener(), &mut startup_warnings);
     cpui::run(
         options,
         Workspace::new(settings, session, startup_warnings, advanced, start_capture),
     )
+}
+
+pub(super) fn window_options(settings: &SettingsEditor) -> Options {
+    let general = &settings.global().general;
+    Options::new(t!("app.name", locale = general.language.locale()).as_ref())
+        .size(1120, 760)
+        .min_size(560, 470)
+        .decorations(false)
+        .locale(super::locale(general.language))
+        .appearance(appearance(general.theme_mode))
 }
 
 impl Workspace {
@@ -162,6 +165,7 @@ impl Workspace {
             request_exit: false,
             exit_after_tuning_review: false,
             log_export: None,
+            settings_dialog: None,
             search: search::Editor::default(),
             history: History::default(),
         }
@@ -199,6 +203,7 @@ struct Workspace {
     request_exit: bool,
     exit_after_tuning_review: bool,
     log_export: Option<String>,
+    settings_dialog: Option<&'static str>,
     search: search::Editor,
     history: History,
 }
@@ -221,6 +226,10 @@ impl App for Workspace {
         self.exit_dialog(ui);
         self.tuning_review(ui);
         self.show_pending_toasts(ui);
+        let editing = self.settings_dialog.is_some()
+            || self.log_export.is_some()
+            || !self.title_search_available(ui);
+        self.lifecycle.finish_frame(ui, editing);
         if self.page == Page::Dashboard
             || self.power_pages.switch_pending()
             || self.lifecycle.tray_registration_pending()
@@ -247,6 +256,16 @@ impl App for Workspace {
         self.settings_pages
             .startup_update_check(app.waker(), &self.settings);
         let events = self.lifecycle.update(app, &self.settings);
+        if events.parked {
+            self.park_readings();
+            if self.lifecycle.view_released() {
+                self.settings_pages.invalidate_appearance();
+                self.processes.dismiss_context_menu();
+                if self.search.is_open() {
+                    self.search.open();
+                }
+            }
+        }
         self.request_exit |= events.exit;
         if let Some(error) = events.error {
             self.pending_toasts.push((Tone::Danger, error));
@@ -263,7 +282,6 @@ impl App for Workspace {
             return false;
         }
         if self.settings.global().general.hide_to_tray && self.lifecycle.request_hide() {
-            self.park_readings();
             return false;
         }
         self.request_exit = true;
@@ -1521,10 +1539,17 @@ impl Workspace {
                 (SETTINGS_EXPORT, dialog)
             }
         };
+        self.settings_dialog = Some(key);
         ui.show_file_dialog(key, dialog.filter(t!("settings.settings_files"), &["toml"]));
     }
 
     fn file_results(&mut self, ui: &mut Ui<'_>) {
+        if self
+            .settings_dialog
+            .is_some_and(|key| ui.file_dialog_outcome(key).is_some())
+        {
+            self.settings_dialog = None;
+        }
         if ui.input().file_dialog_unavailable.is_some() {
             notifications::error(ui, t!("status.file_dialog_unavailable"));
         }

@@ -297,6 +297,11 @@ impl List {
         self.context_requested = true;
     }
 
+    pub(in crate::ui) fn dismiss_context_menu(&mut self) {
+        self.context = None;
+        self.context_requested = false;
+    }
+
     pub(in crate::ui) fn view(
         &mut self,
         ui: &mut Ui<'_>,

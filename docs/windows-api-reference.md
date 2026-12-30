@@ -88,5 +88,7 @@ The [feature map](features.md) links each page to its implementation and API evi
   `src/backend/startup.rs`. The registry ownership check and removal share a transaction.
 - CPUI handles [monitor scaling](windows-desktop.md#mixed-dpi-window-geometry) for
   [WM_DPICHANGED](https://learn.microsoft.com/en-us/windows/win32/hidpi/wm-dpichanged).
-  Winderust checks [tray restoration](windows-desktop.md#tray-restoration) in
-  `src/ui/lifecycle.rs` and moves offscreen windows through `src/platform/windows/window_dpi.rs`.
+  For [tray restoration](windows-desktop.md#tray-restoration), `src/ui/lifecycle.rs` uses
+  `src/platform/windows/window_dpi.rs` to capture and restore placement with
+  [GetWindowPlacement](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowplacement)
+  and [SetWindowPlacement](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowplacement).
