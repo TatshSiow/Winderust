@@ -505,6 +505,43 @@ background workers, restores the target's original affinity on exit, and saves
 frame-time results under `benchmark/results/`. This isolates static affinity
 placement and leaves Winderust settings alone.
 
+## Idle worker overhead
+
+On AC, build the release test harness from the revision under study. Use the
+exact executable Cargo prints and record the revision and SHA-256. Run from
+the repository root with 64-bit Windows Python. Only use trusted local builds.
+
+```powershell
+cargo test --locked --release --bin winderust --no-run
+$binary = 'target/release/deps/winderust-<hash>.exe'
+$sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $binary).Hash
+python -B benchmark/worker_overhead.py $binary --sha256 $sha --runs 5 |
+    Out-File -Encoding ascii target/worker-overhead.jsonl
+python -B benchmark/test_worker_overhead.py
+```
+
+Each JSON line covers one fresh, idle-priority process running the two
+`native_idle_automation_` fixtures in order. The sampler checks AC before and
+after the run and at the four markers. It takes no periodic samples.
+The first window establishes the thread inventory with automation disabled.
+The second must add just one unnamed thread after the named Instance Limits
+test starts. The sampler rejects ambiguous ownership or changed endpoint
+identities using thread IDs and creation times. This inference depends on the
+fixture's single-worker design.
+
+Process counts include the test harness and marker output. Worker cycles per
+pass divide the worker's entire window by completed passes. CPU time in
+100 ns units can stay flat while [cycles](https://learn.microsoft.com/windows/win32/api/realtimeapiset/nf-realtimeapiset-querythreadcycletime)
+advance. Keep the raw values separate. Compare handle and thread counts at
+both ends. The sampler runs outside the measured process and can still
+affect scheduling. Check sample duration and marker skew before comparing runs.
+
+Only the worker's [wait-chain root](https://learn.microsoft.com/windows/win32/api/wct/ns-wct-waitchain_node_info)
+provides context switches. Unavailable, unverified or late readings yield
+`null`. Context switches, returns from wait and deadline passes are distinct.
+None measures OS wakeups. These short windows exclude the production shell,
+event watchers and recovery helper. They cannot establish tray or energy costs.
+
 ## Sleep Prevention replay
 
 Use the App Suspension commands above with `--sleep-prevention` immediately
