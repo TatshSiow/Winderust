@@ -1,3 +1,5 @@
+#[cfg(test)]
+use super::tests::idle_profile::PassTrigger;
 use super::*;
 
 pub(super) fn wait_for_wake(
@@ -51,6 +53,8 @@ fn wait_for_work(
                 || state.pending_events.settings_changed
                 || !state.process_control_commands.is_empty())
         {
+            #[cfg(test)]
+            PassTrigger::Changed(state.process_control_commands.len()).record();
             return false;
         }
         let deadline = match mode {
@@ -64,6 +68,8 @@ fn wait_for_work(
         let waited = if let Some(deadline) = deadline {
             let remaining = deadline.saturating_duration_since(now);
             if remaining.is_zero() {
+                #[cfg(test)]
+                PassTrigger::Deadline.record();
                 return false;
             }
             shared

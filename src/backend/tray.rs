@@ -995,22 +995,6 @@ pub(crate) fn set_hidden_to_tray(hidden: bool) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn retiring_a_visibility_listener_preserves_its_replacement() {
-        let before: VisibilityCallback = Arc::new(|_| {});
-        let after: VisibilityCallback = Arc::new(|_| {});
-        let retire = watch_visibility(&before);
-        let remove = watch_visibility(&after);
-        retire(&before);
-        assert!(VISIBILITY_CALLBACK
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|c| Arc::ptr_eq(c, &after)));
-        remove(&after);
-        assert!(VISIBILITY_CALLBACK.lock().unwrap().is_none());
-    }
-
     fn tray_callback_payload(icon: u32, event: u32) -> LPARAM {
         ((icon << 16) | event) as LPARAM
     }

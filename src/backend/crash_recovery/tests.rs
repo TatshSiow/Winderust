@@ -1750,7 +1750,20 @@ fn lost_begin_or_commit_reply_blocks_more_commands_and_recovers_the_child() -> R
         }
     }
 
-    for lose_commit in [false, true] {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Lost {
+        Begin,
+        Commit,
+        Cancel,
+        ForgetProcess,
+    }
+
+    for (lost, fail_at) in [
+        (Lost::Begin, 1),
+        (Lost::Commit, 2),
+        (Lost::Cancel, 4),
+        (Lost::ForgetProcess, 3),
+    ] {
         let child = DisposableChild::spawn()?;
         let process = child.process_handle()?;
         let read = || query_process_value(process.raw(), &ProcessValue::PriorityClass(0));
@@ -1760,12 +1773,13 @@ fn lost_begin_or_commit_reply_blocks_more_commands_and_recovers_the_child() -> R
         } else {
             ProcessValue::PriorityClass(BELOW_NORMAL_PRIORITY_CLASS)
         };
-        let begin = RecoveryCommand::Begin {
-            id: 1,
+        let identity = process_identity(process.raw())?;
+        let begin = |id, from: &ProcessValue, to: &ProcessValue| RecoveryCommand::Begin {
+            id,
             entry: RecoveryEntry::Process {
-                identity: process_identity(process.raw())?,
-                original: original.clone(),
-                expected: expected.clone(),
+                identity: identity.clone(),
+                original: from.clone(),
+                expected: to.clone(),
             },
         };
         let (input, sender) = pipe().unwrap();
@@ -1781,7 +1795,7 @@ fn lost_begin_or_commit_reply_blocks_more_commands_and_recovers_the_child() -> R
             let mut replies = Replies {
                 writer,
                 attempts: 0,
-                fail_at: if lose_commit { 2 } else { 1 },
+                fail_at,
             };
             let mut journal_at_cleanup = None;
             let result = run_watchdog_loop(
@@ -1795,17 +1809,54 @@ fn lost_begin_or_commit_reply_blocks_more_commands_and_recovers_the_child() -> R
                 },
             );
             assert_eq!(replies.attempts, replies.fail_at);
-            assert_eq!(journal_at_cleanup, Some(true));
+            assert_eq!(
+                journal_at_cleanup,
+                Some(lost != Lost::ForgetProcess),
+                "{lost:?}"
+            );
             result
         });
-        let failed = if lose_commit {
-            transport.send(begin)?;
+        if lost != Lost::Begin {
+            transport.send(begin(1, &original, &expected))?;
             assert_eq!(read()?, original);
             apply_process_value(process.raw(), &expected)?;
             assert_eq!(read()?, expected);
-            RecoveryCommand::Commit { id: 1 }
-        } else {
-            begin
+        }
+        if matches!(lost, Lost::Cancel | Lost::ForgetProcess) {
+            transport.send(RecoveryCommand::Commit { id: 1 })?;
+        }
+        let failed = match lost {
+            Lost::Begin => begin(1, &original, &expected),
+            Lost::Commit => RecoveryCommand::Commit { id: 1 },
+            Lost::Cancel => {
+                // A release failed before its setter. Cancel only the release intent.
+                transport.send(begin(2, &expected, &original))?;
+                assert_eq!(read()?, expected);
+                RecoveryCommand::Cancel { id: 2 }
+            }
+            Lost::ForgetProcess => {
+                // A verified third value ends ownership even if the external owner
+                // returns to the former managed value before the helper receives Forget.
+                let external = [
+                    NORMAL_PRIORITY_CLASS,
+                    BELOW_NORMAL_PRIORITY_CLASS,
+                    IDLE_PRIORITY_CLASS,
+                ]
+                .into_iter()
+                .map(ProcessValue::PriorityClass)
+                .find(|value| *value != original && *value != expected)
+                .unwrap();
+                apply_process_value(process.raw(), &external)?;
+                assert_eq!(read()?, external);
+                let forget = RecoveryCommand::ForgetProcess {
+                    process_id: identity.id,
+                    creation_time: identity.creation_time,
+                    value: ProcessValue::PriorityClass(0),
+                };
+                apply_process_value(process.raw(), &expected)?;
+                assert_eq!(read()?, expected);
+                forget
+            }
         };
         let error = transport.send(failed).unwrap_err();
         assert!(error.contains("outcome is unknown"));
@@ -1818,9 +1869,19 @@ fn lost_begin_or_commit_reply_blocks_more_commands_and_recovers_the_child() -> R
             transport.send(RecoveryCommand::Cancel { id: 1 }),
             Err(MUTATION_RECOVERY_BLOCKED.to_owned())
         );
+        assert_eq!(
+            transport.send(begin(3, &original, &expected)),
+            Err(MUTATION_RECOVERY_BLOCKED.to_owned())
+        );
+        assert_eq!(transport.failed.as_ref(), Some(&error));
         drop(transport);
         watchdog.join().unwrap()?;
-        assert_eq!(read()?, original);
+        let after = if lost == Lost::ForgetProcess {
+            expected
+        } else {
+            original
+        };
+        assert_eq!(read()?, after, "{lost:?}");
     }
     Ok(())
 }

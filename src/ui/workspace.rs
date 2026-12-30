@@ -1682,6 +1682,14 @@ mod tests {
     use exit::EXIT_DELAY_NOTICE_AFTER;
     use std::{sync::mpsc, time::Instant};
 
+    struct PageView(Workspace);
+
+    impl App for PageView {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.workspace(ui);
+        }
+    }
+
     #[test]
     fn restore_listener_failure_appends_a_localized_startup_warning() {
         crate::ui::test_both_languages(|language| {
@@ -2009,19 +2017,11 @@ mod tests {
 
     #[test]
     fn title_bar_update_badge_stays_reachable_and_opens_about() {
-        struct Fixture(Workspace);
-
-        impl App for Fixture {
-            fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.0.workspace(ui);
-            }
-        }
-
         let mut saved = Settings::default();
         saved.general.enabled = false;
         let mut settings = SettingsEditor::with_settings(saved);
         let runtime = Session::for_test(&mut settings);
-        let mut app = Fixture(Workspace::new(
+        let mut app = PageView(Workspace::new(
             settings,
             runtime,
             vec![],
@@ -3501,14 +3501,6 @@ mod tests {
     fn cpu_presets_and_status_use_page_tabs_at_both_widths() {
         use cpui::accesskit::{Action, ActionRequest, TreeId};
 
-        struct Content(Workspace);
-
-        impl App for Content {
-            fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.0.workspace(ui);
-            }
-        }
-
         let mut saved = Settings::default();
         saved.general.enabled = false;
         saved.adaptive_engine_presets = (1..=30)
@@ -3526,7 +3518,7 @@ mod tests {
         for width in [560.0, 1280.0] {
             let mut settings = SettingsEditor::with_settings(saved.clone());
             let runtime = Session::for_test(&mut settings);
-            let mut app = Content(Workspace::new(
+            let mut app = PageView(Workspace::new(
                 settings,
                 runtime,
                 Vec::new(),
@@ -3571,7 +3563,7 @@ mod tests {
                     .filter(|label| expected.iter().any(|tab| tab.as_ref() == *label));
                 assert!(feature_tabs.eq(expected.iter().map(|tab| tab.as_ref())));
             }
-            let mut select_tab = |context: &mut cpui::Context, app: &mut Content, label: &str| {
+            let mut select_tab = |context: &mut cpui::Context, app: &mut PageView, label: &str| {
                 let mut click = |role, label: &str| {
                     let target_node = context
                         .accessibility()
@@ -3653,14 +3645,6 @@ mod tests {
         use crate::action_log::{ActionLogEntry, ActionLogFeature, ActionLogResult};
         use cpui::accesskit::Role;
 
-        struct Content(Workspace);
-
-        impl App for Content {
-            fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.0.workspace(ui);
-            }
-        }
-
         let mut saved = Settings::default();
         saved.general.enabled = false;
         saved.general.check_for_updates = false;
@@ -3701,7 +3685,7 @@ mod tests {
         plan_status.target_guid = Some("adaptive-fixture".into());
         plan_status.owner = Some(crate::power::decision::PowerPlanOwner::AdaptiveProcessorPower);
         workspace.processes.record(process_list::grouped_fixture());
-        let mut content = Content(workspace);
+        let mut content = PageView(workspace);
         let column_bounds = |context: &cpui::Context, label: &str| {
             context
                 .accessibility()
@@ -4033,7 +4017,7 @@ mod tests {
             };
             let activate = |context: &mut cpui::Context,
                             surface: &mut cpui::Offscreen,
-                            content: &mut Content,
+                            content: &mut PageView,
                             label: &str| {
                 let bounds = context
                     .accessibility()
@@ -4068,7 +4052,7 @@ mod tests {
             };
             let feature_view = |context: &mut cpui::Context,
                                 surface: &mut cpui::Offscreen,
-                                content: &mut Content,
+                                content: &mut PageView,
                                 label: &str| {
                 if width == 560.0 {
                     activate(context, surface, content, &t!("nav.feature_view"));
