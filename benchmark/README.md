@@ -458,6 +458,23 @@ and found due at least once. Several domains can be due in one pass. A positive
 check alone does not prove dispatch, a native read or the cause of a wake.
 The default case requires zeros for all 27 domains. With the rule enabled,
 only Instance Limits should be due and its count must match the scans.
+
+`idle_native` counts calls on the same worker, published with each completed
+pass. `basic_queries` includes every basic process query, including sizing and
+retries. `toolhelp_snapshots`, `toolhelp_first` and `toolhelp_next` count
+fallback calls, including the final attempt to advance past the last row.
+`open_attempts` and `opens` distinguish calls to the shared process opener
+from acquired handles. These are selected call sites. They exclude token,
+identity and other Windows queries. A completed scan can require multiple calls.
+
+Run `cargo test --locked --release --bin winderust native_idle_session_change -- --ignored --test-threads=1 --nocapture`
+separately to inject one session change after warmup through Runtime's event
+intake. It expects one generation change and subsequent deadline work.
+Session invalidation also schedules one Instance Balancing check. With
+balancing disabled, it returns before reading membership. All other domains
+must stay quiet. This case does not change the Windows session or measure
+OS event delivery.
+
 The counters compile only into tests. Run
 `cargo test --locked --bin winderust idle_profile`
 to verify the accounting without a live catalog.
