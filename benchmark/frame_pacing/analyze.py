@@ -128,22 +128,21 @@ def analyze(source, *, app, pid, chain, stream, budget, start_ms=0, end_ms=None)
         value = row[fields[metric]]
         if result.undisplayed is not None and row[fields["MsBetweenDisplayChange"]] == "NA":
             result.undisplayed += 1
-        if previous is None or stamp <= previous:
-            if previous is not None:
+        interval = float(value) if value not in ("", "NA") else 0
+        valid = math.isfinite(interval) and interval > 0
+        # A present can anchor the next present even if it never reached the screen.
+        last = previous
+        previous = stamp if stream == "present" or valid else None
+        if last is None or stamp <= last:
+            if last is not None:
                 finish()
                 result.resets += 1
-            previous = stamp
             continue
-        delta = stamp - previous
-        previous = stamp
-        interval = float(value) if value not in ("", "NA") else 0
         # Only present intervals share this clock. Each timestamp is rounded to 0.0001 ms.
-        gap = stream == "present" and not math.isclose(interval, delta, abs_tol=0.00011)
-        if not math.isfinite(interval) or interval <= 0 or gap:
+        gap = stream == "present" and not math.isclose(interval, stamp - last, abs_tol=0.00011)
+        if not valid or gap:
             finish()
             result.invalid += 1
-            if stream == "display":
-                previous = None
             continue
         retained += 1
         if retained > MAX_INTERVALS:

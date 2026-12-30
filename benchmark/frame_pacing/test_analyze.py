@@ -105,6 +105,15 @@ class FramePacingTests(unittest.TestCase):
             self.assertEqual(result.invalid, 1)
             self.assertEqual([s["ms"] for s in result.spans], expected)
 
+        # A dropped row cannot anchor a display interval inside the window.
+        rows = [row(0), row(10, display="NA"), row(20, display=20), row(30, display=10),
+                row(40, display="NA"), row(50, display="NA"), row(60, display=30),
+                row(70, display=10)]
+        result = analyze.analyze(BytesIO(("\n".join([HEADER, *rows]) + "\n").encode()),
+                                 app="game.exe", pid=42, chain=16, stream="display",
+                                 budget=16.67, start_ms=10)
+        self.assertEqual([s["ms"] for s in result.spans], [10, 10])
+
 
 if __name__ == "__main__":
     unittest.main()
