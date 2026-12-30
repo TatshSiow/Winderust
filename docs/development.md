@@ -376,8 +376,10 @@ measurements in the review. Keep profiling and optimizations independently revie
 
 For [tray restoration](windows-desktop.md#tray-restoration), keep native acceptance open until an interactive
 Windows run verifies normal and maximized placement, Restore Down, mixed DPI and monitor removal. Repeat with
-an open dialog, a quick edit and active IME composition. Check Start minimized, tray activation, Show Winderust,
-duplicate launch, Explorer restart and Exit cancellation. Confirm that drafts survive and readers resume.
+an open dialog, a quick edit and active IME composition. Check keyboard focus and accessibility in both
+languages. Sort, filter and scroll a rule table, then verify the same rows, text selection and Undo on
+return. Check both Process List scroll axes after fresh data arrives. Check Start minimized, tray activation,
+Show Winderust, duplicate launch, Explorer restart and Exit cancellation. Confirm that drafts survive and readers resume.
 Measure working set, private commit, handles, CPU time and restore latency across repeated release-build cycles.
 Record hidden and destroyed windows separately. The read-only Dashboard covers telemetry and layout only.
 

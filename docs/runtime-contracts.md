@@ -43,9 +43,12 @@ evidence lives in [Windows API reference](windows-api-reference.md); UI presenta
 - Runtime feature status is one semantically stable `Arc<RuntimeFeatureStatus>` segment. Process catalog/list,
   dashboard history, update state, and shell navigation remain plain UI read models. Process queries, icons,
   monitors, runtime status subscriptions, tray, dialogs, and focus remain at the UI composition boundary.
-- Hide to tray requires a registered tray icon. A foreground close normally releases the main CPUI window
-  and renderer. Keep the window hidden if placement capture fails or a dialog, unfinished window-local edit
-  or IME composition needs its context. Both paths preserve the workspace, Action Log and background owners.
+- Hide to tray requires a registered tray icon. Only a foreground Dashboard with restorable state may release
+  the window and renderer. Keep other pages hidden so CPUI retains rule filters, sort order, scrolling and
+  undo history. Also retain the view on placement failure, open Search, a dialog, pending edits, active IME
+  composition or retained input history. Both paths preserve the workspace, Action Log and background owners.
+  Discard live process data when parked. Reapply Process List offsets once fresh rows arrive, bounded by
+  the new table dimensions. A restored position never identifies a process or authorizes an action.
   Registration loss requests [tray restoration](windows-desktop.md#tray-restoration). Explicit Exit still
   runs managed-state restoration.
 - Show Winderust and feature toggles are opt-in, system-wide keyboard shortcuts shared by both power profiles. Show

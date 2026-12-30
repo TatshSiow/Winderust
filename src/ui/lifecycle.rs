@@ -160,9 +160,14 @@ impl Lifecycle {
         events
     }
 
-    pub(super) fn finish_frame(&mut self, ui: &Ui<'_>, editing: bool) {
+    pub(super) fn finish_frame(&mut self, ui: &Ui<'_>, retain: bool) {
         self.view_size = ui.window_size();
-        self.keep_view = WINDOW_DRAFT.replace(false) || editing || !ui.input().preedit.is_empty();
+        self.keep_view = WINDOW_DRAFT.replace(false) || retain || !ui.input().preedit.is_empty();
+    }
+
+    #[cfg(test)]
+    pub(super) fn keeps_view(&self) -> bool {
+        self.keep_view
     }
 
     pub(super) fn view_released(&self) -> bool {
@@ -445,6 +450,23 @@ thread_local! {
 /// A draft in CPUI's per-view storage needs its existing context across a tray close.
 pub(super) fn keep_window_draft() {
     WINDOW_DRAFT.set(true);
+}
+
+/// CPUI has no export for text history or the tab strip's internal scroll offset.
+/// Keep this marker for exactly as long as the widget is declared, even after
+/// clearing a field (Undo can still recover its text).
+pub(super) fn keep_widget_state(ui: &mut Ui<'_>, widget: &cpui::Response, changed: bool) {
+    let retained = ui.local_mut(
+        ("tray-retain", widget.id()),
+        || false,
+        |retain| {
+            *retain |= changed;
+            *retain
+        },
+    );
+    if retained || widget.focused() {
+        keep_window_draft();
+    }
 }
 
 pub(super) fn take_window_events() -> WindowEvents {
