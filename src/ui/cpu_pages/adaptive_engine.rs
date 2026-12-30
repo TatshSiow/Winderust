@@ -1001,6 +1001,14 @@ mod tests {
     use cpui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
     use cpui::{App, Context, Offscreen, Theme};
 
+    struct Setup(Editor, SettingsEditor);
+
+    impl App for Setup {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.adaptive(ui, &mut self.1);
+        }
+    }
+
     #[test]
     fn preset_editor_dialog_stages_only_confirmed_changes() {
         struct Presets(Editor, SettingsEditor);
@@ -1155,14 +1163,6 @@ mod tests {
 
     #[test]
     fn placement_only_and_zone_modes_show_effective_controls_and_keep_numeric_drafts() {
-        struct Setup(Editor, SettingsEditor);
-
-        impl App for Setup {
-            fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.0.adaptive(ui, &mut self.1);
-            }
-        }
-
         let mut settings = Settings::default();
         let tuning = &mut settings.adaptive_engine_process;
         let exclusion = AdaptiveEngineExclusionRule::exact_path(r"C:\Apps\worker.exe");
@@ -1243,14 +1243,6 @@ mod tests {
 
     #[test]
     fn opening_setup_keeps_a_saved_minimum_restraint_above_the_editor_limit() {
-        struct Setup(Editor, SettingsEditor);
-
-        impl App for Setup {
-            fn ui(&mut self, ui: &mut Ui<'_>) {
-                self.0.adaptive(ui, &mut self.1);
-            }
-        }
-
         let mut settings = Settings::default();
         settings.adaptive_engine_process.minimum_restraint_time_ms = 3_601_000;
         settings.adaptive_engine_process.maximum_restraint_time_ms = 0;
