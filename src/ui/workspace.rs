@@ -371,7 +371,7 @@ impl Workspace {
         let search_available = self.title_search_available(ui);
         let right_width = ui.window_size().0 - search_left - search_width;
         let show_name = search_left > TITLE_LOGO_SPACE;
-        let ((input, field), title) = ui
+        let ((input, field, close), title) = ui
             .row()
             .w_fill()
             .h(height)
@@ -393,8 +393,9 @@ impl Workspace {
                             ui.text(t!("app.name")).text_sm().w_fill().truncate();
                         }
                     });
-                let search = self.search.field(ui, search_width, search_available);
-                ui.row()
+                let (input, field) = self.search.field(ui, search_width, search_available);
+                let close = ui
+                    .row()
                     .w(right_width)
                     .pl(SEARCH_CAPTION_GAP)
                     .justify_end()
@@ -416,17 +417,24 @@ impl Workspace {
                                 self.navigate(Page::About);
                             }
                         }
-                        self.caption_controls(ui, search_available);
+                        self.caption_controls(ui, search_available)
                     });
-                search
+                (input, field, close)
             });
-        if self.search.is_open() && ui.input().pressed && title.hovered() && !field.hovered() {
+        // A title-bar press normally dismisses Search before Close fires on release.
+        let tray_close = close.hovered() && self.settings.global().general.hide_to_tray;
+        if self.search.is_open()
+            && ui.input().pressed
+            && title.hovered()
+            && !field.hovered()
+            && !tray_close
+        {
             self.search.close(ui);
         }
         input
     }
 
-    fn caption_controls(&mut self, ui: &mut Ui<'_>, native_hit_test: bool) {
+    fn caption_controls(&mut self, ui: &mut Ui<'_>, native_hit_test: bool) -> Response {
         let maximized = ui.window_maximized();
         let control = |ui: &mut Ui<'_>, key, icon, maximize_button| {
             let label = t!(key);
@@ -466,6 +474,7 @@ impl Workspace {
         } else if close.clicked() {
             ui.request_close();
         }
+        close
     }
 
     fn workspace_body(&mut self, ui: &mut Ui<'_>, navbar_height: f32) {
@@ -2027,6 +2036,41 @@ mod tests {
                     }));
                     ctx.frame(&mut surface, &mut app);
                     assert_eq!(app.0.page, Page::Watchdog);
+                }
+
+                app.0.search.open();
+                ctx.frame(&mut surface, &mut app);
+                ctx.input.text.push_str("cpu");
+                ctx.frame(&mut surface, &mut app);
+                let close = ctx
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| {
+                        node.role() == Role::Button && node.label() == Some(&t!("common.close"))
+                    })
+                    .and_then(|(_, node)| node.bounds())
+                    .expect("Close button");
+                ctx.input.pointer = Some((
+                    close.x0.midpoint(close.x1) as f32,
+                    close.y0.midpoint(close.y1) as f32,
+                ));
+                for hide in [true, false] {
+                    app.0
+                        .settings
+                        .edit_global(|draft| draft.general.hide_to_tray = hide);
+                    (ctx.input.pressed, ctx.input.down) = (true, true);
+                    ctx.frame(&mut surface, &mut app);
+                    assert_eq!(app.0.search.is_open(), hide);
+                    (ctx.input.released, ctx.input.down) = (true, false);
+                    assert!(ctx.frame(&mut surface, &mut app).request_close);
+                    assert_eq!(app.0.search.is_open(), hide);
+                    assert_eq!(
+                        ctx.accessibility().nodes.iter().any(|(_, node)| {
+                            node.role() == Role::TextInput && node.value() == Some("cpu")
+                        }),
+                        hide
+                    );
                 }
             }
         });
