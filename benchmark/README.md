@@ -47,6 +47,21 @@ to the first CPUI update after a matching-size UI pass. This synthetic text
 layout cannot measure display presentation, real tray input, draft preservation
 or full-application memory savings.
 
+To time shortcut handling, repeat the same balanced launch order with
+`$mode 24 input`. Keep the ordinary runs as controls. In input mode only,
+after verifying the first matching view is visible, the driver
+[posts](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postmessagew)
+[F1 down](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-keydown)
+and up to its own HWND on the private desktop. No system input is sent.
+The extra `input` row ends at CPUI's F1 handler, measured from the same
+restore request as `frame`. The difference includes placement verification,
+message dispatch and scheduling. To keep file output and memory queries off
+that path, the probe leaves the five resource fields on `frame` blank in
+input mode. An absent or duplicate activation invalidates the trial.
+This measures one synthetic key after layout. Physical input, notification
+area activation, accessibility and the first usable process data still need
+separate foreground tests.
+
 ## Sustained Windows residency
 
 Use an isolated executable directory with reviewed portable settings. Open the intended
@@ -88,6 +103,49 @@ power source before comparing runs. Treat missing counters as unknown. CPU time 
 continuous threads. A zero window handle alone cannot confirm tray parking. Capture
 allocation, wake, draw, native-query and energy attribution separately. The supported
 `--cpui-preview` is read-only and lacks the shell, automation and recovery helper.
+
+## Offline frame pacing
+
+The prototype reads an existing [PresentMon 2.6.1 console CSV](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/README-ConsoleApplication.md#csv-columns).
+Use the default v3 metrics, UTF-8, one record per line and `TimeInMs`.
+The [CSV writer](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/PresentMon/CsvOutput.cpp#L506-L553)
+can give a QPC millisecond recording a seconds header. The reader rejects
+alternate clocks. Keep dropped rows and enable `--track_frame_type` when
+recording. No provider or elevated session is started by this tool.
+
+```powershell
+python -B benchmark/frame_pacing/analyze.py run.csv --app game.exe --pid 42 --chain 0x10 --stream present --budget-ms 16.67
+python -B benchmark/frame_pacing/test_analyze.py
+```
+
+Select the exact application name, PID and swap chain. Use a file covering
+one verified process lifetime. The file cannot prove generation, lost events
+or equivalent workloads, so compare runs manually. Use `--start-ms` and
+`--end-ms` to limit both interval endpoints by present timestamp.
+`present` uses `MsBetweenPresents`. `display` uses `MsBetweenDisplayChange`.
+Both check the difference between successive present timestamps against
+`MsBetweenPresents`. Missing or inconsistent present intervals break a span
+even when the corresponding display durations look valid.
+Neither measures input latency. A span needs an initial timestamp before
+counting intervals. Invalid values, repeated or reversed timestamps and
+known generated or unknown labels break continuity. Unlabeled captures
+remain mixed. [Application labels](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/PresentMon/CsvOutput.cpp#L44-L65)
+can include repeated frames, so these figures cannot isolate rendered FPS.
+
+Each span uses 1,000 times the interval count divided by total milliseconds.
+Percentiles use nearest rank. The 1% and 0.1% low rates divide 1,000 by the
+mean of the slowest fraction of intervals, rounded up in count. They require
+100 and 1,000 intervals respectively. Long frames exceed the chosen budget.
+The tool rejects files above 128 MiB, lines above 64 KiB, more than 250,000
+selected intervals or more than 256 spans. Cancelling with Ctrl+C leaves
+the source unchanged and writes no partial report.
+
+For an offline cross-check, use the [PresentMon 2.6.1 gold pairs](https://github.com/GameTechDev/PresentMon/tree/v2.6.1/Tests/Gold).
+Their CSV files use raw QPC timestamps. Verify the clock and frequency
+against each matching [trace header](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/ns-evntrace-trace_logfile_header)
+before converting a copy. For a QPC trace, replace `TimeInQPC` with
+`TimeInMs` using `1000 × (ticks − minimum ticks) / PerfFreq`. Leave the
+duration columns unchanged. Never guess a clock from the size of a value.
 
 ## Large process catalogs
 
@@ -406,6 +464,28 @@ buckets with the engine decisions and Action Log. Check the event loss and
 invalid interval counts before interpreting the result. Keep diagnostic runs
 separate from performance measurements because capture adds work to the system.
 
+Compare two completed Interrupt Timing JSON exports offline with Python 3.
+
+```powershell
+python -B benchmark/interrupt_timing/compare.py before.json after.json
+python -B benchmark/interrupt_timing/test_compare.py
+```
+
+Use matched workloads. The tool reads the current five one-second buckets and
+reports inclusive milliseconds for DPC, ISR and Threaded DPC separately. It
+accepts at most 1 MiB per file. It rejects missing or inconsistent DPC and
+ISR counts in CPU rows and times that exceed the capture's interval capacity.
+A null CPU breakdown still permits comparison of totals.
+Lost events, lost buffers or invalid intervals
+withhold deltas. Review excluded boundary intervals and missing module names
+separately. A change in inclusive time does not identify a device or a cause.
+
+Add `--same-topology` only after verifying that both captures used the same
+machine and logical processor mapping. The export has no topology identifier.
+Per-CPU comparisons also require compatible, complete processor rows on both
+sides. Threaded DPC has no per-CPU breakdown. The comparison starts no trace
+and leaves both files unchanged.
+
 For placement/power diagnostics, include `DefaultPCores` and use `-Telemetry`.
 `DefaultPCores` uses the same disabled-engine settings as Default, but restricts
 the benchmark process to the discovered performance-core mask during ST only.
@@ -497,6 +577,23 @@ and found due at least once. Several domains can be due in one pass. A positive
 check alone does not prove dispatch, a native read or the cause of a wake.
 The default case requires zeros for all 27 domains. With the rule enabled,
 only Instance Limits should be due and its count must match the scans.
+
+`idle_native` counts calls on the same worker, published with each completed
+pass. `basic_queries` includes every basic process query, including sizing and
+retries. `toolhelp_snapshots`, `toolhelp_first` and `toolhelp_next` count
+fallback calls, including the final attempt to advance past the last row.
+`open_attempts` and `opens` distinguish calls to the shared process opener
+from acquired handles. These are selected call sites. They exclude token,
+identity and other Windows queries. A completed scan can require multiple calls.
+
+Run `cargo test --locked --release --bin winderust native_idle_session_change -- --ignored --test-threads=1 --nocapture`
+separately to inject one session change after warmup through Runtime's event
+intake. It expects one generation change and subsequent deadline work.
+Session invalidation also schedules one Instance Balancing check. With
+balancing disabled, it returns before reading membership. All other domains
+must stay quiet. This case does not change the Windows session or measure
+OS event delivery.
+
 The counters compile only into tests. Run
 `cargo test --locked --bin winderust idle_profile`
 to verify the accounting without a live catalog.
@@ -561,6 +658,45 @@ It alternates shared and split processor affinity for the target and generated
 background workers, restores the target's original affinity on exit, and saves
 frame-time results under `benchmark/results/`. This isolates static affinity
 placement and leaves Winderust settings alone.
+
+## Idle worker overhead
+
+On AC, build the release test harness from the revision under study. Use the
+exact executable Cargo prints and record the revision and SHA-256. Run from
+the repository root with 64-bit Windows Python. Only use trusted local builds.
+
+```powershell
+cargo test --locked --release --bin winderust --no-run
+$binary = 'target/release/deps/winderust-<hash>.exe'
+$sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $binary).Hash
+python -B benchmark/worker_overhead.py $binary --sha256 $sha --runs 5 |
+    Out-File -Encoding ascii target/worker-overhead.jsonl
+python -B benchmark/test_worker_overhead.py
+```
+
+Each JSON line covers one fresh, idle-priority process running the two
+`native_idle_automation_` fixtures in order. The sampler checks AC before and
+after the run and at the four markers. It takes no periodic samples.
+The first window establishes the thread inventory with automation disabled.
+The second must add just one unnamed thread after the named Instance Limits
+test starts. The sampler rejects ambiguous ownership or changed endpoint
+identities using thread IDs and creation times. This inference depends on the
+fixture's single-worker design.
+
+Process counts include the test harness and marker output. Worker cycles per
+pass divide the worker's entire window by completed passes. CPU time in
+100 ns units can stay flat while [cycles](https://learn.microsoft.com/windows/win32/api/realtimeapiset/nf-realtimeapiset-querythreadcycletime)
+advance. Keep the raw values separate. Compare handle and thread counts at
+both ends. The sampler runs outside the measured process and can still
+affect scheduling. Positive excess of the received marker interval over the
+fixture duration consumes the 150 ms cleanup grace. Equal delivery delays
+at both markers are invisible. Check sample duration and interval skew.
+
+Only the worker's [wait-chain root](https://learn.microsoft.com/windows/win32/api/wct/ns-wct-waitchain_node_info)
+provides context switches. Unavailable, unverified or late readings yield
+`null`. Context switches, returns from wait and deadline passes are distinct.
+None measures OS wakeups. These short windows exclude the production shell,
+event watchers and recovery helper. They cannot establish tray or energy costs.
 
 ## Sleep Prevention replay
 
