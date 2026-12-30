@@ -8,6 +8,45 @@ alongside each local run.
 
 See the [performance contract](../docs/performance.md) for workloads and review thresholds.
 
+## Tray window placement
+
+[tray_window.rs](tray_window.rs) compares keeping a hidden CPUI window with closing
+and recreating it in the same process. On AC, run this from the repository root
+in PowerShell. The disposable build uses the locked dependencies and release
+profile. It has no Winderust startup, settings, tray registration or elevation.
+
+```powershell
+$probe = "target/tray-$([guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Path $probe -ErrorAction Stop | Out-Null
+Copy-Item Cargo.toml,Cargo.lock,benchmark/tray_window.rs -Destination $probe
+Add-Content "$probe/Cargo.toml" -Encoding ascii -Value @('','[[bin]]','name = "tray_window"','path = "tray_window.rs"')
+cargo build --locked --release --manifest-path "$probe/Cargo.toml" --target-dir "$probe/build"
+if ($LASTEXITCODE) { throw 'Probe build failed' }
+$i = 0
+foreach ($mode in (@('hide','recreate','recreate','hide') * 2)) {
+    & "$probe/build/release/tray_window.exe" $mode 24 | Set-Content "$probe/$i-$mode.csv" -Encoding ascii
+    if ($LASTEXITCODE) { throw "Invalid trial $i" }
+    $i++
+}
+```
+
+Each launch creates a private Win32 desktop without switching the input desktop.
+A driver wakes CPUI every 150 ms to simulate tray requests. The probe alternates
+windowed and maximized views, moves and resizes the normal bounds, and checks
+the old HWND while parked. It saves [window placement](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowplacement)
+and [reapplies the normal rectangle](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowplacement)
+before CPUI shows the replacement. It checks the restored layout, maximize state
+and Restore Down rectangle. Reject incomplete runs, including a transition
+still pending at the next driver tick.
+
+Expect four rows per cycle. Discard the first four cycles of each launch for
+steady-state comparisons. Group by mode and maximized state. Compare private
+bytes, working set and handle counts from `before` to `parked` and back to
+`restored`. The `frame` row measures microseconds from the restore request
+to the first CPUI update after a matching-size UI pass. This synthetic text
+layout cannot measure display presentation, real tray input, draft preservation
+or full-application memory savings.
+
 ## Sustained Windows residency
 
 Use an isolated executable directory with reviewed portable settings. Open the intended
@@ -49,6 +88,39 @@ power source before comparing runs. Treat missing counters as unknown. CPU time 
 continuous threads. A zero window handle alone cannot confirm tray parking. Capture
 allocation, wake, draw, native-query and energy attribution separately. The supported
 `--cpui-preview` is read-only and lacks the shell, automation and recovery helper.
+
+## Offline frame pacing
+
+The prototype reads an existing [PresentMon 2.6.1 console CSV](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/README-ConsoleApplication.md#csv-columns).
+Use the default v3 metrics, UTF-8, one record per line and `TimeInMs`.
+The [CSV writer](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/PresentMon/CsvOutput.cpp#L506-L553)
+can give a QPC millisecond recording a seconds header. The reader rejects
+alternate clocks. Keep dropped rows and enable `--track_frame_type` when
+recording. No provider or elevated session is started by this tool.
+
+```powershell
+python -B benchmark/frame_pacing/analyze.py run.csv --app game.exe --pid 42 --chain 0x10 --stream present --budget-ms 16.67
+python -B benchmark/frame_pacing/test_analyze.py
+```
+
+Select the exact application name, PID and swap chain. Use a file covering
+one verified process lifetime. The file cannot prove generation, lost events
+or equivalent workloads, so compare runs manually. Use `--start-ms` and
+`--end-ms` to limit both interval endpoints by present timestamp.
+`present` uses `MsBetweenPresents`. `display` uses `MsBetweenDisplayChange`.
+Neither measures input latency. A span needs an initial timestamp before
+counting intervals. Invalid values, repeated or reversed timestamps and
+known generated or unknown labels break continuity. Unlabeled captures
+remain mixed. [Application labels](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/PresentMon/CsvOutput.cpp#L44-L65)
+can include repeated frames, so these figures cannot isolate rendered FPS.
+
+Each span uses 1,000 times the interval count divided by total milliseconds.
+Percentiles use nearest rank. The 1% and 0.1% low rates divide 1,000 by the
+mean of the slowest fraction of intervals, rounded up in count. They require
+100 and 1,000 intervals respectively. Long frames exceed the chosen budget.
+The tool rejects files above 128 MiB, lines above 64 KiB, more than 250,000
+selected intervals or more than 256 spans. Cancelling with Ctrl+C leaves
+the source unchanged and writes no partial report.
 
 ## Large process catalogs
 
@@ -366,6 +438,25 @@ Use the capture's UTC start and timing uncertainty to line up its one-second
 buckets with the engine decisions and Action Log. Check the event loss and
 invalid interval counts before interpreting the result. Keep diagnostic runs
 separate from performance measurements because capture adds work to the system.
+
+Compare two completed Interrupt Timing JSON exports offline with Python 3.
+
+```powershell
+python -B benchmark/interrupt_timing/compare.py before.json after.json
+python -B benchmark/interrupt_timing/test_compare.py
+```
+
+Use matched workloads. The tool reads the current five one-second buckets and
+reports inclusive milliseconds for DPC, ISR and Threaded DPC separately. It
+accepts at most 1 MiB per file. Lost events, lost buffers or invalid intervals
+withhold deltas. Review excluded boundary intervals and missing module names
+separately. A change in inclusive time does not identify a device or a cause.
+
+Add `--same-topology` only after verifying that both captures used the same
+machine and logical processor mapping. The export has no topology identifier.
+Per-CPU comparisons also require compatible, complete processor rows on both
+sides. Threaded DPC has no per-CPU breakdown. The comparison starts no trace
+and leaves both files unchanged.
 
 For placement/power diagnostics, include `DefaultPCores` and use `-Telemetry`.
 `DefaultPCores` uses the same disabled-engine settings as Default, but restricts
