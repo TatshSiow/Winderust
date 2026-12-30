@@ -1,6 +1,6 @@
 # Restructuring acceptance register
 
-The integrated checkpoint is [43262356b1](https://github.com/TatshSiow/Winderust/commit/43262356b1e4efed24bca7b0a39b7e57c9ccff9c).
+The reference checkpoint for the scenarios below is [43262356b1](https://github.com/TatshSiow/Winderust/commit/43262356b1e4efed24bca7b0a39b7e57c9ccff9c).
 It changes only documentation from [4328f01259](https://github.com/TatshSiow/Winderust/commit/4328f0125934e93f76c737bf37c88b586534e394).
 The [Windows run](https://github.com/TatshSiow/Winderust/actions/runs/51484584712) used the locked
 workspace in the default and all-feature test configurations, with standalone and combined
@@ -14,7 +14,11 @@ A pass covers the stated fixture only. Automated results include offscreen inter
 checker tests. Simulated results inject observations or faults. Native results use live
 Windows resources. **23 of 24** pass at the stated scope. R2 covers the
 supported single-owner loss guarantee and records residual state after losing both.
-L2 remains open. Verify native cleanup and warning persistence separately at session end.
+The [Windows recheck at 46fa691266](https://github.com/TatshSiow/Winderust/actions/runs/52791947175)
+passed 2,063 default and 2,077 all-feature unit tests. Both recovery subprocess
+suites verified all 16 native markers. The architecture gate found zero violations,
+cycles or duplicate owners. L2 remains open. Verify native cleanup and warning
+persistence separately at session end.
 
 Run product filters with `cargo test --locked --bin winderust FILTER`. For an ignored native test,
 append `-- --ignored --nocapture --test-threads=1`. Use disposable targets, check actual state
