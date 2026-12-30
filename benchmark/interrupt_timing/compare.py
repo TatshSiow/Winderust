@@ -9,6 +9,7 @@ from pathlib import Path
 
 
 MAX_BYTES = 1024 * 1024
+MAX_INTERVALS = 262_144
 LOSS = ("events_lost", "buffers_lost", "invalid_intervals")
 QUALITY = (*LOSS, "incomplete_intervals", "invalid_image_records", "unresolved_attribution")
 TIMES = ("dpc_ms", "isr_ms", "threaded_dpc_ms")
@@ -40,10 +41,18 @@ def times(row, fields):
     if not isinstance(row, dict):
         raise ValueError("expected a timing row")
     values = tuple(row.get(key) for key in fields)
-    # At most 262,144 retained intervals, each inside the five-second window.
-    if any(type(v) not in (int, float) or not 0 <= v <= 262_144 * 5000 for v in values):
+    if any(type(v) not in (int, float) or not 0 <= v <= MAX_INTERVALS * 5000 for v in values):
         raise ValueError("invalid or missing inclusive milliseconds")
     return values
+
+
+def minimum_intervals(milliseconds, span_ms):
+    if not milliseconds:
+        return 0
+    # QPC tick conversion can round an exact boundary slightly upward.
+    ratio = milliseconds / span_ms
+    whole = round(ratio)
+    return whole if math.isclose(ratio, whole, rel_tol=1e-14) else math.ceil(ratio)
 
 
 def read_report(stream):
@@ -56,17 +65,24 @@ def read_report(stream):
         *QUALITY, "modules", "timeline", "per_cpu"
     }:
         raise ValueError("expected the current unversioned Interrupt Timing export")
-    if not isinstance(data["modules"], list) or len(data["modules"]) > 5:
+    if "capture_start" in data and not isinstance(data["capture_start"], dict):
+        raise ValueError("expected a capture start object")
+    modules = data["modules"]
+    if not isinstance(modules, list) or len(modules) > 5 or not all(isinstance(m, dict) for m in modules):
         raise ValueError("expected up to five module rows")
     quality = {field: data[field] for field in QUALITY}
     if any(type(n) is not int or not 0 <= n < 2**64 for n in quality.values()):
         raise ValueError("expected nonnegative integer quality counters")
+    if max(quality["events_lost"], quality["buffers_lost"]) >= 2**32:
+        raise ValueError("loss counter exceeds Windows ULONG range")
     timeline = data["timeline"]
     if not isinstance(timeline, list) or len(timeline) != 5:
         raise ValueError("expected five one-second buckets")
     # Module rows only include the top five. The timeline includes all retained time.
     buckets = [times(row, TIMES) for row in timeline]
     totals = tuple(math.fsum(column) for column in zip(*buckets))
+    # An interval can cross buckets but contributes at most one second to each.
+    counts = [minimum_intervals(max(column), 1000) for column in zip(*buckets)]
     cpus = data["per_cpu"]
     if cpus is not None:
         if not isinstance(cpus, list) or not 1 <= len(cpus) <= 64:
@@ -75,10 +91,23 @@ def read_report(stream):
             if not isinstance(row, dict) or type(row.get("cpu")) is not int or row["cpu"] != index:
                 raise ValueError("expected consecutive logical CPU IDs starting at zero")
         # Threaded DPCs have no per-CPU attribution in this format.
-        cpus = [times(row, TIMES[:2]) for row in cpus]
-        for total, column in zip(totals[:2], zip(*cpus)):
-            if not math.isclose(total, math.fsum(column), abs_tol=1e-9):
+        cpu_times = [times(row, TIMES[:2]) for row in cpus]
+        for i, key in enumerate(("dpc_count", "isr_count")):
+            count = 0
+            for row, durations in zip(cpus, cpu_times):
+                n, ms = row.get(key), durations[i]
+                if (type(n) is not int or n < minimum_intervals(ms, 5000)
+                        or (n == 0) != (ms == 0)):
+                    raise ValueError("invalid or missing per-CPU interval count")
+                count += n
+            if count < counts[i]:
+                raise ValueError("too few per-CPU intervals for a one-second bucket")
+            counts[i] = count
+            if not math.isclose(totals[i], math.fsum(row[i] for row in cpu_times), abs_tol=1e-9):
                 raise ValueError("per-CPU times disagree with the timeline")
+        cpus = cpu_times
+    if sum(counts) + quality["incomplete_intervals"] > MAX_INTERVALS:
+        raise ValueError("intervals exceed capture capacity")
     return Report(quality, totals, cpus)
 
 

@@ -415,7 +415,10 @@ python -B benchmark/interrupt_timing/test_compare.py
 
 Use matched workloads. The tool reads the current five one-second buckets and
 reports inclusive milliseconds for DPC, ISR and Threaded DPC separately. It
-accepts at most 1 MiB per file. Lost events, lost buffers or invalid intervals
+accepts at most 1 MiB per file. It rejects missing or inconsistent DPC and
+ISR counts in CPU rows and times that exceed the capture's interval capacity.
+A null CPU breakdown still permits comparison of totals.
+Lost events, lost buffers or invalid intervals
 withhold deltas. Review excluded boundary intervals and missing module names
 separately. A change in inclusive time does not identify a device or a cause.
 
