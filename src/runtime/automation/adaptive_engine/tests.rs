@@ -732,6 +732,63 @@ fn background_placement_uses_current_sample_identity_and_preserves_cooldown() {
 }
 
 #[test]
+fn zone_competition_needs_fresh_samples_under_the_active_power_profile() {
+    use super::super::{active_power_source_settings, SourcePolicy};
+
+    let mut settings = crate::config::Settings::default();
+    settings.adaptive_engine.enabled = true;
+    let ac = &mut settings.adaptive_engine_process;
+    ac.dynamic_resource_zones_enabled = true;
+    ac.background_app_cpu_threshold_percent = 70;
+    let battery = &mut settings.battery_profile_mut().adaptive_engine_process;
+    battery.background_app_cpu_threshold_percent = 40;
+    let unknown = SourcePolicy::new(&settings, &settings, None, true);
+    assert!(unknown.adaptive_engine_process_waits_for_source);
+
+    // Replay the same 50% background load on both sources. Only Battery has competition.
+    let zone = crate::cpu_topology::test_selection(1);
+    let zone_at = |samples: &mut AdaptiveCpuObservations, second| {
+        let candidate = samples.sample(second, second * 5_000_000)?;
+        let mut process = observed_process(42);
+        process.creation_time = Some(samples.creation_time);
+        let placement = plan_background_placement(
+            &samples.settings,
+            vec![candidate],
+            &BTreeMap::from([(42, (&process, samples.tier))]),
+            &mut samples.manager.tracked_processes,
+            None,
+            Some(&zone),
+        );
+        placement.zones.first().map(|target| target.creation_time)
+    };
+    for plugged_in in [true, false] {
+        let active = active_power_source_settings(&settings, Some(plugged_in));
+        let mut samples = AdaptiveCpuObservations::new(active.adaptive_engine_process.clone());
+        samples.path = r"C:\Apps\42.exe";
+        let expected = (!plugged_in).then_some(samples.creation_time);
+        assert_eq!(zone_at(&mut samples, 0), None);
+        assert_eq!(zone_at(&mut samples, 1), expected);
+
+        let paused = samples.manager.pause_for_unknown_power_source(
+            &mut Default::default(),
+            &mut Default::default(),
+            &mut ActionLog::default(),
+        );
+        assert!(paused.observation_paused);
+        assert_eq!(zone_at(&mut samples, 2), None);
+        assert_eq!(zone_at(&mut samples, 3), expected);
+
+        assert!(samples.observe(None).is_none());
+        assert_eq!(zone_at(&mut samples, 5), None);
+        assert_eq!(zone_at(&mut samples, 6), expected);
+        samples.creation_time += 1;
+        assert_eq!(zone_at(&mut samples, 7), None);
+        let replacement = (!plugged_in).then_some(samples.creation_time);
+        assert_eq!(zone_at(&mut samples, 8), replacement);
+    }
+}
+
+#[test]
 fn restraint_limit_counts_accepted_targets_and_preserves_exact_samples() {
     let now = Instant::now();
     let candidates = || {
