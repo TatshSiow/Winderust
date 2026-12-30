@@ -47,6 +47,21 @@ to the first CPUI update after a matching-size UI pass. This synthetic text
 layout cannot measure display presentation, real tray input, draft preservation
 or full-application memory savings.
 
+To time shortcut handling, repeat the same balanced launch order with
+`$mode 24 input`. Keep the ordinary runs as controls. In input mode only,
+after verifying the first matching view is visible, the driver
+[posts](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postmessagew)
+[F1 down](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-keydown)
+and up to its own HWND on the private desktop. No system input is sent.
+The extra `input` row ends at CPUI's F1 handler, measured from the same
+restore request as `frame`. The difference includes placement verification,
+message dispatch and scheduling. To keep file output and memory queries off
+that path, the probe leaves the five resource fields on `frame` blank in
+input mode. An absent or duplicate activation invalidates the trial.
+This measures one synthetic key after layout. Physical input, notification
+area activation, accessibility and the first usable process data still need
+separate foreground tests.
+
 ## Sustained Windows residency
 
 Use an isolated executable directory with reviewed portable settings. Open the intended
