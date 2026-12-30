@@ -27,10 +27,10 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW,
             DefWindowProcW, DestroyMenu, DestroyWindow, EndMenu, GetCursorPos, GetForegroundWindow,
-            IsIconic, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassW,
+            IsIconic, KillTimer, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassW,
             RegisterWindowMessageW, SendMessageW, SendNotifyMessageW, SetForegroundWindow,
-            TrackPopupMenuEx, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED,
-            MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSGFLT_ALLOW,
+            SetTimer, TrackPopupMenuEx, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE,
+            LR_SHARED, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSGFLT_ALLOW,
             PBT_APMPOWERSTATUSCHANGE, TPMPARAMS, TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_VERTICAL,
             WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONDBLCLK,
             WM_LBUTTONUP, WM_NULL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETICON, WNDCLASSW,
@@ -152,6 +152,42 @@ pub(crate) fn handle_session_message(message: u32, wparam: WPARAM) -> Option<LRE
             Some(0)
         }
         _ => None,
+    }
+}
+
+thread_local! {
+    static REOPEN_TIMER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// The CPUI message loop survives even when both the main HWND and tray icon are gone.
+pub(crate) fn reopen_retry_pending() -> bool {
+    REOPEN_TIMER.get() != 0
+}
+
+pub(crate) fn schedule_reopen_retry(delay_ms: u32) {
+    if !reopen_retry_pending() {
+        // SAFETY: this thread owns the message queue. The callback retains no borrowed data.
+        let id = unsafe { SetTimer(std::ptr::null_mut(), 0, delay_ms, Some(reopen_timer)) };
+        if id == 0 {
+            diagnostics::error("tray.retry.failed", "Could not schedule window recovery.");
+        }
+        REOPEN_TIMER.set(id);
+    }
+}
+
+pub(crate) fn cancel_reopen_retry() {
+    let id = REOPEN_TIMER.take();
+    if id != 0 {
+        // SAFETY: this is the ID returned by SetTimer on the same thread without an HWND.
+        unsafe { KillTimer(std::ptr::null_mut(), id) };
+    }
+}
+
+unsafe extern "system" fn reopen_timer(_: HWND, _: u32, id: usize, _: u32) {
+    // KillTimer doesn't remove an already queued WM_TIMER.
+    if id != 0 && REOPEN_TIMER.get() == id {
+        cancel_reopen_retry();
+        wake_ui();
     }
 }
 
@@ -1098,6 +1134,26 @@ mod tests {
         assert!(!wrong_icon && correct_icon && !duplicate_restore);
         assert_eq!(wakes.load(Ordering::Relaxed), 1);
         assert!(visibility_stayed_hidden);
+    }
+
+    #[test]
+    fn windowless_retry_coalesces_and_ignores_cancelled_delivery() {
+        schedule_reopen_retry(5_000);
+        let id = REOPEN_TIMER.get();
+        assert!(reopen_retry_pending());
+        schedule_reopen_retry(5_000);
+        assert_eq!(REOPEN_TIMER.get(), id);
+        // SAFETY: simulate the active thread timer on its owning thread without a window.
+        unsafe { reopen_timer(std::ptr::null_mut(), 0, id, 0) };
+        assert!(!reopen_retry_pending());
+
+        schedule_reopen_retry(5_000);
+        let cancelled = REOPEN_TIMER.get();
+        assert_ne!(cancelled, 0);
+        cancel_reopen_retry();
+        // SAFETY: simulate an already queued message after cancellation on this thread.
+        unsafe { reopen_timer(std::ptr::null_mut(), 0, cancelled, 0) };
+        assert!(!reopen_retry_pending());
     }
 
     #[test]

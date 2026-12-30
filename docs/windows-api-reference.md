@@ -92,3 +92,8 @@ The [feature map](features.md) links each page to its implementation and API evi
   `src/platform/windows/window_dpi.rs` to capture and restore placement with
   [GetWindowPlacement](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowplacement)
   and [SetWindowPlacement](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowplacement).
+  If both window creation and tray registration fail, `src/backend/tray.rs` uses a UI-thread
+  [SetTimer](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-settimer)
+  without an HWND. The callback checks the current timer ID and calls
+  [KillTimer](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-killtimer)
+  before waking CPUI.

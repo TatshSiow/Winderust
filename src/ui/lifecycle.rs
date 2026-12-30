@@ -31,6 +31,8 @@ use crate::{
     platform::windows::window_dpi,
 };
 
+const TRAY_RETRY_MS: u32 = 5_000;
+
 pub(super) struct Events {
     pub(super) exit: bool,
     pub(super) parked: bool,
@@ -108,8 +110,14 @@ impl Lifecycle {
         if failed {
             crate::application::diagnostics::error(
                 "ui.window.reopen_failed",
-                "Could not reopen the main window. The tray can retry.",
+                "Could not reopen the main window.",
             );
+            if !registered {
+                tray::schedule_reopen_retry(TRAY_RETRY_MS);
+            }
+        }
+        if present || registered {
+            tray::cancel_reopen_retry();
         }
         let restore = tray::take_restore_requested()
             || (!hidden
@@ -119,7 +127,7 @@ impl Lifecycle {
 
         if restore
             || events.exit
-            || (hidden && !registered && !failed)
+            || (hidden && !registered && !failed && !tray::reopen_retry_pending())
             || (starting && saved.general.start_minimized && !registered)
         {
             self.check_restored_position = true;
@@ -314,10 +322,9 @@ impl Lifecycle {
         }
         if !self.registered() {
             let now = Instant::now();
-            if self
-                .registration_attempt
-                .is_none_or(|attempt| now.duration_since(attempt) >= Duration::from_secs(5))
-            {
+            if self.registration_attempt.is_none_or(|attempt| {
+                now.duration_since(attempt) >= Duration::from_millis(TRAY_RETRY_MS.into())
+            }) {
                 let first = self.registration_attempt.replace(now).is_none();
                 if let Err(error) = self.ensure_icon() {
                     if first {
@@ -393,6 +400,7 @@ fn tray_menu_state(saved: &Settings) -> tray::MenuState {
 impl Drop for Lifecycle {
     fn drop(&mut self) {
         if self.waker.is_some() {
+            tray::cancel_reopen_retry();
             tray::set_session_end_handler(None);
             tray::set_ui_wake(None);
             tray::set_hidden_to_tray(false);

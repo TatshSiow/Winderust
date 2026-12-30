@@ -91,6 +91,8 @@ when no workspace window exists. [`AppControl`](https://docs.rs/cpui/0.3.0/cpui/
 opens the main view on demand or focuses the existing one. `src/ui/lifecycle.rs`
 gets each HWND from `Ui::window_handle` and attaches the icon and subclass again.
 The next update checks once for a failed reopen and logs it. A new restore request can retry.
+If the tray icon also failed, the surviving UI message loop schedules one retry in five
+seconds. Recovery of either surface or shutdown cancels the timer.
 Start minimized keeps the initial window hidden only after tray registration succeeds.
 
 CPUI delivers Back and Forward input. The owner-thread
