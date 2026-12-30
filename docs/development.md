@@ -97,6 +97,28 @@ If `target\release\winderust.exe` is locked because the app is running:
 .\scripts\build_release.cmd -TargetDir target-next
 ```
 
+## Offline CLI
+
+From the executable directory, pipe output so PowerShell waits for the Windows
+GUI executable and captures its UTF-8 reply.
+
+```powershell
+$reply = & .\winderust.exe cli capabilities --json | Out-String
+if ($LASTEXITCODE -ne 0) { throw "Winderust returned $LASTEXITCODE" }
+$reply | ConvertFrom-Json
+```
+
+The first argument must be `cli` (case insensitive). All remaining arguments are
+exact. Use `cli help` for syntax or `cli version` for the product version. These
+commands return plain text. Only `cli capabilities --json` returns JSON.
+Protocol 1 reports the supported commands and product version. Each process
+accepts one request with ID 1. Live queries and changes are unavailable.
+These commands work without a running workspace, elevation or settings.
+
+Exit 0 means success. Invalid input returns 2 with `invalid_input` on stderr.
+Missing or unwritable stdout returns 7 with `output_failed` when stderr is
+available. Discard partial output on failure.
+
 ## Running the UI
 
 ### Interactive workspace
