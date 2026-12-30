@@ -112,6 +112,8 @@ pub(crate) mod memory_priority;
 pub(crate) mod memory_trim;
 pub(crate) mod menu_theme;
 pub(crate) mod message_loop;
+#[cfg(test)]
+pub(crate) mod native_demand;
 mod observation_sources;
 mod pdh_counter_array;
 pub(crate) mod power_plan;
