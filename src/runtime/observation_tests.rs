@@ -37,6 +37,70 @@ fn power_only_reads_exact_native_cpu_counters_without_the_control_catalogue() {
 }
 
 #[test]
+fn ancestry_and_catalog_demand_tracks_order_failure_and_generation() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    let _guard = TEST_LOCK.lock().unwrap();
+    static ANCESTRY: AtomicUsize = AtomicUsize::new(0);
+    static CATALOG: AtomicUsize = AtomicUsize::new(0);
+    let sources = ObservationSources {
+        process_ancestry: |root| {
+            assert_eq!(root, 42);
+            ANCESTRY.fetch_add(1, Relaxed);
+            processes()
+        },
+        process_entries: || {
+            let mut rows = processes()?;
+            rows[0].creation_time = match CATALOG.fetch_add(1, Relaxed) {
+                0 => None,
+                1 => return Err("catalog unavailable".into()),
+                _ => Some(2),
+            };
+            Ok(rows)
+        },
+        ..ObservationSources::counted_catalog()
+    };
+    let reads = || (ANCESTRY.load(Relaxed), CATALOG.load(Relaxed));
+
+    // A scoped ancestry read cannot certify the full catalog or fill missing generations.
+    let mut pass = CycleObservations::with_sources(sources);
+    let ancestry = pass.foreground_process_ancestry(42).unwrap();
+    assert_eq!(ancestry[0].creation_time, Some(1));
+    assert!(Arc::ptr_eq(
+        &ancestry,
+        &pass.foreground_process_ancestry(42).unwrap()
+    ));
+    assert_eq!(reads(), (1, 0));
+    let catalog = pass.processes().unwrap();
+    assert_eq!(pass.process_generation_lost((42, 1)), None);
+    assert!(Arc::ptr_eq(
+        &catalog,
+        &pass.foreground_process_ancestry(42).unwrap()
+    ));
+    assert_eq!(reads(), (1, 1));
+
+    // A failed catalog also settles subsequent requests for this pass.
+    let mut failed = CycleObservations::with_sources(sources);
+    assert_eq!(failed.processes().unwrap_err(), "catalog unavailable");
+    assert_eq!(
+        failed.foreground_process_ancestry(42).unwrap_err(),
+        "catalog unavailable"
+    );
+    assert_eq!(failed.process_generation_lost((42, 1)), None);
+    assert_eq!(reads(), (1, 2));
+
+    let mut recovered = CycleObservations::with_sources(sources);
+    let catalog = recovered.processes().unwrap();
+    assert!(Arc::ptr_eq(
+        &catalog,
+        &recovered.foreground_process_ancestry(42).unwrap()
+    ));
+    assert_eq!(recovered.process_generation_lost((42, 1)), Some(true));
+    assert_eq!(recovered.process_generation_lost((42, 2)), Some(false));
+    assert_eq!(reads(), (1, 3));
+}
+
+#[test]
 fn adaptive_engine_requests_the_process_list_only_after_foreground_pressure() {
     use crate::{
         config::AdaptiveEngineProcessSettings,
