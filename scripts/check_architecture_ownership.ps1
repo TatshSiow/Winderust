@@ -830,7 +830,7 @@ Assert-SourceMatchCount `
 
 Assert-SourceMatchCount `
     -Boundary 'the executable picker owns one Process Catalog candidate collection' `
-    -Pattern '^\s*candidates:\s*Option<Result<Vec<Candidate>, String>>,' `
+    -Pattern '^\s*candidates:\s*Option<Result<Vec<ProcessCandidateInfo>, String>>,' `
     -Paths @('src/ui/rule_picker.rs') `
     -ExpectedCount 1
 

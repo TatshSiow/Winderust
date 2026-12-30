@@ -156,11 +156,19 @@ the copy to opaque RGBA for direct use in a CPUI bitmap.
 
 ## Process icon extraction
 
-- `src/backend/process_icon.rs` requests a 64px icon with the documented
-  [SHDefExtractIconW](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shdefextracticonw)
-  large-icon size (LOWORD), renders to a matching bitmap, and releases the HICON
-  with DestroyIcon. The shared source supports 20px UI icons at common display scales
-  without first reducing them to the system small-icon size. No undocumented contract.
+`src/ui/icons.rs` chooses the smallest 32, 48 or 64 pixel source that covers the
+scaled display width, capped at 64 pixels. Process List, Details and rule tables
+use 18 logical pixels. The rule picker and its match preview use 20.
+`src/backend/process_icon.rs` passes the width in the low word of the
+[SHDefExtractIconW](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shdefextracticonw)
+size argument, renders to a matching bitmap and releases the HICON with
+DestroyIcon. No undocumented contract is used.
+
+Each view caches one bitmap per requested path. When the display scale changes,
+visible rows keep their last image while the existing background job loads a
+replacement. A late image at the wrong size cannot replace it. Failed lookups
+stay cached, and a failed resize keeps the previous image without a repaint retry.
+The picker and preview load icons for visible rows independently of process discovery.
 
 ## Executable properties
 

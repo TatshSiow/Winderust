@@ -1,13 +1,13 @@
 use crate::application::process_rules::executable_identity;
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use cpui::{Bitmap, FileDialog, IconName, Key, Response, Sizing, Ui};
+use cpui::{FileDialog, IconName, Key, Response, Sizing, Ui};
 use rust_i18n::t;
 
 use crate::{
@@ -21,7 +21,6 @@ use crate::{
     },
     process_values::{executable_grouping_key, ProcessCandidateInfo},
     ui::{
-        icons::executable_icon,
         inputs::{restrict, InputFormat},
         notifications,
     },
@@ -29,11 +28,13 @@ use crate::{
 
 use super::{
     job::{refresh_due, Job},
+    table::ExecutableIcons,
     widgets::{confirmation_footer, stateful_dialog, tab_bar},
 };
 
 const BROWSE: &str = "cpui-rule-executable";
 const ADD_RULE_DIALOG: &str = "rule-add-target";
+const ICON_SIZE: i32 = 20;
 const OPTION_HEIGHT: f32 = 40.0;
 const PREVIEW_ROW_HEIGHT: f32 = 44.0;
 const PREVIEW_INTERVAL: Duration = Duration::from_secs(3);
@@ -46,8 +47,9 @@ pub(super) struct PathField {
     name: String,
     expanded: HashSet<OsString>,
     selected: Option<PathBuf>,
-    candidates: Option<Result<Vec<Candidate>, String>>,
-    job: Job<Vec<Candidate>>,
+    candidates: Option<Result<Vec<ProcessCandidateInfo>, String>>,
+    job: Job<Vec<ProcessCandidateInfo>>,
+    icons: ExecutableIcons,
     next_refresh: Duration,
     invalid_unicode: bool,
     target_valid: bool,
@@ -62,14 +64,22 @@ pub(super) enum RuleCandidates {
     AtLaunch,
 }
 
-struct Candidate {
-    info: ProcessCandidateInfo,
-    icon: Option<Bitmap>,
+fn picker_icon(ui: &mut Ui<'_>, icons: &mut ExecutableIcons, path: &Path, open: bool) {
+    let bitmap = if open {
+        icons.get(path)
+    } else {
+        icons.cached(path)
+    };
+    if let Some(icon) = bitmap {
+        ui.image(icon).size(ICON_SIZE, ICON_SIZE);
+    } else {
+        ui.icon(IconName::FloatingWindow).size(ICON_SIZE);
+    }
 }
 
 enum PickerRow<'a> {
-    Suggestion(&'a Candidate, ExecutableSelector, bool),
-    Matches(&'a Candidate, usize),
+    Suggestion(&'a ProcessCandidateInfo, ExecutableSelector, bool),
+    Matches(&'a ProcessCandidateInfo, usize),
     Pid(u32),
 }
 
@@ -77,7 +87,7 @@ impl PickerRow<'_> {
     fn selectable_path(&self) -> Option<&Path> {
         match self {
             Self::Suggestion(candidate, _, true) | Self::Matches(candidate, _) => {
-                Some(&candidate.info.image_path)
+                Some(&candidate.image_path)
             }
             Self::Suggestion(..) | Self::Pid(_) => None,
         }
@@ -122,6 +132,7 @@ impl PathField {
             });
         if finished {
             self.job = Job::default();
+            self.icons = ExecutableIcons::default();
         }
         target.flatten()
     }
@@ -167,6 +178,7 @@ impl PathField {
             if let Some(result) = self.job.take() {
                 self.record_candidates(ui, result);
             }
+            self.icons.poll(ui.scale_factor(), ICON_SIZE);
             if let Some([path]) = ui.file_dialog_result(BROWSE) {
                 if let Some(path) = path.to_str() {
                     self.text = picked_path_input(path.to_owned());
@@ -287,9 +299,12 @@ impl PathField {
                 }
             }
             ui.key(self.by_name, |ui| {
-                self.candidate_list(ui, &input, matching, guard, &valid)
+                self.candidate_list(ui, open, &input, matching, guard, &valid)
             })
         });
+        if open {
+            self.icons.start_queued(ui);
+        }
         let (target, submitted) = if let Some(picked) = picked {
             self.set_target(&picked);
             self.invalid_unicode = false;
@@ -334,7 +349,7 @@ impl PathField {
                 .and_then(|result| result.as_ref().ok())
                 .is_some_and(|candidates| {
                     candidates.iter().any(|candidate| {
-                        target.matches_path(&candidate.info.image_path, &executable_identity())
+                        target.matches_path(&candidate.image_path, &executable_identity())
                     })
                 })
     }
@@ -379,41 +394,32 @@ impl PathField {
         self.candidates
             .as_ref()
             .and_then(|result| result.as_ref().ok())
-            .and_then(|candidates| {
-                picker::find_candidate(path, candidates.iter().map(|candidate| &candidate.info))
-            })
+            .and_then(|candidates| picker::find_candidate(path, candidates.iter()))
     }
 
     fn load_candidates(&mut self, ui: &mut Ui<'_>, guard: ProcessGuardSettings) {
         let exclusion = self.candidates_for == RuleCandidates::Exclusion;
-        let mut icons: HashMap<_, _> = self
-            .candidates
-            .as_ref()
-            .and_then(|result| result.as_ref().ok())
-            .into_iter()
-            .flatten()
-            .map(|candidate| (candidate.info.image_path.clone(), candidate.icon.clone()))
-            .collect();
-        if let Err(error) = self.job.start(ui, move || {
-            Ok(picker::candidates(&guard, exclusion)?
-                .into_iter()
-                .map(|info| Candidate {
-                    icon: icons
-                        .remove(&info.image_path)
-                        .unwrap_or_else(|| executable_icon(&info.image_path)),
-                    info,
-                })
-                .collect())
-        }) {
+        if let Err(error) = self
+            .job
+            .start(ui, move || picker::candidates(&guard, exclusion))
+        {
             self.record_candidates(ui, Err(error));
         }
     }
 
-    fn record_candidates(&mut self, ui: &mut Ui<'_>, result: Result<Vec<Candidate>, String>) {
+    fn record_candidates(
+        &mut self,
+        ui: &mut Ui<'_>,
+        result: Result<Vec<ProcessCandidateInfo>, String>,
+    ) {
         if let Err(error) = &result {
             if !matches!(&self.candidates, Some(Err(previous)) if previous == error) {
                 notifications::error(ui, error);
             }
+        }
+        if let Ok(rows) = &result {
+            self.icons
+                .retain_paths(rows.iter().map(|row| row.image_path.as_path()));
         }
         self.candidates = Some(result);
         self.next_refresh = ui.elapsed() + PREVIEW_INTERVAL;
@@ -422,6 +428,7 @@ impl PathField {
     fn candidate_list(
         &mut self,
         ui: &mut Ui<'_>,
+        open: bool,
         input: &Response,
         matching: Option<&ExecutableSelector>,
         guard: &ProcessGuardSettings,
@@ -445,8 +452,7 @@ impl PathField {
         };
         let mut rows = Vec::new();
         if let Some(selector) = matching {
-            for candidate in candidates {
-                let info = &candidate.info;
+            for info in candidates {
                 if info.running.is_empty()
                     || !selector.matches_path(&info.image_path, &executable_identity())
                 {
@@ -457,7 +463,7 @@ impl PathField {
                 });
                 let count = members.clone().count();
                 if count > 0 {
-                    rows.push(PickerRow::Matches(candidate, count));
+                    rows.push(PickerRow::Matches(info, count));
                     if self
                         .expanded
                         .contains::<OsStr>(executable_grouping_key(&info.image_path).as_ref())
@@ -467,8 +473,7 @@ impl PathField {
                 }
             }
         } else {
-            rows.extend(candidates.iter().filter_map(|candidate| {
-                let info = &candidate.info;
+            rows.extend(candidates.iter().filter_map(|info| {
                 let path = info.image_path.to_str()?;
                 let guard_off = !guard.is_enabled(path);
                 let exclusion = self.candidates_for == RuleCandidates::Exclusion;
@@ -494,7 +499,7 @@ impl PathField {
                     || (guard_off && info.guard_override && !info.has_control_access))
                     && valid(&target);
                 (available || suspendable_only)
-                    .then_some(PickerRow::Suggestion(candidate, target, available))
+                    .then_some(PickerRow::Suggestion(info, target, available))
             }));
         }
         if rows.is_empty() {
@@ -548,7 +553,7 @@ impl PathField {
             .rounded_md()
             .row_key(|index| match &rows[index] {
                 PickerRow::Suggestion(candidate, ..) | PickerRow::Matches(candidate, _) => {
-                    (Some(&candidate.info.image_path), None)
+                    (Some(&candidate.image_path), None)
                 }
                 PickerRow::Pid(pid) => (None, Some(*pid)),
             })
@@ -563,7 +568,7 @@ impl PathField {
                         Some((
                             *count,
                             self.expanded.contains::<OsStr>(
-                                executable_grouping_key(&candidate.info.image_path).as_ref(),
+                                executable_grouping_key(&candidate.image_path).as_ref(),
                             ),
                         )),
                     ),
@@ -576,9 +581,11 @@ impl PathField {
                         return;
                     }
                 };
-                let path = &candidate.info.image_path;
+                let path = &candidate.image_path;
                 if option(
                     ui,
+                    &mut self.icons,
+                    open,
                     candidate,
                     available,
                     self.selected.as_ref() == Some(path),
@@ -596,7 +603,7 @@ impl PathField {
                 (Some(target.clone()), true)
             }
             Some(PickerRow::Matches(candidate, _)) => {
-                let key = executable_grouping_key(&candidate.info.image_path);
+                let key = executable_grouping_key(&candidate.image_path);
                 if !self.expanded.remove::<OsStr>(key.as_ref()) {
                     self.expanded.insert(key.into_owned());
                 }
@@ -608,17 +615,13 @@ impl PathField {
     }
 }
 
-struct Match {
-    process: PreviewMatch,
-    icon: Option<Bitmap>,
-}
-
-type PreviewResult = Result<Vec<Match>, String>;
+type PreviewResult = Result<Vec<PreviewMatch>, String>;
 
 #[derive(Default)]
 pub(super) struct MatchPreview {
     job: Job<(ExecutableSelector, PreviewResult)>,
     result: Option<(ExecutableSelector, PreviewResult)>,
+    icons: ExecutableIcons,
     next_refresh: Duration,
 }
 
@@ -630,6 +633,9 @@ impl MatchPreview {
         selector: &ExecutableSelector,
         max_height: f32,
     ) {
+        if open {
+            self.icons.poll(ui.scale_factor(), ICON_SIZE);
+        }
         if let Some(result) = open.then(|| self.job.take()).flatten() {
             let (target, result) = match result {
                 Ok(result) => result,
@@ -646,16 +652,8 @@ impl MatchPreview {
             .map(|(_, result)| result);
         if open && !self.job.pending() && (result.is_none() || refresh_due(ui, self.next_refresh)) {
             let requested = selector.clone();
-            let icons =
-                result
-                    .and_then(|result| result.as_ref().ok())
-                    .map_or_else(HashMap::new, |rows| {
-                        rows.iter()
-                            .map(|row| (row.process.path.clone(), row.icon.clone()))
-                            .collect()
-                    });
             if let Err(error) = self.job.start(ui, move || {
-                let result = load_matches(&requested, icons);
+                let result = load_matches(&requested);
                 Ok((requested, result))
             }) {
                 self.record_result(ui, selector.clone(), Err(error));
@@ -684,23 +682,22 @@ impl MatchPreview {
                     .h(height)
                     .bordered()
                     .rounded_md()
-                    .row_key(|index| matches[index].process.pid)
+                    .row_key(|index| matches[index].pid)
                     .show(|ui, index| {
                         let entry = &matches[index];
                         ui.column().w_fill().gap(0).px(8).children(|ui| {
                             ui.row().items_center().gap(8).children(|ui| {
-                                if let Some(icon) = &entry.icon {
-                                    ui.image(icon).size(20, 20);
-                                } else {
-                                    ui.icon(IconName::FloatingWindow).size(20);
-                                }
-                                ui.text(t!("common.match_preview_pid", pid = entry.process.pid));
-                                ui.text(&entry.process.name).truncate();
+                                picker_icon(ui, &mut self.icons, &entry.path, open);
+                                ui.text(t!("common.match_preview_pid", pid = entry.pid));
+                                ui.text(&entry.name).truncate();
                             });
-                            let path = entry.process.path.to_string_lossy();
+                            let path = entry.path.to_string_lossy();
                             ui.text(&path).text_sm().muted().truncate().tooltip(&path);
                         });
                     });
+                if open {
+                    self.icons.start_queued(ui);
+                }
             }
         }
     }
@@ -716,6 +713,10 @@ impl MatchPreview {
             {
                 notifications::error(ui, t!("common.match_preview_failed", error = error));
             }
+        }
+        if let Ok(rows) = &result {
+            self.icons
+                .retain_paths(rows.iter().map(|row| row.path.as_path()));
         }
         self.result = Some((target, result));
         self.next_refresh = ui.elapsed() + PREVIEW_INTERVAL;
@@ -734,39 +735,32 @@ fn empty_list(ui: &mut Ui<'_>, label: &str, height: impl Into<Sizing>) {
         });
 }
 
-fn load_matches(
-    selector: &ExecutableSelector,
-    mut icons: HashMap<PathBuf, Option<Bitmap>>,
-) -> PreviewResult {
+fn load_matches(selector: &ExecutableSelector) -> PreviewResult {
     let mut matches = Vec::new();
-    picker::visit_matches(selector, |process| {
-        let icon = icons
-            .entry(process.path.clone())
-            .or_insert_with(|| executable_icon(&process.path))
-            .clone();
-        matches.push(Match { process, icon });
-    })?;
-    matches.sort_unstable_by_key(|entry| entry.process.pid);
+    picker::visit_matches(selector, |process| matches.push(process))?;
+    matches.sort_unstable_by_key(|entry| entry.pid);
     Ok(matches)
 }
 
 fn option(
     ui: &mut Ui<'_>,
-    candidate: &Candidate,
+    icons: &mut ExecutableIcons,
+    open: bool,
+    candidate: &ProcessCandidateInfo,
     available: bool,
     selected: bool,
     group: Option<(usize, bool)>,
 ) -> bool {
     let highlight = ui.theme().muted;
-    let path = candidate.info.image_path.to_string_lossy();
+    let path = candidate.image_path.to_string_lossy();
     let name = group.map_or_else(
-        || Cow::Borrowed(candidate.info.name.as_str()),
-        |(count, _)| Cow::Owned(format!("{} ({count})", candidate.info.name)),
+        || Cow::Borrowed(candidate.name.as_str()),
+        |(count, _)| Cow::Owned(format!("{} ({count})", candidate.name)),
     );
     let label = match group {
         Some((_, true)) => t!("process_list.collapse_group"),
         Some((_, false)) => t!("process_list.expand_group"),
-        None => Cow::Borrowed(candidate.info.name.as_str()),
+        None => Cow::Borrowed(candidate.name.as_str()),
     };
     let detail = if available {
         path.clone()
@@ -796,11 +790,7 @@ fn option(
                         })
                         .size(12);
                     }
-                    if let Some(icon) = &candidate.icon {
-                        ui.image(icon).size(20, 20);
-                    } else {
-                        ui.icon(IconName::FloatingWindow).size(20);
-                    }
+                    picker_icon(ui, icons, &candidate.image_path, open);
                     ui.column().gap(0).w_fill().children(|ui| {
                         ui.text(&name)
                             .text_sm()
@@ -904,36 +894,98 @@ mod tests {
         }
     }
 
-    fn candidate(name: &str, path: &str, suspendable: bool, pids: &[u32]) -> Candidate {
-        Candidate {
-            info: ProcessCandidateInfo {
-                name: name.into(),
-                image_path: path.into(),
-                has_control_access: true,
-                has_suspendable_instance: suspendable,
-                guard_override: false,
-                running: pids
-                    .iter()
-                    .map(|&pid| ProcessCandidateInstance {
-                        pid,
-                        name: name.to_owned(),
-                    })
-                    .collect(),
-            },
-            icon: None,
+    fn candidate(name: &str, path: &str, suspendable: bool, pids: &[u32]) -> ProcessCandidateInfo {
+        ProcessCandidateInfo {
+            name: name.into(),
+            image_path: path.into(),
+            has_control_access: true,
+            has_suspendable_instance: suspendable,
+            guard_override: false,
+            running: pids
+                .iter()
+                .map(|&pid| ProcessCandidateInstance {
+                    pid,
+                    name: name.to_owned(),
+                })
+                .collect(),
         }
     }
 
     fn seeded_field(
-        candidates: Vec<Candidate>,
-    ) -> (PathField, mpsc::Sender<Result<Vec<Candidate>, String>>) {
+        candidates: Vec<ProcessCandidateInfo>,
+    ) -> (
+        PathField,
+        mpsc::Sender<Result<Vec<ProcessCandidateInfo>, String>>,
+    ) {
         let (sender, receiver) = mpsc::channel();
+        let mut icons = ExecutableIcons::default();
+        for candidate in &candidates {
+            icons.seed(candidate.image_path.clone(), None);
+        }
         let field = PathField {
             candidates: Some(Ok(candidates)),
             job: Job::from_receiver(receiver),
+            icons,
             ..PathField::default()
         };
         (field, sender)
+    }
+
+    #[test]
+    fn picker_keeps_visible_icons_across_scale_changes_and_prunes_departed_paths() {
+        const SHOWN: &str = r"C:\Apps\shown.exe";
+        const HIDDEN: &str = r"C:\Apps\hidden.exe";
+        let (mut field, update) = seeded_field(vec![
+            candidate("shown.exe", SHOWN, true, &[11]),
+            candidate("hidden.exe", HIDDEN, true, &[12]),
+        ]);
+        field.text = "shown".into();
+        field.icons.retain(|_| false);
+        let icon =
+            |edge: u32| cpui::Bitmap::from_rgba(edge, edge, vec![255; (edge * edge * 4) as usize]);
+        field.icons.seed(SHOWN.into(), icon(32));
+        let mut editor = Picker {
+            field,
+            guard: ProcessGuardSettings::default(),
+            opened: false,
+            added: None,
+        };
+        let mut theme = Theme::light();
+        theme.motion = 0.0;
+        let mut context = Context::new(theme);
+        let mut initial = Offscreen::new(560.0, 470.0, 1.5).unwrap();
+        context.frame(&mut initial, &mut editor);
+        let id = picker_node(&context, Role::Button, "shown.exe").0;
+        let (tx, rx) = mpsc::channel();
+        editor.field.icons.seed_load(Job::from_receiver(rx));
+        let mut moved = Offscreen::new(560.0, 470.0, 1.75).unwrap();
+        context.frame(&mut moved, &mut editor);
+        assert_eq!(picker_node(&context, Role::Button, "shown.exe").0, id);
+        assert_eq!(
+            editor.field.icons.cached(Path::new(SHOWN)).unwrap().size(),
+            (32, 32)
+        );
+        tx.send(Ok(vec![(SHOWN.into(), icon(48))])).unwrap();
+        for scale in [1.75, 2.0] {
+            let mut surface = Offscreen::new(560.0, 470.0, scale).unwrap();
+            context.frame(&mut surface, &mut editor);
+            assert_eq!(picker_node(&context, Role::Button, "shown.exe").0, id);
+            assert_eq!(
+                editor.field.icons.cached(Path::new(SHOWN)).unwrap().size(),
+                (48, 48)
+            );
+            editor.field.icons.retain(|path| {
+                assert_eq!(path, Path::new(SHOWN), "filtered paths must remain lazy");
+                true
+            });
+        }
+        update
+            .send(Ok(vec![candidate("hidden.exe", HIDDEN, true, &[12])]))
+            .unwrap();
+        let mut surface = Offscreen::new(560.0, 470.0, 1.0).unwrap();
+        context.frame(&mut surface, &mut editor);
+        assert!(editor.field.icons.is_empty());
+        assert!(!editor.field.job.pending());
     }
 
     #[test]
@@ -942,8 +994,8 @@ mod tests {
         let name = "audiodg.exe";
         for by_name in [false, true] {
             let mut entry = candidate(name, path, false, &[]);
-            entry.info.has_control_access = false;
-            entry.info.guard_override = true;
+            entry.has_control_access = false;
+            entry.guard_override = true;
             let (field, _update) = seeded_field(vec![entry]);
             let mut editor = Picker {
                 field,
@@ -1044,13 +1096,10 @@ mod tests {
 
         let path = PathBuf::from(r"C:\Apps\worker.exe");
         let target = ExecutableSelector::from(path.to_string_lossy().into_owned());
-        let cached = Match {
-            process: PreviewMatch {
-                pid: 42,
-                name: "worker.exe".into(),
-                path,
-            },
-            icon: None,
+        let cached = PreviewMatch {
+            pid: 42,
+            name: "worker.exe".into(),
+            path,
         };
         let mut preview = ClosingPreview(
             MatchPreview {
@@ -1064,6 +1113,7 @@ mod tests {
         let mut surface = Offscreen::new(560.0, 470.0, 1.0).expect("preview surface");
         context.frame(&mut surface, &mut preview);
         assert!(!preview.0.job.pending());
+        assert!(preview.0.icons.is_empty());
 
         let (sender, receiver) = mpsc::channel();
         sender.send(Ok((target, Ok(Vec::new())))).unwrap();
@@ -1081,6 +1131,7 @@ mod tests {
         let frame = context.frame(&mut surface, &mut preview);
         assert!(frame.wake.is_some());
         assert!(!preview.0.job.pending());
+        assert!(preview.0.icons.is_empty());
         let empty = text_node(&context, &t!("common.no_process_matches"))
             .and_then(|node| node.bounds())
             .expect("empty preview row");

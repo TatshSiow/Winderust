@@ -11,15 +11,26 @@ use windows_sys::Win32::{
     },
 };
 
-// A shared 64px source avoids enlarging the 20px UI icons at common display scales.
-const ICON_EDGE: u32 = 64;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum IconSize {
+    #[default]
+    Small = 32,
+    Medium = 48,
+    Large = 64,
+}
+
+impl IconSize {
+    pub(crate) fn edge(self) -> u32 {
+        self as u32
+    }
+}
 
 pub(crate) struct IconPixels {
     pub(crate) edge: u32,
     pub(crate) rgba: Vec<u8>,
 }
 
-pub(crate) fn load_process_icon(path: &Path) -> Option<IconPixels> {
+pub(crate) fn load_process_icon(path: &Path, size: IconSize) -> Option<IconPixels> {
     let path = path
         .as_os_str()
         .encode_wide()
@@ -28,14 +39,14 @@ pub(crate) fn load_process_icon(path: &Path) -> Option<IconPixels> {
     let mut icon: HICON = null_mut();
 
     // SAFETY: path is terminated UTF-16 and icon is a writable out-pointer. The low word
-    // requests a 64px large icon; no small icon is requested.
+    // requests the desired source width. The small-icon output is unused.
     let extracted =
-        unsafe { SHDefExtractIconW(path.as_ptr(), 0, 0, &mut icon, null_mut(), ICON_EDGE) };
+        unsafe { SHDefExtractIconW(path.as_ptr(), 0, 0, &mut icon, null_mut(), size.edge()) };
     if extracted != 0 || icon.is_null() {
         return None;
     }
 
-    let pixels = rasterize_icon(icon);
+    let pixels = rasterize_icon(icon, size);
 
     // SAFETY: icon was returned by SHDefExtractIconW and is destroyed exactly once after rendering.
     unsafe {
@@ -45,9 +56,9 @@ pub(crate) fn load_process_icon(path: &Path) -> Option<IconPixels> {
     pixels
 }
 
-fn rasterize_icon(icon: HICON) -> Option<IconPixels> {
-    let edge = ICON_EDGE as i32;
-    let byte_len = (ICON_EDGE * ICON_EDGE * 4) as usize;
+fn rasterize_icon(icon: HICON, size: IconSize) -> Option<IconPixels> {
+    let edge = size.edge() as i32;
+    let byte_len = (size.edge() * size.edge() * 4) as usize;
 
     // SAFETY: A null source DC requests a memory DC compatible with the current screen.
     let hdc = unsafe { CreateCompatibleDC(null_mut()) };
@@ -118,7 +129,7 @@ fn rasterize_icon(icon: HICON) -> Option<IconPixels> {
     let mut rgba = pixels?;
     bgrx_to_opaque_rgba(&mut rgba);
     Some(IconPixels {
-        edge: ICON_EDGE,
+        edge: size.edge(),
         rgba,
     })
 }
@@ -142,12 +153,15 @@ mod tests {
         // Windows retains ownership, so this test must not destroy it.
         let icon = unsafe { LoadIconW(null_mut(), IDI_APPLICATION) };
         assert!(!icon.is_null());
-        let pixels = rasterize_icon(icon).expect("shared application icon should rasterize");
-        assert_eq!(pixels.edge, 64);
-        assert_eq!(pixels.rgba.len(), 64 * 64 * 4);
-        let (rgba, _) = pixels.rgba.as_chunks::<4>();
-        assert!(rgba.iter().all(|pixel| pixel[3] == u8::MAX));
-        assert!(rgba.iter().any(|pixel| pixel[..3] != [0, 0, 0]));
+        for size in [IconSize::Small, IconSize::Medium, IconSize::Large] {
+            let pixels =
+                rasterize_icon(icon, size).expect("shared application icon should rasterize");
+            assert_eq!(pixels.edge, size.edge());
+            assert_eq!(pixels.rgba.len(), (size.edge() * size.edge() * 4) as usize);
+            let (rgba, _) = pixels.rgba.as_chunks::<4>();
+            assert!(rgba.iter().all(|pixel| pixel[3] == u8::MAX));
+            assert!(rgba.iter().any(|pixel| pixel[..3] != [0, 0, 0]));
+        }
     }
 
     #[test]
