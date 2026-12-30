@@ -89,6 +89,14 @@ class ComparisonTests(unittest.TestCase):
             with self.subTest(field=field, value=value), self.assertRaises(ValueError):
                 read(data)
 
+    def test_unresolved_attribution_uses_retained_capacity_only(self):
+        limit = compare.MAX_INTERVALS
+        read(fixture(unresolved_attribution=limit))
+        read(fixture(unresolved_attribution=limit - 1, incomplete_intervals=1))
+        for unresolved, excluded in ((limit + 1, 0), (limit, 1)):
+            with self.subTest(unresolved=unresolved), self.assertRaisesRegex(ValueError, "capacity"):
+                read(fixture(unresolved_attribution=unresolved, incomplete_intervals=excluded))
+
     def test_inclusive_times_fit_counts_and_the_shared_capture_limit(self):
         data = fixture()
         data["timeline"][0]["dpc_ms"] = 1000.25
