@@ -8,39 +8,6 @@ alongside each local run.
 
 See the [performance contract](../docs/performance.md) for workloads and review thresholds.
 
-## Offline frame pacing
-
-The prototype reads an existing [PresentMon 2.6.1 console CSV](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/README-ConsoleApplication.md#csv-columns).
-Use the default v3 metrics, UTF-8, one record per line and `TimeInMs`.
-The [CSV writer](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/PresentMon/CsvOutput.cpp#L506-L553)
-can give a QPC millisecond recording a seconds header. The reader rejects
-alternate clocks. Keep dropped rows and enable `--track_frame_type` when
-recording. No provider or elevated session is started by this tool.
-
-```powershell
-python -B benchmark/frame_pacing/analyze.py run.csv --app game.exe --pid 42 --chain 0x10 --stream present --budget-ms 16.67
-python -B benchmark/frame_pacing/test_analyze.py
-```
-
-Select the exact application name, PID and swap chain. Use a file covering
-one verified process lifetime. The file cannot prove generation, lost events
-or equivalent workloads, so compare runs manually. Use `--start-ms` and
-`--end-ms` to limit both interval endpoints by present timestamp.
-`present` uses `MsBetweenPresents`. `display` uses `MsBetweenDisplayChange`.
-Neither measures input latency. A span needs an initial timestamp before
-counting intervals. Invalid values, repeated or reversed timestamps and
-known generated or unknown labels break continuity. Unlabeled captures
-remain mixed. [Application labels](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/PresentMon/CsvOutput.cpp#L44-L65)
-can include repeated frames, so these figures cannot isolate rendered FPS.
-
-Each span uses 1,000 times the interval count divided by total milliseconds.
-Percentiles use nearest rank. The 1% and 0.1% low rates divide 1,000 by the
-mean of the slowest fraction of intervals, rounded up in count. They require
-100 and 1,000 intervals respectively. Long frames exceed the chosen budget.
-The tool rejects files above 128 MiB, lines above 64 KiB, more than 250,000
-selected intervals or more than 256 spans. Cancelling with Ctrl+C leaves
-the source unchanged and writes no partial report.
-
 ## Sustained Windows residency
 
 Use an isolated executable directory with reviewed portable settings. Open the intended
@@ -82,6 +49,39 @@ power source before comparing runs. Treat missing counters as unknown. CPU time 
 continuous threads. A zero window handle alone cannot confirm tray parking. Capture
 allocation, wake, draw, native-query and energy attribution separately. The supported
 `--cpui-preview` is read-only and lacks the shell, automation and recovery helper.
+
+## Offline frame pacing
+
+The prototype reads an existing [PresentMon 2.6.1 console CSV](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/README-ConsoleApplication.md#csv-columns).
+Use the default v3 metrics, UTF-8, one record per line and `TimeInMs`.
+The [CSV writer](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/PresentMon/CsvOutput.cpp#L506-L553)
+can give a QPC millisecond recording a seconds header. The reader rejects
+alternate clocks. Keep dropped rows and enable `--track_frame_type` when
+recording. No provider or elevated session is started by this tool.
+
+```powershell
+python -B benchmark/frame_pacing/analyze.py run.csv --app game.exe --pid 42 --chain 0x10 --stream present --budget-ms 16.67
+python -B benchmark/frame_pacing/test_analyze.py
+```
+
+Select the exact application name, PID and swap chain. Use a file covering
+one verified process lifetime. The file cannot prove generation, lost events
+or equivalent workloads, so compare runs manually. Use `--start-ms` and
+`--end-ms` to limit both interval endpoints by present timestamp.
+`present` uses `MsBetweenPresents`. `display` uses `MsBetweenDisplayChange`.
+Neither measures input latency. A span needs an initial timestamp before
+counting intervals. Invalid values, repeated or reversed timestamps and
+known generated or unknown labels break continuity. Unlabeled captures
+remain mixed. [Application labels](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/PresentMon/CsvOutput.cpp#L44-L65)
+can include repeated frames, so these figures cannot isolate rendered FPS.
+
+Each span uses 1,000 times the interval count divided by total milliseconds.
+Percentiles use nearest rank. The 1% and 0.1% low rates divide 1,000 by the
+mean of the slowest fraction of intervals, rounded up in count. They require
+100 and 1,000 intervals respectively. Long frames exceed the chosen budget.
+The tool rejects files above 128 MiB, lines above 64 KiB, more than 250,000
+selected intervals or more than 256 spans. Cancelling with Ctrl+C leaves
+the source unchanged and writes no partial report.
 
 ## Large process catalogs
 
