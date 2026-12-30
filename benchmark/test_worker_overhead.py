@@ -5,6 +5,17 @@ import worker_overhead as worker
 
 
 class WorkerOverheadTests(unittest.TestCase):
+    def test_marker_delay_consumes_the_cleanup_grace(self):
+        sample = dict(sample_ms=60, worker=dict(switch_sample_ms=70, switches=9))
+        worker.check_window(sample, 79)
+        self.assertEqual(sample["worker"]["switches"], 9)
+        worker.check_window(sample, 80)
+        self.assertIsNone(sample["worker"]["switches"])
+        with self.assertRaisesRegex(ValueError, "cleanup grace"):
+            worker.check_window(sample, 90)
+        with self.assertRaisesRegex(ValueError, "marker delay"):
+            worker.check_window(sample, -100)
+
     def test_identification_requires_one_new_thread_after_the_named_fixture(self):
         previous = {(1, 100), (2, 110)}
         current = {

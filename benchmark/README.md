@@ -552,7 +552,9 @@ pass divide the worker's entire window by completed passes. CPU time in
 100 ns units can stay flat while [cycles](https://learn.microsoft.com/windows/win32/api/realtimeapiset/nf-realtimeapiset-querythreadcycletime)
 advance. Keep the raw values separate. Compare handle and thread counts at
 both ends. The sampler runs outside the measured process and can still
-affect scheduling. Check sample duration and marker skew before comparing runs.
+affect scheduling. Positive excess of the received marker interval over the
+fixture duration consumes the 150 ms cleanup grace. Equal delivery delays
+at both markers are invisible. Check sample duration and interval skew.
 
 Only the worker's [wait-chain root](https://learn.microsoft.com/windows/win32/api/wct/ns-wct-waitchain_node_info)
 provides context switches. Unavailable, unverified or late readings yield

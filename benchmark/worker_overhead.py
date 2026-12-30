@@ -130,6 +130,15 @@ def identify_worker(inventory, previous):
     return dict(row, tid=tid)
 
 
+def check_window(sample, skew_ms):
+    require(abs(skew_ms) < 100, "marker delay")
+    remaining = 150 - max(0, skew_ms)
+    require(sample["sample_ms"] < remaining, "sample exceeded cleanup grace")
+    worker = sample["worker"]
+    if worker and worker["switch_sample_ms"] >= remaining:
+        worker.update(switches=None, switch_status="outside sample window")
+
+
 def snapshot(pid, case, previous, session):
     start = time.perf_counter()
     require(power_source() == "AC", "AC power required")
@@ -145,12 +154,9 @@ def snapshot(pid, case, previous, session):
         ids = {(tid, row["created"]) for tid, row in inventory.items()}
         worker = identify_worker(inventory, previous) if case == "instance_limits" else None
         cost_ms = round((time.perf_counter() - start) * 1000, 3)
-        require(cost_ms < 150, f"{case} sample exceeded cleanup grace ({cost_ms} ms)")
         if worker:
             switches, status = worker_switches(session, pid, worker["tid"])
             elapsed = round((time.perf_counter() - start) * 1000, 3)
-            if elapsed >= 150:
-                switches, status = None, "outside sample window"
             worker.update(switches=switches, switch_status=status, switch_sample_ms=elapsed)
         return dict(process=totals, handles=handles.value, threads=len(ids),
                     worker=worker, sample_ms=cost_ms), ids
@@ -198,10 +204,12 @@ def measure(binary):
                 require(case == CASES[len(states)], "unexpected fixture order")
                 started = time.perf_counter()
                 before, initial = snapshot(child.pid, case, previous, session)
+                check_window(before, 0)
                 states[case] = dict(before=before, due={})
             elif kind == "idle_end":
                 wall_ms = (time.perf_counter() - started) * 1000
                 after, final = snapshot(child.pid, case, previous, session)
+                check_window(after, wall_ms - int(row["elapsed_ms"]))
                 require(initial == final, "thread inventory changed during the window")
                 previous = final
                 result = states[case]
@@ -209,7 +217,6 @@ def measure(binary):
                               process=delta(before["process"], after["process"]),
                               wait_returns=int(row.pop("wakes")))
                 result.update({k: int(v) for k, v in row.items()})
-                require(abs(wall_ms - result["elapsed_ms"]) < 100, "marker delay")
                 if before["worker"]:
                     worker = delta(before["worker"], after["worker"])
                     worker["cycles_per_pass"] = worker["cycles"] / result["passes"]
