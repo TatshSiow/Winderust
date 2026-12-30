@@ -151,11 +151,15 @@ impl CpuLimiterManager {
             .filter(|rule| rule.affinity_limit.is_none()) else {
                 continue;
             };
-            if affinity_targets.contains(&ProcessTargetKey::new(
-                process.id,
-                creation_time,
-                &executable_path,
-            )) {
+            // Duty-only passes have no affinity owners to check. Avoid normalizing
+            // and allocating a path key for every matching process in that case.
+            if !affinity_targets.is_empty()
+                && affinity_targets.contains(&ProcessTargetKey::new(
+                    process.id,
+                    creation_time,
+                    &executable_path,
+                ))
+            {
                 continue;
             }
             let (focus, visible_window) = observations.process_window_flags(
