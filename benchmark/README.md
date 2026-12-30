@@ -8,6 +8,45 @@ alongside each local run.
 
 See the [performance contract](../docs/performance.md) for workloads and review thresholds.
 
+## Tray window placement
+
+[tray_window.rs](tray_window.rs) compares keeping a hidden CPUI window with closing
+and recreating it in the same process. On AC, run this from the repository root
+in PowerShell. The disposable build uses the locked dependencies and release
+profile. It has no Winderust startup, settings, tray registration or elevation.
+
+```powershell
+$probe = "target/tray-$([guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Path $probe -ErrorAction Stop | Out-Null
+Copy-Item Cargo.toml,Cargo.lock,benchmark/tray_window.rs -Destination $probe
+Add-Content "$probe/Cargo.toml" -Encoding ascii -Value @('','[[bin]]','name = "tray_window"','path = "tray_window.rs"')
+cargo build --locked --release --manifest-path "$probe/Cargo.toml" --target-dir "$probe/build"
+if ($LASTEXITCODE) { throw 'Probe build failed' }
+$i = 0
+foreach ($mode in (@('hide','recreate','recreate','hide') * 2)) {
+    & "$probe/build/release/tray_window.exe" $mode 24 | Set-Content "$probe/$i-$mode.csv" -Encoding ascii
+    if ($LASTEXITCODE) { throw "Invalid trial $i" }
+    $i++
+}
+```
+
+Each launch creates a private Win32 desktop without switching the input desktop.
+A driver wakes CPUI every 150 ms to simulate tray requests. The probe alternates
+windowed and maximized views, moves and resizes the normal bounds, and checks
+the old HWND while parked. It saves [window placement](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowplacement)
+and [reapplies the normal rectangle](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowplacement)
+before CPUI shows the replacement. It checks the restored layout, maximize state
+and Restore Down rectangle. Reject incomplete runs, including a transition
+still pending at the next driver tick.
+
+Expect four rows per cycle. Discard the first four cycles of each launch for
+steady-state comparisons. Group by mode and maximized state. Compare private
+bytes, working set and handle counts from `before` to `parked` and back to
+`restored`. The `frame` row measures microseconds from the restore request
+to the first CPUI update after a matching-size UI pass. This synthetic text
+layout cannot measure display presentation, real tray input, draft preservation
+or full-application memory savings.
+
 ## Sustained Windows residency
 
 Use an isolated executable directory with reviewed portable settings. Open the intended
