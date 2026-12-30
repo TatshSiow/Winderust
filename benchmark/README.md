@@ -108,6 +108,9 @@ one verified process lifetime. The file cannot prove generation, lost events
 or equivalent workloads, so compare runs manually. Use `--start-ms` and
 `--end-ms` to limit both interval endpoints by present timestamp.
 `present` uses `MsBetweenPresents`. `display` uses `MsBetweenDisplayChange`.
+Both check the difference between successive present timestamps against
+`MsBetweenPresents`. Missing or inconsistent present intervals break a span
+even when the corresponding display durations look valid.
 Neither measures input latency. A span needs an initial timestamp before
 counting intervals. Invalid values, repeated or reversed timestamps and
 known generated or unknown labels break continuity. Unlabeled captures
@@ -121,6 +124,13 @@ mean of the slowest fraction of intervals, rounded up in count. They require
 The tool rejects files above 128 MiB, lines above 64 KiB, more than 250,000
 selected intervals or more than 256 spans. Cancelling with Ctrl+C leaves
 the source unchanged and writes no partial report.
+
+For an offline cross-check, use the [PresentMon 2.6.1 gold pairs](https://github.com/GameTechDev/PresentMon/tree/v2.6.1/Tests/Gold).
+Their CSV files use raw QPC timestamps. Verify the clock and frequency
+against each matching [trace header](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/ns-evntrace-trace_logfile_header)
+before converting a copy. For a QPC trace, replace `TimeInQPC` with
+`TimeInMs` using `1000 × (ticks − minimum ticks) / PerfFreq`. Leave the
+duration columns unchanged. Never guess a clock from the size of a value.
 
 ## Large process catalogs
 
