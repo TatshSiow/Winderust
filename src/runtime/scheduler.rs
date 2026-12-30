@@ -117,6 +117,8 @@ pub(crate) enum SchedulerEvent {
 pub(crate) struct RefreshScheduler {
     deadlines: [Instant; ALL_REFRESH_DOMAINS.len()],
     waiting_for_event: u32,
+    #[cfg(test)]
+    due_checks: std::cell::Cell<u32>,
 }
 
 /// One pass's polling requirements. Only the scheduler retains deadlines
@@ -202,12 +204,27 @@ impl RefreshScheduler {
         Self {
             deadlines: [now; ALL_REFRESH_DOMAINS.len()],
             waiting_for_event: 0,
+            #[cfg(test)]
+            due_checks: std::cell::Cell::new(0),
         }
     }
 
     pub(crate) fn is_due(&self, domain: RefreshDomain, now: Instant) -> bool {
-        self.deadline(domain)
-            .is_some_and(|deadline| now >= deadline)
+        let due = self
+            .deadline(domain)
+            .is_some_and(|deadline| now >= deadline);
+        #[cfg(test)]
+        if due {
+            self.due_checks
+                .set(self.due_checks.get() | (1 << domain as usize));
+        }
+        due
+    }
+
+    /// Count each positive deadline check once per pass, even if several callers ask.
+    #[cfg(test)]
+    pub(crate) fn take_due_checks(&self) -> u32 {
+        self.due_checks.take()
     }
 
     pub(crate) fn wait_for_event(&mut self, domain: RefreshDomain) {
