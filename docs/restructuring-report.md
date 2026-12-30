@@ -196,6 +196,17 @@ warning and excludes scheduling overhead. The final flush took a median
 Ordinary submission during the dual stall took 8–22 µs. These timings
 exclude forced termination and power loss.
 
+**Integrated recheck at [453936f0](https://github.com/TatshSiow/Winderust/actions/runs/52759069681).**
+Both Windows suites verified that losing the handoff receiver after worker
+startup keeps the capture with the editor until cancellation or an already
+queued cleanup failure arrives. The previous report survived both paths.
+The two unoptimized Host fixtures above repeated all 14 cases five times
+on Windows 11 x64 on AC. All 40 confirmed deliveries exited 0 and all 30
+unconfirmed deliveries exited 1, including after storage recovered. With
+both writers stalled, three warnings plus the flush took a median 826.80 ms
+(818.91–840.91 ms). File locks and process exits were real. Session end,
+capture and recovery were simulated. Native L2 remains open.
+
 ### Recovery after owner loss
 
 On #132, standalone and all-feature subprocess runs used `--show-output`. Each
