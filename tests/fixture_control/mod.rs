@@ -8,7 +8,9 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Foundation::{
+        CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    },
     System::Threading::{
         GetExitCodeProcess, GetPriorityClass, GetProcessAffinityMask, GetProcessDefaultCpuSets,
         GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, SetProcessDefaultCpuSets,
@@ -219,26 +221,32 @@ impl Target {
         Ok(process_mask)
     }
 
-    pub(super) fn default_cpu_set(&self) -> Result<Option<u32>, String> {
-        let mut id = 0;
+    pub(super) fn default_cpu_sets(&self) -> Result<Vec<u32>, String> {
+        let process = self.child.0.as_raw_handle().cast();
         let mut count = 0;
-        // SAFETY: Child owns the process handle with query access. Both outputs are writable.
-        let ok = unsafe {
-            GetProcessDefaultCpuSets(self.child.0.as_raw_handle().cast(), &mut id, 1, &mut count)
-        };
-        if ok == 0 {
+        // SAFETY: Child owns this handle. A null buffer with zero capacity requests the ID count.
+        if unsafe { GetProcessDefaultCpuSets(process, std::ptr::null_mut(), 0, &mut count) } == 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) || count == 0 {
+                return Err(format!("Could not size fixture CPU Sets: {error}"));
+            }
+        }
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let mut ids = vec![0; count as usize];
+        // SAFETY: The owned target is unchanged and ids holds count writable entries.
+        if unsafe { GetProcessDefaultCpuSets(process, ids.as_mut_ptr(), count, &mut count) } == 0 {
             return Err(format!(
-                "Could not query the fixture's single default CPU Set: {}",
+                "Could not query fixture CPU Sets: {}",
                 std::io::Error::last_os_error()
             ));
         }
-        match count {
-            0 => Ok(None),
-            1 => Ok(Some(id)),
-            _ => Err(format!(
-                "The fixture returned an unexpected CPU Set count {count}."
-            )),
+        ids.sort_unstable();
+        if count as usize != ids.len() || ids.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err("Fixture CPU Set count changed or returned duplicate IDs.".into());
         }
+        Ok(ids)
     }
 
     pub(super) fn seed_default_cpu_set(&self, id: u32) -> Result<(), String> {
@@ -249,7 +257,7 @@ impl Target {
                 std::io::Error::last_os_error()
             ));
         }
-        if self.default_cpu_set()? != Some(id) {
+        if self.default_cpu_sets()? != [id] {
             return Err(format!("Windows did not report the fixture CPU Set {id}."));
         }
         Ok(())
