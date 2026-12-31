@@ -524,7 +524,13 @@ fn allocation_preset_preview(
                         return;
                     }
                     Err(error) => {
-                        ui.alert(saved_selection_error(error)).tone(Tone::Warning);
+                        ui.alert(saved_selection_error(
+                            error,
+                            &preset.selection,
+                            topology,
+                            hard,
+                        ))
+                        .tone(Tone::Warning);
                     }
                 },
                 Err(error) => {
@@ -601,6 +607,7 @@ fn allocation_preset_editor(
                 Err(error) => {
                     ui.alert(t!("cpu_allocation.topology_unavailable", error = error))
                         .tone(Tone::Warning);
+                    ui.text(selection_text(&preset.selection)).w_fill().muted();
                 }
             }
         });
@@ -644,6 +651,147 @@ mod tests {
     };
 
     use super::super::tests::{compact_dialog_geometry, invoke};
+
+    #[test]
+    fn processor_picker_keeps_missing_and_unsupported_members_distinct_in_both_languages() {
+        use crate::cpu_topology::{LogicalProcessor, ProcessorGroup, ProcessorId};
+
+        struct Picker {
+            selection: CpuSelection,
+            topology: Option<CpuTopology>,
+            hard: bool,
+        }
+        impl App for Picker {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                processor_picker_view(
+                    ui,
+                    &mut self.selection,
+                    self.topology.as_ref(),
+                    self.hard,
+                    &[],
+                    ProcessorPickerLayout::Preset,
+                );
+            }
+        }
+
+        let layout = |second_group_has_cpu_zero: bool| {
+            let groups = vec![
+                ProcessorGroup {
+                    number: 0,
+                    active_mask: (1 << 63) | 1,
+                },
+                ProcessorGroup {
+                    number: 1,
+                    active_mask: (1 << 63) | u64::from(second_group_has_cpu_zero),
+                },
+            ];
+            let mut cpus = Vec::new();
+            for group in &groups {
+                for number in [0, 63] {
+                    if group.active_mask & (1_u64 << number) != 0 {
+                        let id = ProcessorId {
+                            group: group.number,
+                            number,
+                        };
+                        cpus.push(LogicalProcessor {
+                            id,
+                            core: id,
+                            efficiency_class: 0,
+                        });
+                    }
+                }
+            }
+            CpuTopology::new(cpus, groups, Vec::new(), Vec::new()).unwrap()
+        };
+        let original = layout(true);
+        let changed = layout(false);
+        let selection = all_processors(&original, false).unwrap();
+        assert!(valid_selection(&selection, &original, false));
+        assert!(!valid_selection(&selection, &original, true));
+        assert!(!valid_selection(&selection, &changed, false));
+
+        crate::ui::test_both_languages(|language| {
+            let mut surface = Offscreen::new(560.0, 740.0, 1.0).unwrap();
+            for (topology, hard) in [
+                (Some(&original), false),
+                (Some(&original), true),
+                (Some(&changed), false),
+                (Some(&changed), true),
+                (None, false),
+            ] {
+                let mut picker = Picker {
+                    selection: selection.clone(),
+                    topology: topology.cloned(),
+                    hard,
+                };
+                let mut context = Context::new(if hard { Theme::dark() } else { Theme::light() });
+                context.set_locale(crate::ui::locale(language));
+                context.frame(&mut surface, &mut picker);
+                let tree = context.accessibility();
+                let visible = |text: &str| {
+                    tree.nodes
+                        .iter()
+                        .any(|(_, node)| node.value().is_some_and(|value| value.contains(text)))
+                };
+                assert_eq!(picker.selection, selection);
+                assert!(!tree.nodes.iter().any(|(_, node)| node.label()
+                    == Some(t!("cpu_allocation.use_this_selection").as_ref())));
+                if topology.is_none() {
+                    assert!(visible(&t!("cpu_allocation.layout_unknown")));
+                    assert!(visible(&selection_text(&selection)));
+                    assert!(!visible(&t!(
+                        "cpu_allocation.missing_members",
+                        processors = ""
+                    )));
+                    continue;
+                }
+                assert!(visible(&t!(if hard {
+                    "cpu_allocation.group_zero_hint"
+                } else {
+                    "cpu_allocation.cross_group_hint"
+                })));
+                let drift = topology == Some(&changed);
+                assert_eq!(
+                    visible(&t!("cpu_allocation.selection_topology_changed")),
+                    drift
+                );
+                assert_eq!(
+                    visible(&t!(
+                        "cpu_allocation.missing_members",
+                        processors = "G1:CPU 0"
+                    )),
+                    drift
+                );
+                let outside = if drift {
+                    "G1:CPU 63"
+                } else {
+                    "G1:CPU 0, G1:CPU 63"
+                };
+                assert_eq!(
+                    visible(&t!(
+                        "cpu_allocation.outside_group_zero",
+                        processors = outside
+                    )),
+                    hard
+                );
+                let tiles = tree.nodes.iter().filter(|(_, node)| {
+                    node.role() == Role::Button
+                        && node.label().is_some_and(|label| label.contains(":CPU "))
+                });
+                let expected = if hard {
+                    2
+                } else if drift {
+                    3
+                } else {
+                    4
+                };
+                assert_eq!(tiles.clone().count(), expected);
+                for (_, tile) in tiles {
+                    assert_eq!(tile.is_disabled(), hard || drift);
+                }
+            }
+        });
+    }
 
     #[test]
     fn allocation_rule_table_stages_selection_repairs_only_on_confirmation() {
@@ -1027,9 +1175,12 @@ mod tests {
                 }
             } else {
                 assert!(tiles.is_empty());
+                let topology = crate::cpu_topology::test_topology();
                 let error = saved_selection_error(
-                    verify_selection(selection, &crate::cpu_topology::test_topology(), false)
-                        .unwrap_err(),
+                    verify_selection(selection, &topology, false).unwrap_err(),
+                    selection,
+                    &topology,
+                    false,
                 );
                 let text = selection_text(selection);
                 assert!(tree.nodes.iter().any(|(_, node)| {

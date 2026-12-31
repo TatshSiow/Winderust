@@ -807,6 +807,7 @@ fn adaptive_tuning(
                     );
                 }
             } else {
+                single_group_notice(ui, topology);
                 changed |= numeric_setting(
                     ui,
                     PROCESSORS_TO_REMOVE,
@@ -841,6 +842,7 @@ fn adaptive_tuning(
         zones,
         SectionControl::Toggle(&mut tuning.dynamic_resource_zones_enabled),
         |ui| {
+            single_group_notice(ui, topology);
             let zoning = &mut tuning.dynamic_resource_zone_settings;
             changed |= adaptive_processors(
                 ui,
@@ -972,6 +974,14 @@ fn tuning_switch(ui: &mut Ui<'_>, key: &str, value: &mut bool) -> bool {
     let help = t!(help_key.as_str());
     let help = (help != help_key).then_some(help.as_ref());
     setting_row(ui, &label, help, |ui| row_switch(ui, value, &label, help))
+}
+
+fn single_group_notice(ui: &mut Ui<'_>, topology: Option<&CpuTopology>) {
+    if topology.is_some_and(|layout| {
+        !matches!(layout.groups(), [group] if group.number == 0 && layout.processors().len() >= 2)
+    }) {
+        ui.text(t!("cpu_allocation.single_group_required")).w_fill().muted();
+    }
 }
 
 fn adaptive_processors(

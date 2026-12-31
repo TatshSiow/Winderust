@@ -1,4 +1,4 @@
-//! Borrowed Watchdog editor inputs and submission of its four manual commands.
+//! Borrowed Watchdog inputs, status visibility and manual command submission.
 use std::sync::mpsc::sync_channel;
 
 use super::{sleep_prevention::TemporaryRequests, CommandReply};
@@ -7,7 +7,8 @@ use crate::{
     features::watchdog::keep_running::{KeepRunningSnapshot, KeepRunningState},
     memory_trim_values::MemoryTrimSnapshot,
     process_values::{
-        app_suspension::AppSuspensionSnapshot, sleep_prevention::SleepPreventionSnapshot,
+        app_suspension::AppSuspensionSnapshot, instance_limits::InstanceLimitsStatus,
+        sleep_prevention::SleepPreventionSnapshot,
     },
     runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
 };
@@ -21,6 +22,10 @@ impl<'a> WatchdogCommands<'a> {
 
     pub(crate) fn temporary_requests(self) -> TemporaryRequests<'a> {
         TemporaryRequests::new(self.0)
+    }
+
+    pub(crate) fn view_instance_limits(&self, visible: bool) {
+        self.0.view_instance_limits(visible);
     }
 
     pub(crate) fn trim_now(&self) -> Result<CommandReply<MemoryTrimSnapshot>, String> {
@@ -50,14 +55,19 @@ impl<'a> WatchdogCommands<'a> {
 }
 
 pub(crate) struct WatchdogStatus<'a> {
+    pub(crate) instance_limits: Option<&'a InstanceLimitsStatus>,
     pub(crate) app_suspension: &'a AppSuspensionSnapshot,
     pub(crate) sleep_prevention: &'a SleepPreventionSnapshot,
     pub(crate) keep_running: KeepRunningStatus<'a>,
 }
 
 impl<'a> WatchdogStatus<'a> {
-    pub(crate) fn new(status: &'a RuntimeFeatureStatus) -> Self {
+    pub(crate) fn new(
+        status: &'a RuntimeFeatureStatus,
+        instance_limits: Option<&'a InstanceLimitsStatus>,
+    ) -> Self {
         Self {
+            instance_limits,
             app_suspension: &status.app_suspension,
             sleep_prevention: &status.sleep_prevention,
             keep_running: KeepRunningStatus(&status.keep_running),
@@ -129,6 +139,7 @@ impl WatchdogFixture {
 
     pub(crate) fn status(&self) -> WatchdogStatus<'_> {
         WatchdogStatus {
+            instance_limits: None,
             app_suspension: &self.app_suspension,
             sleep_prevention: &self.sleep_prevention,
             keep_running: KeepRunningStatus(&self.keep_running),

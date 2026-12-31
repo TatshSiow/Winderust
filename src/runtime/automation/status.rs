@@ -41,6 +41,7 @@ pub(super) fn set_windows_event_watcher_active(shared: &SharedAutomationState, a
     }
 
     state.windows_event_watcher_active = active;
+    instance_limits::invalidate_view(shared, &mut state);
     let change = &mut state.pending_events.windows_event_watcher_change;
     if active {
         change.get_or_insert(WindowsEventWatcherChange::Started);
@@ -88,6 +89,9 @@ pub(super) fn notify_tray_visibility_changed(shared: &SharedAutomationState, hid
     if let Some(request) = &state.tray_power {
         request.set_hidden_mode(hidden);
     }
+    if hidden && state.status.instance_limits.take().is_some() {
+        bump_status_generation(shared, &mut state);
+    }
     if state.stop_requested || !state.worker_accepting_work {
         return;
     }
@@ -126,11 +130,16 @@ pub(super) fn notify_windows_event(shared: &SharedAutomationState, event: Window
         bump_status_generation(shared, &mut state);
         return;
     }
-    let placement_context_changed = matches!(
+    let instance_context_changed = matches!(
         event,
         WindowsAutomationEvent::SessionChanged | WindowsAutomationEvent::SuspendResume
-    ) || (event == WindowsAutomationEvent::PowerChanged
-        && cpu_allocation_source_difference(&state.settings).is_some());
+    );
+    if instance_context_changed {
+        instance_limits::invalidate_view(shared, &mut state);
+    }
+    let placement_context_changed = instance_context_changed
+        || (event == WindowsAutomationEvent::PowerChanged
+            && cpu_allocation_source_difference(&state.settings).is_some());
     if placement_context_changed && instance_balancing::clear_rule_status(&mut state) {
         bump_status_generation(shared, &mut state);
     }

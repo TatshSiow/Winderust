@@ -286,12 +286,19 @@ pub(crate) fn load_aware_limited_core_mask(
     percent: u8,
     kind: Option<LogicalProcessorKind>,
 ) -> Option<u64> {
-    let mut candidates = processors
-        .iter()
-        .filter(|processor| kind.is_none_or(|kind| processor.kind == kind))
-        .filter(|processor| processor.index < usages.len() && processor.index < u64::BITS as usize)
-        .map(|processor| (processor.index, usages[processor.index]))
-        .collect::<Vec<_>>();
+    let mut candidates = Vec::new();
+    for processor in processors {
+        if kind.is_some_and(|kind| processor.kind != kind) {
+            continue;
+        }
+        // A missing reading must not shrink the pool or let a held mask bypass validation.
+        let index = processor.index;
+        let usage = *usages.get(index)?;
+        if index >= u64::BITS as usize || !usage.is_finite() {
+            return None;
+        }
+        candidates.push((index, usage));
+    }
     if candidates.is_empty() {
         return None;
     }
