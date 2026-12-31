@@ -196,6 +196,10 @@ and limits of source analysis.
 - Host handles [offline CLI queries](development.md#offline-cli) in [cli.rs](../src/cli.rs)
   before helper dispatch. Responses describe this executable. They require no
   Application session, portable settings, recovery client or background worker.
+- Only an explicitly opted-in workspace starts the Host [read-only listener](../src/cli/resident.rs).
+  One thread waits for a local client or shutdown. Runtime [projects published evidence](../src/runtime/automation/reports.rs)
+  under a nonblocking lock. Host handles authorization, parsing and serialization
+  outside that lock. Queries never enter command intake or wake automation.
 - Host supplies tray and diagnostic callbacks when starting Runtime. The tray owns
   visibility and localized notification delivery. Runtime unregisters its own listener
   before joining the worker. Input hooks and Windows event watchers report errors on

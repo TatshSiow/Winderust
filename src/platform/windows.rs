@@ -93,6 +93,7 @@ pub(crate) fn ordinal_equal(left: &[u16], right: &[u16]) -> Result<bool, String>
 
 pub(crate) mod appearance;
 pub(crate) mod basic_snapshot;
+pub(crate) mod cli_identity;
 pub(crate) mod cpu_allocation;
 pub(crate) mod cpu_limiter;
 pub(crate) mod dynamic_priority_boost;
