@@ -11,7 +11,7 @@ use csv::StringRecord;
 
 use crate::{
     features::frame_report::{Cadence, SpanLimit},
-    metric_values::frame_report::{FrameReport, Span, Stream},
+    metric_values::frame_report::{FrameReport, Series, Span, Stream},
 };
 
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
@@ -29,14 +29,14 @@ pub(crate) struct Selection {
 }
 
 impl Selection {
-    fn sample(self, report: &FrameReport) -> Option<(&Stream, &Span)> {
+    fn sample(self, report: &FrameReport) -> Option<(&Stream, &Series, &Span)> {
         let stream = report.streams.get(self.stream)?;
         let series = if self.display {
             &stream.display
         } else {
             &stream.present
         };
-        Some((stream, series.spans.get(self.span)?))
+        Some((stream, series, series.spans.get(self.span)?))
     }
 }
 
@@ -46,6 +46,13 @@ pub(crate) struct Baseline {
     pub(crate) target: String,
     pub(crate) span: Span,
     pub(crate) labeled: bool,
+    pub(crate) unidentified: usize,
+    pub(crate) spans: usize,
+    pub(crate) invalid: usize,
+    pub(crate) resets: usize,
+    pub(crate) missing_display: usize,
+    pub(crate) generated: usize,
+    pub(crate) unknown: usize,
     application: String,
     runtime: String,
 }
@@ -68,13 +75,20 @@ pub(crate) fn target_label(s: &Stream) -> String {
 
 impl Baseline {
     pub(crate) fn pin(file: &str, report: &FrameReport, source: Selection) -> Option<Self> {
-        let (stream, span) = source.sample(report)?;
+        let (stream, series, span) = source.sample(report)?;
         Some(Self {
             source,
             file: file.to_owned(),
             target: target_label(stream),
             span: span.clone(),
             labeled: report.labeled,
+            unidentified: report.unidentified,
+            spans: series.spans.len(),
+            invalid: series.invalid,
+            resets: series.resets,
+            missing_display: stream.missing_display,
+            generated: stream.generated,
+            unknown: stream.unknown,
             application: stream.application.clone(),
             runtime: stream.runtime.clone(),
         })
@@ -86,7 +100,7 @@ impl Baseline {
         report: &FrameReport,
         selected: Selection,
     ) -> Option<Comparison> {
-        let (stream, _) = selected.sample(report)?;
+        let (stream, _, _) = selected.sample(report)?;
         if selected == self.source {
             return None;
         }

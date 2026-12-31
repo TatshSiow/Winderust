@@ -148,7 +148,10 @@ impl Editor {
                         if self.error.is_some() || self.job.pending() {
                             ui.text(t!("frame_report.previous")).muted();
                         }
-                        self.comparison.baseline(ui);
+                        let selected = loaded
+                            .target
+                            .map(|i| loaded.selection(self.import_number, i));
+                        self.comparison.baseline(ui, selected);
                         loaded.view(
                             ui,
                             self.import_number,
@@ -179,6 +182,15 @@ struct Loaded {
 }
 
 impl Loaded {
+    fn selection(&self, import: u64, stream: usize) -> Selection {
+        Selection {
+            import,
+            stream,
+            display: self.display,
+            span: self.span,
+        }
+    }
+
     fn new(file: String, report: FrameReport) -> Self {
         let target = (report.streams.len() == 1).then_some(0);
         let mut targets = vec![(None, "—".into())];
@@ -251,12 +263,7 @@ impl Loaded {
             setting_select(ui, "frame_report.span", &mut self.span, &options);
         }
         if let Some(span) = series.spans.get(self.span) {
-            let selection = Selection {
-                import,
-                stream: i,
-                display: self.display,
-                span: self.span,
-            };
+            let selection = self.selection(import, i);
             if ready {
                 comparison.controls(ui, self, selection);
             }
@@ -266,9 +273,6 @@ impl Loaded {
                 summary(ui, span, self.budget);
             }
             timeline::view(ui, span, BUDGET_FPS[self.budget]);
-            if span.count < 1000 {
-                ui.text(t!("frame_report.short")).text_sm().muted();
-            }
         } else {
             ui.text(t!("frame_report.empty"));
         }
@@ -313,6 +317,9 @@ fn window(ui: &mut Ui<'_>, s: &Span) {
         elapsed = num(s.elapsed_ms)
     ))
     .font_semibold();
+    if s.count < 1000 {
+        ui.text(t!("frame_report.short")).text_sm().w_fill().muted();
+    }
 }
 
 fn budget_picker(ui: &mut Ui<'_>, budget: &mut usize) {
@@ -495,7 +502,10 @@ mod tests {
             let (sender, receiver) = mpsc::channel();
             h.app.job = Job::from_receiver(receiver);
             h.app.cancel = Some(Arc::new(AtomicBool::new(false)));
-            assert!(sender.send(Ok(Ok(loaded("a.csv", 1)))).is_ok());
+            let mut first = loaded("a.csv", 1);
+            first.report.unidentified = 2;
+            first.report.streams[0].present.invalid = 3;
+            assert!(sender.send(Ok(Ok(first))).is_ok());
             h.frame();
             let summary = t!(
                 "frame_report.mean",
@@ -538,15 +548,31 @@ mod tests {
             let mut next = loaded("a.csv", 1);
             let span = &mut next.report.streams[0].present.spans[0];
             span.fps = 80.0;
-            span.elapsed_ms = 1250.0;
-            span.end_ms = 1250.0;
-            span.peaks_ms.fill(12.5);
+            span.count = 1_000;
+            span.elapsed_ms = 12_500.0;
+            span.end_ms = span.elapsed_ms;
+            span.low_1 = Some(80.0);
+            span.low_01 = Some(80.0);
+            span.peaks_ms = vec![12.5; 112].into_boxed_slice();
             let (sender, receiver) = mpsc::channel();
             h.app.job = Job::from_receiver(receiver);
             h.app.cancel = Some(Arc::new(AtomicBool::new(false)));
             assert!(sender.send(Ok(Ok(next))).is_ok());
             h.frame();
             assert_eq!(h.app.import_number, 2);
+            let warnings = [
+                t!("frame_report.short"),
+                t!("frame_report.unidentified", count = 2),
+                t!(
+                    "frame_report.continuity",
+                    spans = 1,
+                    invalid = 3,
+                    resets = 0
+                ),
+            ];
+            for warning in &warnings {
+                h.get(Role::Label, warning);
+            }
             assert!(h.find(Role::Button, &compare).is_some());
             assert!(h
                 .find(Role::Label, &t!("frame_report.difference"))
@@ -579,6 +605,9 @@ mod tests {
             }
             h.click(Role::Button, &clear);
             h.frame();
+            for warning in &warnings {
+                assert!(h.find(Role::Label, warning).is_none());
+            }
             assert!(h.find(Role::Button, &t!("frame_report.pin")).is_some());
         });
     }
