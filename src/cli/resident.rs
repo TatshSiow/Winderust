@@ -101,9 +101,13 @@ fn valid_response(query: &Query, result: &Value) -> bool {
     }
     let Query::Explain { pid } = query else {
         let status = &result["status"];
-        return outcome == "ok"
-            && status.get("observed_age_ms") == Some(&Value::Null)
-            && StatusReport::deserialize(status).is_ok();
+        if outcome != "ok" || status.get("observed_age_ms") != Some(&Value::Null) {
+            return false;
+        }
+        // Serde also accepts positional structs and omitted optional fields on input.
+        return StatusReport::deserialize(status)
+            .and_then(serde_json::to_value)
+            .is_ok_and(|published| published == *status);
     };
     let process = &result["process"];
     if process["pid"] != pid.get()
