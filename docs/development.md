@@ -143,9 +143,14 @@ elevation or starts the workspace.
   evidence. The creation time is a decimal string in 100 ns units. Conflicting
   generations are ambiguous. An absent PID or more than 256 restraint rows
   leaves the result unknown. Other controllers and rule names are outside this view.
-- `generation` identifies the published snapshot. `observed_age_ms: null` means its
-  source observations have no common timestamp. The process may already have
-  exited. Neither query samples Windows process state or authorizes an action.
+- `generation` identifies the published feature snapshot. Read the current
+  `worker_accepting_work`, `automation_enabled` and `worker_error_pending` flags
+  on each reply. They can change without a new snapshot. A null `observed_age_ms`
+  means the observations have no common timestamp. The process may already
+  have exited. Neither query samples Windows process state or authorizes an action.
+- After intake closes, even a reader that connected earlier receives only an
+  unavailable outcome if the listener can still reply. A closed pipe may leave
+  stdout empty.
 
 Inspect the exit code before using a result. Codes 3, 4, 5 and 6 mean unavailable,
 denied, conflicting evidence and busy or timed out respectively. Errors before
