@@ -10,10 +10,14 @@ use crate::{
         ExecutableIdentity, ExecutableSelector, InstanceLimitsRule, InstanceLimitsSettings,
         Settings,
     },
-    process_values::instance_limits::{CountObservation, PathCounts},
+    process_values::instance_limits::{
+        CountObservation, Incident, Installation, InstanceLimitsStatus, Notification, PathCounts,
+        SampleCount, MAX_SAMPLE_AGE,
+    },
 };
 
-const MAX_SAMPLE_AGE: Duration = Duration::from_secs(3);
+/// Bound presentation independently of qualification and notification processing.
+const MAX_STATUS_ROWS: usize = 128;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum InstanceLimitsEvent {
@@ -27,6 +31,7 @@ pub(crate) struct PathEvent {
     pub(crate) event: InstanceLimitsEvent,
     pub(crate) path: String,
     pub(crate) count: u32,
+    pub(crate) status_row: Option<usize>,
 }
 
 pub(crate) fn instance_limits_required(settings: &Settings) -> bool {
@@ -308,6 +313,7 @@ struct RuleState {
     recovery_since: Option<Instant>,
     incident: bool,
     notification_attempted: bool,
+    notification_result: Option<bool>,
     last_error: Option<String>,
 }
 
@@ -442,7 +448,7 @@ impl InstanceLimitsPolicy {
         identity: &impl ExecutableIdentity,
     ) -> Vec<PathEvent> {
         let resolved = self.resolve_counts(counts, identity);
-        self.commit_counts(resolved, now, windows_notifications)
+        self.commit_counts(resolved, now, windows_notifications, None)
     }
 
     pub(crate) fn resolve_counts<'a>(
@@ -478,6 +484,7 @@ impl InstanceLimitsPolicy {
         resolved: ResolvedCounts<'_>,
         now: Instant,
         windows_notifications: bool,
+        mut status: Option<&mut InstanceLimitsStatus>,
     ) -> Vec<PathEvent> {
         if !self.enabled {
             return Vec::new();
@@ -507,6 +514,7 @@ impl InstanceLimitsPolicy {
             if states.is_empty() && counts.absent != CountObservation::Complete(0) {
                 states.push((rule.selector.value().to_owned(), RuleState::default()));
             }
+            let mut represented = false;
             let mut slot = 0;
             states.retain_mut(|(path, state)| {
                 let sample = if samples.is_empty() && slot < counts.present.len() {
@@ -527,26 +535,129 @@ impl InstanceLimitsPolicy {
                         &counts.absent
                     }
                 };
-                events.extend(
-                    state
-                        .observe(rule, index, notify, count, now)
-                        .into_iter()
-                        .map(|event| PathEvent {
-                            event,
-                            path: path.clone(),
-                            count: count.lower_bound(),
-                        }),
-                );
+                let fresh = status.is_some() && state.is_fresh(now);
+                let transitions = state.observe(rule, index, notify, count, now);
+                let status_row = status.as_deref_mut().and_then(|status| {
+                    let recovered = transitions.contains(&InstanceLimitsEvent::Recovered(index));
+                    // A departed installation without an open or just-resolved incident
+                    // must not obscure the remaining installations with a phantom zero.
+                    if !matches!(sample, PathSample::Observed(_)) && !state.incident && !recovered {
+                        return None;
+                    }
+                    represented = true;
+                    let installation = match sample {
+                        PathSample::Observed(i) if count.lower_bound() > 0 => {
+                            Some(counts.present[i].0.as_str())
+                        }
+                        _ if state.incident || recovered => Some(path.as_str()),
+                        _ => None,
+                    };
+                    let count = (fresh && rule.max_instances > 0).then_some(count);
+                    state.report(status, rule, installation, count, notify, recovered)
+                });
+                events.extend(transitions.into_iter().map(|event| PathEvent {
+                    event,
+                    path: path.clone(),
+                    count: count.lower_bound(),
+                    status_row,
+                }));
                 matches!(sample, PathSample::Observed(_))
                     || state.incident
                     || state.last_error.is_some()
             });
+            if let Some(status) = status.as_deref_mut().filter(|_| !represented) {
+                RuleState::default().report(
+                    status,
+                    rule,
+                    None,
+                    Some(&counts.absent),
+                    notify,
+                    false,
+                );
+            }
         }
         events
+    }
+
+    /// Called synchronously for a reserved attempt. The path is the policy's own
+    /// installation key, not a new filesystem comparison or a new authorization.
+    pub(crate) fn record_delivery(&mut self, rule: usize, path: &str, accepted: bool) {
+        if let Some((_, state)) = self.rules[rule].iter_mut().find(|(key, _)| key == path) {
+            state.notification_result = Some(accepted);
+        }
     }
 }
 
 impl RuleState {
+    fn report(
+        &self,
+        status: &mut InstanceLimitsStatus,
+        rule: &InstanceLimitsRule,
+        path: Option<&str>,
+        count: Option<&CountObservation>,
+        notify: bool,
+        recovered: bool,
+    ) -> Option<usize> {
+        let index = status.rows.len();
+        if index == MAX_STATUS_ROWS {
+            status.omitted += 1;
+            return None;
+        }
+        let excess = count.is_some_and(|count| count.lower_bound() > rule.max_instances);
+        let count = match count {
+            Some(CountObservation::Complete(n)) => SampleCount::Exact(*n),
+            Some(
+                CountObservation::UnresolvedAliases(n)
+                | CountObservation::Incomplete {
+                    known_lower_bound: n,
+                    ..
+                },
+            ) => SampleCount::AtLeast(*n),
+            Some(CountObservation::Conflict) => SampleCount::Conflict,
+            Some(CountObservation::Unavailable { .. }) | None => SampleCount::Unavailable,
+        };
+        let incident = if recovered {
+            Incident::Recovered
+        } else if self.incident {
+            if self.recovery_since.is_some() {
+                Incident::Recovering
+            } else if excess {
+                Incident::Excess
+            } else {
+                Incident::Unresolved
+            }
+        } else if self.excess_since.is_some() {
+            Incident::Qualifying
+        } else if matches!(count, SampleCount::Exact(_)) {
+            Incident::Within
+        } else {
+            Incident::Unknown
+        };
+        let notification =
+            if self.notification_attempted || (recovered && self.notification_result.is_some()) {
+                match self.notification_result {
+                    Some(true) => Notification::Accepted,
+                    Some(false) => Notification::Failed,
+                    None => Notification::Attempted,
+                }
+            } else if !notify || !rule.notify {
+                Notification::Off
+            } else if self.notification_since.is_some() {
+                Notification::Qualifying
+            } else {
+                Notification::None
+            };
+        status.rows.push(Installation {
+            rule: rule.selector.value().to_owned(),
+            path: path.map(str::to_owned),
+            maximum: rule.max_instances,
+            count,
+            incident,
+            notification,
+        });
+        Some(index)
+    }
+
     fn is_fresh(&self, now: Instant) -> bool {
         self.sampled_at.is_none_or(|previous| now > previous)
     }
@@ -604,6 +715,7 @@ impl RuleState {
             self.recovery_since = None;
             if !self.incident && qualifying_sample(&mut self.excess_since, now) {
                 self.incident = true;
+                self.notification_result = None;
                 events.push(InstanceLimitsEvent::Excess(index));
             }
             if notify
@@ -613,6 +725,7 @@ impl RuleState {
                 && self.incident
             {
                 self.notification_attempted = true;
+                self.notification_result = None;
                 events.push(InstanceLimitsEvent::Notify(index));
             }
         } else {

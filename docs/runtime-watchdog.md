@@ -109,6 +109,11 @@
   notification attempt.
 - Action Log records excess as monitoring-only Skipped, complete recovery, changed observation failures and
   notification results. It contains no raw SID or logon keys.
+- While Status is open, the worker projects the next accepted batch and notification results into a read-only
+  snapshot. The view shows up to 128 rows with an omitted count. It measures age from the start of collection,
+  marks samples older than three seconds stale and distinguishes current from last verified installations.
+  A watcher gap, suspend, session change or settings update invalidates the view. Closing it or parking in the
+  tray stops projection. Opening Status never triggers a scan, a worker start or a change in sampling cadence.
 
 ## Resource Thresholds
 
