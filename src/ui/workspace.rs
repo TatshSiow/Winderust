@@ -960,7 +960,7 @@ impl Workspace {
                         self.status.watchdog(),
                     ),
                     Page::SettingsHome if self.page == Page::ExperimentalFeatures => {
-                        settings_pages::experimental(
+                        self.settings_pages.experimental(
                             ui,
                             &mut self.settings,
                             &mut self.interrupt_timing,
