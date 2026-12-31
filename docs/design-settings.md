@@ -237,8 +237,10 @@ help beside navigation. Omit power selectors for shared settings.
   help inline. Status opens a read-only view of the last accepted sample. Show each rule and verified installation,
   user/session scope, limit, count or lower bound, age, watcher coverage, qualification and notification outcome.
   Label historical paths and stale samples. Keep incidents and notification outcomes in the Action Log.
-  Set a preview grace period in seconds and choose **Preview only** for one verified installation of a saved rule.
-  The simulation is off by default. Stop preview or close Status to discard it. It never edits the rule.
+  Set the preview grace period in the rule editor. Save the rule, then choose **Preview only** for one
+  verified installation in Status. Status shows the saved duration beside each eligible installation.
+  Override it for the current dialog to try a different value without editing the rule. Close Status to
+  discard the override and stop the simulation.
 
 ### Resource Thresholds
 

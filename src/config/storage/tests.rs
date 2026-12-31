@@ -282,12 +282,13 @@ fn instance_limits_validation_guards_persistence_without_overwriting_files() {
         std::process::id()
     ));
     fs::write(&path, "original settings").unwrap();
-    for invalid in 0..3 {
+    for invalid in 0..4 {
         let mut settings = Settings::default();
         let mut rule = crate::config::InstanceLimitsRule::new(r"C:\Apps\app.exe".into());
         match invalid {
             0 => rule.max_instances = 0,
             1 => rule.selector = "relative.exe".into(),
+            2 => rule.preview_grace_seconds = 0,
             _ => settings.instance_limits.rules.push(rule.clone()),
         }
         settings.instance_limits.rules.push(rule);
