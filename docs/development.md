@@ -211,6 +211,17 @@ in the test shell to fail on any such skip. Use `-- --show-output` and verify al
 16 distinct scenario and exit combinations in each Windows suite. A missing
 marker means that native case has no confirmed result.
 
+Check the two additional `recovery-soft-pair` lines separately, one for `KillParent`
+and one for `KillHelper`. To rerun just these checks, use
+`cargo test --locked --features recovery-smoke --test recovery_smoke owned_cpu_set_pair -- --show-output`.
+Each case selects two unallocated CPU Sets different from the starting list and
+prefers processors in different groups. `VerifiedDistinctGroups` proves two groups
+were represented in the requested and observed process defaults. `VerifiedSingleGroup`
+proves a pair within one group only. `SkippedUnsupported` means no changed pair was
+available and also fails strict certification. Require both distinct-group results
+on suitable hardware before crediting cross-group recovery. These checks do not
+measure where individual threads actually ran.
+
 The helper accepts journal entries for the exact identity of a disposable
 `System32\ping.exe` process. The priority scenarios admit Normal, Below Normal,
 and Idle. The CPU Sets scenario admits a clear from the captured singleton baseline.
