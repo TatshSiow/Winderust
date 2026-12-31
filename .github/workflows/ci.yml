@@ -66,6 +66,12 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --locked
 
+      - name: Verify elevated workspace queries on CLI changes
+        run: |
+          $changed = git diff --name-only HEAD^ HEAD -- src/cli.rs src/cli src/main.rs src/backend/privilege.rs src/platform/windows/cli_identity.rs src/runtime/automation/reports.rs src/runtime/automation/reports scripts/check_cli_session.ps1
+          if ($LASTEXITCODE) { throw 'Cannot determine CLI changes.' }
+          if ($changed) { .\scripts\check_cli_session.ps1 }
+
       - name: Capture session and visibility diagnostics
         run: .\scripts\architecture\observations.ps1
 
