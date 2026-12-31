@@ -68,6 +68,20 @@ pub(crate) struct InterruptTimingReport {
     pub(crate) timeline: [InterruptTimingSecond; CAPTURE_SECONDS],
 }
 
+impl InterruptTimingReport {
+    pub(crate) fn incomplete(&self) -> bool {
+        self.events_lost != 0 || self.buffers_lost != 0 || self.invalid_intervals != 0
+    }
+}
+
+pub(crate) struct TimingComparison {
+    pub(crate) previous: [f64; 3],
+    pub(crate) latest: [f64; 3],
+    pub(crate) change: Option<[f64; 3]>,
+    pub(crate) excluded_boundaries: bool,
+    pub(crate) missing_attribution: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 pub(crate) enum InterruptTimingError {
     #[error("Windows denied access to the interrupt timing session.")]

@@ -11,6 +11,7 @@ mod backend;
 #[cfg(feature = "runtime-benchmark")]
 mod benchmark;
 mod bottleneck_classifier;
+mod cli;
 mod config;
 mod control;
 mod cpu;
@@ -119,6 +120,9 @@ fn report_effective_mode_unregister_error(code: u32) {
 }
 
 fn main() -> std::process::ExitCode {
+    if let Some(status) = cli::run_if_requested() {
+        return status;
+    }
     run();
     if backend::diagnostics::shutdown_warnings_confirmed() {
         std::process::ExitCode::SUCCESS
@@ -675,6 +679,7 @@ mod tests {
             "fn main()",
             "struct SingleInstanceRestoreEvent",
             &[
+                "cli::run_if_requested",
                 "interrupt_timing::run_worker_if_requested",
                 "recovery_smoke_driver::run_if_requested",
                 "run_watchdog_if_requested",
