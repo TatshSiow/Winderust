@@ -17,8 +17,28 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../target/debug/winderust.exe')
 New-Item -ItemType HardLink -Path $other -Target $image | Out-Null
 
 function Invoke-ResidentQuery([string]$Path, [string]$Arguments) {
-    $info = [Diagnostics.ProcessStartInfo]::new($Path, "cli $Arguments --json")
+    Invoke-CliProcess ([Diagnostics.ProcessStartInfo]::new($Path, "cli $Arguments --json"))
+}
+
+function Invoke-AutomationExample([scriptblock]$Example) {
+    # The GUI binary needs a pipeline for PowerShell to wait and capture its exit code.
+    $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+    $info.WorkingDirectory = $directory.FullName
+    foreach ($arg in '-NoProfile', '-NonInteractive', '-Command', "$Example; exit `$LASTEXITCODE") {
+        $info.ArgumentList.Add($arg)
+    }
+    Invoke-CliProcess $info
+}
+
+function Invoke-BatchStatus {
+    $info = [Diagnostics.ProcessStartInfo]::new($env:ComSpec, '/d /c status.cmd')
+    $info.WorkingDirectory = $directory.FullName
+    Invoke-CliProcess $info
+}
+
+function Invoke-CliProcess([Diagnostics.ProcessStartInfo]$Info) {
     $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
     $reader = [Diagnostics.Process]::Start($info)
@@ -26,8 +46,8 @@ function Invoke-ResidentQuery([string]$Path, [string]$Arguments) {
         $output = $reader.StandardOutput.ReadToEndAsync()
         $errors = $reader.StandardError.ReadToEndAsync()
         if (!$reader.WaitForExit(6000)) {
-            $reader.Kill()
-            throw "Query stalled: $Arguments"
+            $reader.Kill($true)
+            throw "Query stalled: $($info.FileName)"
         }
         if (!$output.Wait(2000) -or !$errors.Wait(2000)) { throw 'Incomplete redirected streams.' }
         [pscustomobject]@{ Code = $reader.ExitCode; Text = $output.Result; Error = $errors.Result }
@@ -55,6 +75,14 @@ function Assert-OfflineCapabilities {
         ($caps.observed_claims -join '|') -cne 'app_suspension|adaptive_restraint' -or
         $caps.max_restraint_rows -ne 256 -or $caps.mutations -ne $false) {
         throw 'Unexpected read-only CLI capabilities.'
+    }
+    $help = Invoke-AutomationExample { & .\winderust.exe cli help | Out-String }
+    $version = Invoke-AutomationExample { & .\winderust.exe cli version | Out-String }
+    $preview = Invoke-AutomationExample { & .\winderust.exe cli capabilities --json | Out-String }
+    if ($help.Code -ne 0 -or $help.Error -or !$help.Text.Contains('winderust.exe cli status --json') -or
+        $version.Code -ne 0 -or $version.Error -or $version.Text.Trim() -cne "Winderust $($product.version)" -or
+        $preview.Code -ne 0 -or $preview.Error -or $preview.Text.Trim() -cne $result.Text.Trim()) {
+        throw 'PowerShell did not capture the offline Automation examples.'
     }
     if (Get-Process -Name winderust -ErrorAction SilentlyContinue) { throw 'CLI started a workspace or helper.' }
 }
@@ -103,6 +131,17 @@ function Assert-EnabledQueries([Diagnostics.Process]$Workspace, [Diagnostics.Pro
         Start-Sleep -Milliseconds 150
     } while ([DateTime]::UtcNow -lt $deadline)
     Assert-IdleStatus $result
+    Assert-IdleStatus (Invoke-AutomationExample { & .\winderust.exe cli status --json | Out-String })
+    Assert-IdleStatus (Invoke-BatchStatus)
+    $invalid = Invoke-AutomationExample { & .\winderust.exe cli explain --pid 0 --json | Out-String }
+    if ($invalid.Code -ne 2 -or $invalid.Text.Trim() -or !$invalid.Error.Contains('invalid_input:')) {
+        throw 'PowerShell did not preserve the invalid-input exit code and error stream.'
+    }
+    $unknown = Invoke-AutomationExample { & .\winderust.exe cli explain --pid 4294967295 --json | Out-String }
+    $report = Read-PublishedView $unknown process unavailable
+    if ($unknown.Code -ne 3 -or $report.pid -ne 4294967295 -or $report.evidence.state -cne 'unavailable') {
+        throw 'PowerShell did not preserve the unavailable outcome and exit code.'
+    }
     $denied = Invoke-ResidentQuery $other status
     if ($denied.Code -ne 4 -or $denied.Text) { throw 'A different executable path must be denied.' }
     foreach ($value in '0', '00000000007', '4294967296', [char]0xFF17) {
@@ -147,6 +186,13 @@ $launch = @{ FilePath = $image; WorkingDirectory = $directory; WindowStyle = 'Hi
 $log = Join-Path $directory 'winderust-recovery.log'
 Assert-OfflineCapabilities
 Assert-ListenerAbsent
+Set-Content -LiteralPath (Join-Path $directory 'status.cmd') -Encoding ascii -Value @(
+    '@echo off', '.\winderust.exe cli status --json', 'exit /b %errorlevel%'
+)
+$absent = Invoke-BatchStatus
+if ($absent.Code -ne 3 -or $absent.Text -or $absent.Error -cnotmatch '^unavailable:') {
+    throw 'The batch caller did not wait for the unavailable status or preserve its exit code.'
+}
 foreach ($enabled in $true, $false) {
     # Reuse the same image and directory to catch persisted consent. Count only new log lines.
     $prior = if (Test-Path -LiteralPath $log) { @(Get-Content -LiteralPath $log).Count } else { 0 }
@@ -182,5 +228,6 @@ foreach ($enabled in $true, $false) {
     Assert-ListenerAbsent
     Assert-ListenerAbsent 'explain --pid 4294967295'
 }
+Write-Host 'cli-shell powershell=verified previews=5 exit-codes=0,2,3 cmd-batch=0,3'
 Write-Host 'cli-contract capabilities=offline pid=bounded age=unknown idle=confirmed helper=unchanged'
 Write-Host 'cli-workspace elevated=true status=ok other-image=denied explain=unavailable repeat=ok parent-loss=observed helper=exited endpoint=absent default=off second-launch=off'

@@ -137,6 +137,15 @@ elevation or starts the workspace.
 & .\winderust.exe cli explain --pid 1234 --json | Out-String
 ```
 
+For a batch caller, run these lines in a `.cmd` file from the Winderust
+directory. Redirect the batch file's stdout and stderr separately.
+
+```bat
+@echo off
+.\winderust.exe cli status --json
+exit /b %errorlevel%
+```
+
 - `status` returns selected automation counts, pause reasons and cleanup flags.
   Pending worker errors stay available to the workspace.
 - `explain` checks published App Suspension claims and Adaptive Engine restraint
@@ -167,11 +176,13 @@ A fresh connection must also be denied. The `cli-native` line records actual tok
 run leaves elevated coverage open. The fixture uses a test pipe and an idle
 runtime. The [hosted session check](../scripts/check_cli_session.ps1) also
 queries the default application binary in a fresh directory on a disposable,
-already elevated Windows runner. It checks offline capabilities before launch,
-invalid and unknown PIDs, denial from another image path and idle status
-before and after the queries. It verifies that the same recovery helper stays
-attached and that both queries are unavailable after parent loss and helper
-exit. It then restarts the same image without opt-in
+already elevated Windows runner. It runs all five Automation examples through
+PowerShell and checks output and exit codes 0, 2 and 3. The batch caller checks
+redirected status with and without a listener. The fixture also checks offline
+capabilities before launch, invalid and unknown PIDs, denial from another
+image path and idle status before and after the queries. The check verifies
+that the same helper stays attached and that both queries are unavailable
+after parent loss and helper exit. It then restarts the same image without opt-in
 and verifies that both queries remain unavailable, even after a second launch
 with the switch. Each workspace requires a new completion record for its own
 helper. The check never runs against an existing workspace.
