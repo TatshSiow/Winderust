@@ -115,6 +115,24 @@
   A watcher gap, suspend, session change or settings update invalidates the view. Closing it or parking in the
   tray stops projection. Opening Status never triggers a scan, a worker start or a change in sampling cadence.
 
+### Instance Limits preview
+
+- In Status, **Preview only** selects one installation of a saved rule for this dialog. Grace ranges from
+  1 to 3,600 seconds and starts with the next complete qualifying sample. Neither editing grace nor starting
+  or stopping the simulation saves settings, resets an incident, requests a scan or changes notification timing.
+- The existing count pass supplies up to 128 exact PID and creation-time pairs for that path. Control releases
+  handles as usual. [Preview policy](../src/features/watchdog/instance_limits/preview.rs) requires an exact count
+  above the limit, identical membership and a unique newest member. Incomplete or ambiguous evidence, a path
+  spelling difference, a foreground or unknown target, competing ownership, or a gap over three seconds clears
+  grace. A foreground change or queued command during publication keeps the selected installation
+  and restarts qualification. A fresh sample must begin after the deadline.
+- The foreground PID comes from the same automation cycle. Only the newest instance is considered. No older
+  process substitutes for it. Keep Running, Instance Balancing, pending or active controls and unavailable
+  suspension ownership conservatively block preview even when the managed process may be unrelated. The
+  preview also stops on watcher loss, suspend, session changes, settings revision changes or parking.
+- A displayed PID describes a past observation. No command, access right, recovery entry or process change
+  follows from it. This simulation cannot establish present liveness or predict Windows write access.
+
 ## Resource Thresholds
 
 ### Sampling and threshold qualification

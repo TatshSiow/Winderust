@@ -5,10 +5,13 @@ use crate::{
     config::{ExecutableIdentity, ExecutableSelector, ProcessGuardSettings},
     control::instance_limits::collect_counts,
     features::watchdog::instance_limits::{
-        enabled_selectors, ordered_counts, project_counts, PathEvent,
+        enabled_selectors, ordered_counts, preview, project_counts, PathEvent,
     },
     platform::windows::executable_identity::verified_executable_paths,
-    process_values::instance_limits::{InstanceLimitsStatus, Notification, PathCounts},
+    process_values::instance_limits::{
+        CountObservation, InstanceLimitsStatus, Notification, PathCounts, Preview, PreviewRequest,
+        MAX_PREVIEW_MEMBERS, MAX_SAMPLE_AGE,
+    },
     runtime::observations::ExecutableObservations,
 };
 use rust_i18n::t;
@@ -20,6 +23,60 @@ impl RuntimeHandle {
     /// schedules a refresh nor starts the worker.
     pub(crate) fn view_instance_limits(&self, visible: bool) {
         set_view(&self.shared, visible && !(self.is_hidden)());
+    }
+
+    pub(crate) fn preview_instance_limit(
+        &self,
+        shown: &InstanceLimitsStatus,
+        request: PreviewRequest,
+    ) -> bool {
+        !(self.is_hidden)() && request_preview(&self.shared, shown, request)
+    }
+}
+
+fn request_preview(
+    shared: &SharedAutomationState,
+    shown: &InstanceLimitsStatus,
+    request: PreviewRequest,
+) -> bool {
+    let mut state = shared.lock_state();
+    let Some(current) = state.status.instance_limits.as_deref() else {
+        return false;
+    };
+    if !std::ptr::eq(current, shown)
+        || !state.worker_accepting_work
+        || !sample_is_current(&state, &state.settings, true)
+        || shown.revisions != Some((state.runtime_revision, state.persisted_revision))
+    {
+        return false;
+    }
+    match request {
+        PreviewRequest::Start { row, grace_seconds } => {
+            if shown.preview.is_some() {
+                return false;
+            }
+            let Some(selection) = preview::start(shown, row, grace_seconds, Instant::now()) else {
+                return false;
+            };
+            let mut view = shown.clone();
+            view.preview = Some(Arc::new(selection));
+            state.status.instance_limits = Some(Arc::new(view));
+            bump_status_generation(shared, &mut state);
+        }
+        PreviewRequest::Stop => cancel_preview(shared, &mut state),
+    }
+    true
+}
+
+pub(super) fn cancel_preview(shared: &SharedAutomationState, state: &mut AutomationWorkerState) {
+    if let Some(view) = state
+        .status
+        .instance_limits
+        .as_mut()
+        .filter(|view| view.preview.is_some())
+    {
+        Arc::make_mut(view).preview = None;
+        bump_status_generation(shared, state);
     }
 }
 
@@ -49,10 +106,45 @@ pub(super) fn invalidate_view(shared: &SharedAutomationState, state: &mut Automa
 struct PendingView {
     previous: Arc<InstanceLimitsStatus>,
     sample: InstanceLimitsStatus,
+    preview_cycle: Option<Instant>,
 }
 
 impl PendingView {
-    fn publish(self, shared: &SharedAutomationState, settings: &Arc<Settings>) {
+    fn simulate(
+        &mut self,
+        selection: &Arc<Preview>,
+        start: Instant,
+        observations: &mut CycleObservations,
+        members: Vec<(u32, u64)>,
+        busy: bool,
+    ) {
+        if !self
+            .sample
+            .preview
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, selection))
+        {
+            return;
+        }
+        // Reuse only this cycle's foreground result. A change or slow cycle
+        // during delivery also prevents publishing the simulation.
+        let foreground = if busy {
+            None
+        } else {
+            observations.foreground_process_id()
+        };
+        self.preview_cycle = Some(start);
+        self.sample.preview = Some(Arc::new(preview::advance(
+            selection,
+            &self.sample,
+            members,
+            foreground,
+            busy,
+            Instant::now(),
+        )));
+    }
+
+    fn publish(mut self, shared: &SharedAutomationState, settings: &Arc<Settings>) {
         let mut state = shared.lock_state();
         // Notification delivery ran outside intake. A different view, watcher,
         // settings or session can supersede this sample during that time.
@@ -63,6 +155,20 @@ impl PendingView {
                 .as_ref()
                 .is_some_and(|previous| Arc::ptr_eq(previous, &self.previous))
         {
+            if self.sample.revisions != Some((state.runtime_revision, state.persisted_revision)) {
+                self.sample.preview = None;
+            } else if !state.process_control_commands.is_empty()
+                || state.pending_events.foreground_changed
+                || self
+                    .preview_cycle
+                    .is_none_or(|start| start.elapsed() > MAX_SAMPLE_AGE)
+            {
+                // Retain the selection, never carry a candidate across an interrupted pass.
+                self.sample.preview = self
+                    .sample
+                    .preview
+                    .map(|active| Arc::new(preview::waiting(Arc::clone(&active.target))));
+            }
             state.status.instance_limits = Some(Arc::new(self.sample));
             bump_status_generation(shared, &mut state);
         }
@@ -78,13 +184,54 @@ pub(super) fn record_settings_changes(state: &mut AutomationWorkerState, setting
 fn collect_selectors(
     selectors: &[&ExecutableSelector],
     guard: &ProcessGuardSettings,
-) -> Vec<PathCounts> {
-    collect_counts(selectors, guard)
+    selection: Option<&Preview>,
+) -> (Vec<PathCounts>, Vec<(u32, u64)>) {
+    let mut identities = Vec::new();
+    let counts = collect_counts(selectors, guard)
         .zip(selectors)
-        .map(|((total, paths), selector)| {
-            project_counts(selector, total, paths, &verified_executable_paths())
+        .map(|((total, members), selector)| {
+            let Some(active) = selection.filter(|p| p.target.rule == selector.value()) else {
+                return project_counts(
+                    selector,
+                    total,
+                    members.map(|m| m.0),
+                    &verified_executable_paths(),
+                );
+            };
+            preview_counts(
+                selector,
+                total,
+                members,
+                &active.target.path,
+                &mut identities,
+                &verified_executable_paths(),
+            )
         })
-        .collect()
+        .collect();
+    (counts, identities)
+}
+
+fn preview_counts(
+    selector: &ExecutableSelector,
+    total: CountObservation,
+    members: impl Iterator<Item = (String, u32, u64)>,
+    path: &str,
+    identities: &mut Vec<(u32, u64)>,
+    identity: &impl ExecutableIdentity,
+) -> PathCounts {
+    // Keep an exact spelling only. If grouping included any other spelling the
+    // verified count cannot match this list and Policy refuses the simulation.
+    let mut paths = members.map(|(observed, id, created)| {
+        if observed == path && identities.len() < MAX_PREVIEW_MEMBERS {
+            identities.push((id, created));
+        }
+        observed
+    });
+    if selector.exact_path().is_some() {
+        // Exact rules use the collector total and otherwise discard the iterator.
+        paths.by_ref().for_each(drop);
+    }
+    project_counts(selector, total, paths, identity)
 }
 
 impl RuntimeCore {
@@ -107,10 +254,13 @@ impl RuntimeCore {
                 .as_ref()
                 .map(|previous| PendingView {
                     previous: Arc::clone(previous),
+                    preview_cycle: None,
                     sample: InstanceLimitsStatus {
                         monitoring: true,
                         watcher_active,
                         sampled_at: Some(sampled_at),
+                        revisions: Some((state.runtime_revision, state.persisted_revision)),
+                        preview: previous.preview.clone(),
                         ..Default::default()
                     },
                 });
@@ -132,6 +282,7 @@ impl RuntimeCore {
         shared: &SharedAutomationState,
         settings: &Arc<Settings>,
         watcher_active: bool,
+        cycle: Option<(&Arc<Preview>, Instant, &mut CycleObservations)>,
     ) {
         if !instance_limits_required(settings) {
             return;
@@ -144,11 +295,15 @@ impl RuntimeCore {
         // Native queries use one fresh catalog and never hold the shared intake mutex.
         // Display age includes acquisition and alias resolution. Qualification still uses commit time.
         let sampled_at = Instant::now();
-        let observed = collect_selectors(&selectors, &settings.advanced.process_guard);
+        let (observed, members) = collect_selectors(
+            &selectors,
+            &settings.advanced.process_guard,
+            cycle.as_ref().map(|(preview, ..)| preview.as_ref()),
+        );
         #[cfg(test)]
         super::tests::idle_profile::record_scan(&observed);
         let counts = ordered_counts(&settings.instance_limits, selectors.len(), observed);
-        let (events, view) = self.accept_instance_limits_sample(
+        let (events, mut view) = self.accept_instance_limits_sample(
             shared,
             settings,
             watcher_active,
@@ -156,6 +311,10 @@ impl RuntimeCore {
             &counts,
             &verified_executable_paths(),
         );
+        if let (Some(view), Some((selection, start, observations))) = (&mut view, cycle) {
+            let busy = preview::competing_automation(settings) || self.preview_owner_busy();
+            view.simulate(selection, start, observations, members, busy);
+        }
         self.dispatch_instance_limits(shared, settings, events, view);
     }
 
@@ -260,7 +419,117 @@ fn sample_is_current(
 mod tests {
     use super::*;
     use crate::application::settings::RuntimeSettingsSnapshot;
-    use crate::process_values::instance_limits::CountObservation;
+
+    #[test]
+    fn instance_limits_preview_keeps_the_incident_and_rejects_stale_selection_and_delivery() {
+        use crate::{
+            config::{InstanceLimitsRule, TestIdentity},
+            process_values::instance_limits::{Incident, PreviewOutcome},
+        };
+        let path = r"C:\Games\app.exe";
+        let mut settings = Settings::default();
+        settings.general.enabled = true;
+        settings.instance_limits.enabled = true;
+        settings
+            .instance_limits
+            .rules
+            .push(InstanceLimitsRule::new(path.into()));
+        let mut shared = super::super::tests::shared_automation_state(settings);
+        shared.lock_state().worker_accepting_work = true;
+        shared.notify = |_, _, _| Ok(());
+        let settings = Arc::clone(&shared.lock_state().settings);
+        let mut runner = RuntimeCore::default();
+        runner.instance_limits.sync(&settings.instance_limits, true);
+        let mut ids = Vec::new();
+        let counts = [preview_counts(
+            &settings.instance_limits.rules[0].selector,
+            CountObservation::Complete(2),
+            [(path.into(), 3, 10), (path.into(), 4, 20)].into_iter(),
+            path,
+            &mut ids,
+            &TestIdentity,
+        )];
+        assert_eq!(ids, [(3, 10), (4, 20)]);
+        runner.instance_limits.observe_groups(
+            &counts,
+            Instant::now() - Duration::from_secs(1),
+            true,
+            &TestIdentity,
+        );
+        let accept = |runner: &mut RuntimeCore| {
+            runner.accept_instance_limits_sample(
+                &shared,
+                &settings,
+                true,
+                Instant::now(),
+                &counts,
+                &TestIdentity,
+            )
+        };
+        let snapshot = || shared.lock_state().status.instance_limits.clone().unwrap();
+        set_view(&shared, true);
+        let (events, view) = accept(&mut runner);
+        runner.dispatch_instance_limits(&shared, &settings, events, view);
+        let shown = snapshot();
+        assert_eq!(shown.rows[0].incident, Incident::Excess);
+        let start = PreviewRequest::Start {
+            row: 0,
+            grace_seconds: 1,
+        };
+        assert!(request_preview(&shared, &shown, start));
+        assert!(!request_preview(&shared, &shown, PreviewRequest::Stop));
+        let active = snapshot();
+        assert_eq!(shown.rows, active.rows);
+        assert_eq!(shown.sampled_at, active.sampled_at);
+        assert_eq!(shared.lock_state().change_generation, 0);
+        let (events, view) = accept(&mut runner);
+        assert!(events.is_empty());
+        let mut view = view.unwrap();
+        let mut cycle = CycleObservations::default().with_foreground_source(|| Some(4));
+        view.simulate(
+            active.preview.as_ref().unwrap(),
+            Instant::now(),
+            &mut cycle,
+            ids.clone(),
+            false,
+        );
+        view.publish(&shared, &settings);
+        let latest = snapshot();
+        assert_eq!(
+            latest.preview.as_ref().unwrap().outcome,
+            PreviewOutcome::Foreground
+        );
+        assert_eq!(latest.rows, shown.rows);
+        let (_, pending) = accept(&mut runner);
+        let mut pending = pending.unwrap();
+        let mut cycle = CycleObservations::default().with_foreground_source(|| Some(5));
+        let active = latest.preview.as_ref().unwrap();
+        pending.simulate(active, Instant::now(), &mut cycle, ids, false);
+        assert!(pending.sample.preview.as_ref().unwrap().history.is_some());
+        shared.lock_state().pending_events.foreground_changed = true;
+        pending.publish(&shared, &settings);
+        shared.lock_state().pending_events.foreground_changed = false;
+        let interrupted = snapshot();
+        let waiting = interrupted.preview.as_ref().unwrap();
+        assert_eq!(waiting.outcome, PreviewOutcome::Waiting);
+        assert!(waiting.history.is_none());
+        assert!(Arc::ptr_eq(&active.target, &waiting.target));
+        assert!(request_preview(&shared, &interrupted, PreviewRequest::Stop));
+        let stopped = snapshot();
+        assert!(stopped.preview.is_none());
+        assert_eq!(stopped.rows, shown.rows);
+        shared.lock_state().persisted_revision = SettingsRevision::initial().next();
+        assert!(!request_preview(&shared, &stopped, start));
+        let (events, view) = accept(&mut runner);
+        assert!(events.is_empty());
+        runner.dispatch_instance_limits(&shared, &settings, events, view);
+        assert!(request_preview(&shared, &snapshot(), start));
+        let (_, late) = accept(&mut runner);
+        notify_windows_event(&shared, WindowsAutomationEvent::SuspendResume);
+        late.unwrap().publish(&shared, &settings);
+        assert!(snapshot().preview.is_none());
+        assert!(snapshot().sampled_at.is_none());
+    }
 
     #[test]
     fn instance_limits_status_uses_accepted_batches_and_keeps_delivery_during_uncertainty() {
@@ -641,7 +910,7 @@ mod tests {
         let start = Instant::now();
         let excess = [CountObservation::Complete(2)];
         assert!(runner.instance_limits.observe(&excess, start).is_empty());
-        runner.run_instance_limits_update(&runtime.shared, &settings, false);
+        runner.run_instance_limits_update(&runtime.shared, &settings, false, None);
         assert!(runner
             .instance_limits
             .observe(&excess, start + Duration::from_secs(1))

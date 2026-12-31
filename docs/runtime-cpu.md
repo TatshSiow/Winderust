@@ -76,7 +76,12 @@ rechecks the request against current Windows state before a handoff.
 | [Instance Balancing](#instance-balancing-eligibility-and-pools) | Single group 0, whole eligible cores across the cohort. | No partial shares or fallback pool. |
 | [Interrupt Timing](#interrupt-timing) per-CPU breakdown | Verified single group with contiguous processor numbers at both ends of capture. | Omit per-CPU attribution rather than guessing group identity. |
 
-The picker identifies processors by group and number. The CPU load reader supplies an indexed
+The picker identifies processors by group and number. On multi-group systems, opening a valid
+CPU Sets (Soft) preset preview reads the [system mappings](windows-cpu.md#cpu-sets-soft-and-processor-affinity-hard)
+once. It reports missing or ambiguous mappings and counts allocated Sets when every member maps.
+The preview cannot establish target access. The coordinator resolves IDs independently at handoff.
+
+The CPU load reader supplies an indexed
 vector without group labels. Load attribution on sparse and multi-group layouts still needs
 independent verification, as do ID changes, handoff and restoration on physical multi-group hardware.
 
