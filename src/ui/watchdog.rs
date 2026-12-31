@@ -39,6 +39,7 @@ use crate::{
     },
     memory_trim_values::{MemoryTrimSnapshot, MemoryTrimStatus},
     memory_units::capacity_label,
+    process_values::instance_limits::MAX_PREVIEW_SECONDS,
     process_values::sleep_prevention::{
         SleepPreventionSnapshot, TemporarySleepPrevention, TemporarySleepPreventionDuration,
     },
@@ -1173,7 +1174,7 @@ impl Editor {
             let (save, finished) = stateful_dialog(ui, dialog, title, |ui, open| {
                 rule_target(ui, &rule.selector);
                 let target = rule.selector.clone();
-                let height = index.is_none().then_some(144.0);
+                let height = index.is_none().then_some(184.0);
                 let valid = details.view(ui, open, &target, height, |ui| {
                     let mut maximum = u64::from(rule.max_instances);
                     numbers.uint(
@@ -1184,8 +1185,26 @@ impl Editor {
                         "",
                     );
                     rule.max_instances = maximum as u32;
-                    let valid = !numbers.0.contains_key("instance_limits.maximum")
-                        && rule.validate(&executable_identity()).is_ok();
+                    numbers.uint(
+                        ui,
+                        (
+                            "instance_limits.preview_grace",
+                            Some("instance_limits.preview_grace_help"),
+                        ),
+                        &mut rule.preview_grace_seconds,
+                        1..=MAX_PREVIEW_SECONDS,
+                        "s",
+                    );
+                    if !numbers.0.is_empty() {
+                        // The field already explains its error. The draft still holds the last valid number.
+                        return false;
+                    }
+                    if !(1..=MAX_PREVIEW_SECONDS).contains(&rule.preview_grace_seconds) {
+                        ui.alert(t!("instance_limits.preview_invalid_grace"))
+                            .danger();
+                        return false;
+                    }
+                    let valid = rule.validate(&executable_identity()).is_ok();
                     if !valid {
                         ui.alert(t!("instance_limits.invalid")).danger();
                     }
@@ -1696,7 +1715,11 @@ mod tests {
     }
 
     #[test]
-    fn instance_limits_maximum_stages_only_confirmed_bounded_values() {
+    fn instance_limits_stages_only_confirmed_maximum_and_preview_grace_in_both_languages() {
+        crate::ui::test_both_languages(check_instance_limits_edits);
+    }
+
+    fn check_instance_limits_edits(language: crate::config::AppLanguage) {
         use cpui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
 
         struct Rules(Editor, SettingsEditor);
@@ -1716,7 +1739,10 @@ mod tests {
             InstanceLimitsRule::new(path.into()),
         ];
         let mut rules = Rules(Editor::default(), SettingsEditor::with_settings(settings));
-        let mut context = cpui::Context::new(cpui::Theme::dark());
+        let mut theme = cpui::Theme::dark();
+        theme.motion = 0.0;
+        let mut context = cpui::Context::new(theme);
+        context.set_locale(crate::ui::locale(language));
         let mut surface = cpui::Offscreen::new(840.0, 440.0, 1.0).expect("rule table surface");
         context.frame(&mut surface, &mut rules);
         let maximum = t!("instance_limits.maximum");
@@ -1727,7 +1753,7 @@ mod tests {
                 .nodes
                 .into_iter()
                 .find(|(_, node)| node.role() == role && node.label() == Some(label))
-                .expect("maximum quick edit control")
+                .expect("Instance Limits rule control")
         };
         let invoke = |context: &mut cpui::Context, role, label: &str, value: Option<&str>| {
             assert!(context.accessibility_action(ActionRequest {
@@ -1798,6 +1824,65 @@ mod tests {
             .into_iter()
             .any(|(_, node)| { node.role() == Role::Button && node.label() == Some(&trigger) }));
         assert!(!rules.1.has_unsaved_changes());
+
+        let grace = format!("{} (s)", t!("instance_limits.preview_grace"));
+        let edit = t!("common.edit");
+        let save = t!("common.save");
+        invoke(&mut context, Role::Button, &edit, None);
+        context.frame(&mut surface, &mut rules);
+        assert_eq!(
+            node(&context, Role::SpinButton, &grace).1.value(),
+            Some("10")
+        );
+        let limit = MAX_PREVIEW_SECONDS.to_string();
+        let error = t!(
+            "memory_trim.invalid_threshold",
+            setting = t!("instance_limits.preview_grace"),
+            maximum = MAX_PREVIEW_SECONDS
+        );
+        for (raw, display) in [("", ""), ("2x", ""), ("0", "1"), ("99999", limit.as_str())] {
+            invoke(&mut context, Role::SpinButton, &grace, Some(raw));
+            context.frame(&mut surface, &mut rules);
+            context.frame(&mut surface, &mut rules);
+            assert_eq!(
+                node(&context, Role::SpinButton, &grace)
+                    .1
+                    .value()
+                    .unwrap_or_default(),
+                display
+            );
+            assert_eq!(
+                node(&context, Role::Button, &save).1.is_disabled(),
+                display.is_empty()
+            );
+            let tree = context.accessibility();
+            let alerts = tree
+                .nodes
+                .iter()
+                .filter(|(_, item)| item.role() == Role::Alert)
+                .filter_map(|(_, item)| item.value());
+            assert!(alerts.eq(display.is_empty().then_some(error.as_ref())));
+            assert!(!rules.1.has_unsaved_changes());
+        }
+        invoke(&mut context, Role::Button, &t!("common.cancel"), None);
+        context.frame(&mut surface, &mut rules);
+        assert!(!rules.1.has_unsaved_changes());
+        invoke(&mut context, Role::Button, &edit, None);
+        context.frame(&mut surface, &mut rules);
+        assert_eq!(
+            node(&context, Role::SpinButton, &grace).1.value(),
+            Some("10")
+        );
+        let index = rules.0.limits_rule.as_ref().unwrap().index.unwrap();
+        invoke(&mut context, Role::SpinButton, &grace, Some("17"));
+        context.frame(&mut surface, &mut rules);
+        invoke(&mut context, Role::Button, &save, None);
+        context.frame(&mut surface, &mut rules);
+        let mut expected = rules.1.persisted().instance_limits.rules.clone();
+        assert_eq!(expected[index].preview_grace_seconds, 10);
+        expected[index].preview_grace_seconds = 17;
+        assert_eq!(rules.1.global().instance_limits.rules, expected);
+        assert!(rules.1.has_unsaved_changes());
     }
 
     #[test]

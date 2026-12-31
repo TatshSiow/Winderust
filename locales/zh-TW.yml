@@ -97,6 +97,11 @@ window:
 
 instance_limits:
   preview_grace: "預覽寬限時間"
+  preview_grace_help: "在「狀態」中顯示候選執行個體前，等待 1 至 3,600 秒。此設定僅影響預覽。"
+  preview_override: "在此對話方塊中覆寫已儲存的寬限時間"
+  preview_rule_grace: "已儲存的寬限時間 · %{seconds} 秒"
+  preview_custom_grace: "暫時寬限時間 · %{seconds} 秒"
+  preview_invalid_grace: "請輸入有效的寬限時間"
   start_preview: "僅預覽"
   preview_path: "預覽 %{path}"
   stop_preview: "停止預覽"
