@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 pub(crate) const MAX_SAMPLE_AGE: Duration = Duration::from_secs(3);
 
 /// Read-only projection of an accepted batch. Never a source of process authority.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct InstanceLimitsStatus {
     pub(crate) monitoring: bool,
     pub(crate) watcher_active: bool,
@@ -13,7 +13,7 @@ pub(crate) struct InstanceLimitsStatus {
     pub(crate) omitted: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Installation {
     pub(crate) rule: String,
     pub(crate) path: Option<String>,
