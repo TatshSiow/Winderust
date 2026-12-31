@@ -3,7 +3,7 @@ use crate::{
     config::CpuAllocationRule,
     control::process::{ProcessIdentity, ProcessRecoveryIntent},
     cpu_topology::{test_selection, test_topology},
-    platform::windows::cpu_allocation::CpuSetRecord,
+    platform::windows::cpu_set_inventory::CpuSetRecord,
 };
 use std::{cell::RefCell, rc::Rc};
 
