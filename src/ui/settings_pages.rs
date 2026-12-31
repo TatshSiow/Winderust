@@ -32,6 +32,7 @@ use crate::{
 };
 
 mod accent_picker;
+mod frame_report;
 mod shortcuts;
 mod updates;
 
@@ -44,6 +45,7 @@ const ACCENT_DIALOG: &str = "custom_accent";
 pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
     ui.is_dialog_open(REPLACE_DIALOG)
         || ui.is_dialog_open(ACCENT_DIALOG)
+        || ui.is_dialog_open(frame_report::DIALOG)
         || ui.is_dialog_open(ASSIGN_SHORTCUT_DIALOG)
 }
 
@@ -149,6 +151,7 @@ pub(super) struct Editor {
     pub(super) contrast_theme_active: bool,
     about_icons: Option<(Color, [Bitmap; 2])>,
     updates: updates::Updates,
+    frame_report: frame_report::Editor,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -196,6 +199,7 @@ impl Editor {
         let general = &settings.global().general;
         self.sync_appearance(ui, general);
         self.updates.poll(ui, general.update_channel);
+        self.frame_report.poll(ui);
     }
 
     pub(super) fn available_update(&self) -> Option<&update_checker::AvailableUpdate> {
@@ -809,14 +813,22 @@ impl Editor {
     }
 }
 
-pub(super) fn experimental(
-    ui: &mut Ui<'_>,
-    settings: &mut SettingsEditor,
-    interrupt_timing: &mut super::interrupt_timing::Editor,
-) {
-    settings_section(ui, &t!("settings.diagnostics"), |ui| {
-        interrupt_timing.view(ui);
-    });
+impl Editor {
+    pub(super) fn experimental(
+        &mut self,
+        ui: &mut Ui<'_>,
+        settings: &mut SettingsEditor,
+        interrupt_timing: &mut super::interrupt_timing::Editor,
+    ) {
+        settings_section(ui, &t!("settings.diagnostics"), |ui| {
+            interrupt_timing.view(ui);
+            self.frame_report.view(ui);
+        });
+        experimental_controls(ui, settings);
+    }
+}
+
+fn experimental_controls(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
     let mut values = settings.global().advanced.expose_all_priority_values;
     let mut visibility = settings.global().advanced.show_advanced_controls;
     settings_section(ui, &t!("settings.control_visibility"), |ui| {
@@ -1438,13 +1450,13 @@ fn accent_card_header_and_source_select_handle_clicks_independently() {
 fn process_guard_table_filters_scrolls_and_edits_the_draft() {
     use cpui::accesskit::{Action, ActionData, ActionRequest, Toggled, TreeId};
 
-    struct Fixture(SettingsEditor, crate::ui::interrupt_timing::Editor);
+    struct Fixture(SettingsEditor, crate::ui::interrupt_timing::Editor, Editor);
     impl cpui::App for Fixture {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             ui.scroll()
                 .w_fill()
                 .h_fill()
-                .children(|ui| experimental(ui, &mut self.0, &mut self.1));
+                .children(|ui| self.2.experimental(ui, &mut self.0, &mut self.1));
         }
     }
     fn node(
@@ -1492,6 +1504,7 @@ fn process_guard_table_filters_scrolls_and_edits_the_draft() {
         ] {
             let mut fixture = Fixture(
                 SettingsEditor::with_settings(crate::config::Settings::default()),
+                Default::default(),
                 Default::default(),
             );
             theme.motion = 0.0;
