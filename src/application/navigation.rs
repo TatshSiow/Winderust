@@ -182,6 +182,7 @@ pub enum Page {
     ByTime,
     ActionLog,
     WinderustBehaviour,
+    Automation,
     LanguageAndAppearance,
     KeyboardShortcuts,
     Notifications,
@@ -234,8 +235,9 @@ const WATCHDOG_PAGES: [Page; 6] = [
     Page::AppSuspension,
 ];
 const ACTION_LOG_PAGES: [Page; 1] = [Page::ActionLog];
-const SETTINGS_PAGES: [Page; 6] = [
+const SETTINGS_PAGES: [Page; 7] = [
     Page::WinderustBehaviour,
+    Page::Automation,
     Page::LanguageAndAppearance,
     Page::KeyboardShortcuts,
     Page::Notifications,
@@ -354,6 +356,7 @@ impl Page {
             Self::ByTime => t!("nav.by_time"),
             Self::ActionLog => t!("nav.action_log"),
             Self::WinderustBehaviour => t!("settings.winderust_behaviour"),
+            Self::Automation => t!("settings.automation"),
             Self::LanguageAndAppearance => t!("settings.language_and_appearance"),
             Self::KeyboardShortcuts => t!("settings.keyboard_shortcuts"),
             Self::Notifications => t!("settings.notifications"),
@@ -406,6 +409,7 @@ impl Page {
             Self::ActionLog => Self::ActionLog,
             Self::SettingsHome
             | Self::WinderustBehaviour
+            | Self::Automation
             | Self::LanguageAndAppearance
             | Self::KeyboardShortcuts
             | Self::Notifications
@@ -472,6 +476,11 @@ pub(crate) fn search_pages(query: &str, show_advanced_controls: bool) -> Vec<Pag
 
     let mut pages = Vec::new();
     let mut seen = HashSet::new();
+    // Several sections mention automation. Enter on the exact page name should open Settings.
+    if query == "automation" || query == t!("settings.automation").to_lowercase() {
+        pages.push(Page::Automation);
+        seen.insert(Page::Automation);
+    }
 
     for section in workspace_sections(show_advanced_controls) {
         let section_matches = page_matches_query(section.landing_page, &query);
@@ -771,10 +780,16 @@ fn page_search_text(page: Page) -> String {
             t!("cpu_allocation.rule_scope"),
         ),
         Page::WinderustBehaviour => format!(
-            "{label} {section} {} {} {} {} {} {} winderust behaviour startup tray automation toggle fail failure suppression export import read-only CLI PowerShell status explain --pid --json --enable-read-only-cli",
+            "{label} {section} {} {} {} winderust behaviour startup tray fail failure suppression export import",
             t!("settings.intro_1"),
             t!("settings.intro_2"),
             t!("settings.failure_suppression_threshold_help"),
+        ),
+        Page::Automation => format!(
+            "{label} {section} {} {} {} {} {} {} automation master switch enabled features power source profiles read-only CLI PowerShell capabilities status explain --pid --json --enable-read-only-cli",
+            t!("settings.master_switch"),
+            t!("settings.configured_features"),
+            t!("settings.cli_commands"),
             t!("settings.cli_preview"),
             t!("settings.cli_status"),
             t!("settings.cli_explain"),

@@ -4,6 +4,17 @@ Use the [design spec](design.md) for shared controls, layout, and verification.
 
 ## Settings pages
 
+### Automation
+
+Settings → Automation edits the shared Winderust master switch through Save and Discard.
+Tray and system-wide toggles still apply immediately. The preview groups visible feature
+switches by shared, Plugged In and On Battery settings and shows the saved value beside
+any changed list. If loading fails, warn before replacement and leave saved values
+unavailable. Rules, eligibility and live ownership are evaluated separately.
+Command line groups the three offline examples above the opt-in runtime queries.
+The PID only changes the selectable PowerShell preview. Opening the section never
+checks for a listener, runs a command or changes saved settings.
+
 ### Preferences and keyboard shortcuts
 
 - Keep help beside the Settings page list. Keyboard Shortcuts opens on In App. Default Search to Ctrl+K and
