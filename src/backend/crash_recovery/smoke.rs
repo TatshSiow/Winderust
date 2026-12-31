@@ -19,8 +19,9 @@ use crate::{
     foreground::{
         process_runs_as_service_account_from_handle, process_session_id, ProcessActionTarget,
     },
-    platform::windows::cpu_allocation::{
-        cpu_set_inventory, validate_group_zero_affinity, CpuSetRecord,
+    platform::windows::{
+        cpu_allocation::validate_group_zero_affinity,
+        cpu_set_inventory::{query as cpu_set_inventory, CpuSetRecord},
     },
 };
 

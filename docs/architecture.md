@@ -424,7 +424,9 @@ and limits of source analysis.
   a process generation for comparison. Runtime checks the fresh cohort and live member before asking
   the coordinator to apply a share. Global path rules default off in `src/ui/cpu_pages/instance_balancing.rs`.
 - `src/platform/windows/process_properties/affinity.rs` reads affinity.
-  `src/platform/windows/cpu_allocation.rs` writes affinity and manages CPU Sets. Its `topology.rs` validates
+  `src/platform/windows/cpu_allocation.rs` writes affinity and manages process CPU Sets.
+  [Windows Reads](../src/platform/windows/cpu_set_inventory.rs) validates system CPU Set mappings
+  for independent preview and control requests. `cpu_allocation/topology.rs` validates
   packed native records. `src/cpu_topology.rs` exposes read-only group, core, efficiency, NUMA and cache facts,
   validated saved signatures and checked group-0 projections.
 
