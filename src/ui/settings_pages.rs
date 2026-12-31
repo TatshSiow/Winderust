@@ -225,10 +225,7 @@ impl Editor {
         let mut action = None;
         ui.column().w_fill().gap(12).children(|ui| match page {
             Page::WinderustBehaviour => action = self.behaviour(ui, settings),
-            Page::Automation => {
-                automation::view(ui, settings);
-                cli_preview(ui, &mut self.cli_preview_pid);
-            }
+            Page::Automation => automation::view(ui, settings, &mut self.cli_preview_pid),
             Page::LanguageAndAppearance => self.language_and_appearance(ui, settings),
             Page::KeyboardShortcuts => self.keyboard_shortcuts(ui, settings),
             Page::Notifications => Self::notifications(ui, settings),
@@ -856,47 +853,6 @@ impl Editor {
     }
 }
 
-fn cli_preview(ui: &mut Ui<'_>, input: &mut String) {
-    settings_card(ui).children(|ui| {
-        ui.collapsible(t!("settings.cli_preview")).children(|ui| {
-            ui.text(t!("settings.cli_preview_help")).w_fill().muted();
-            ui.text(t!("settings.cli_status")).font_medium();
-            ui.text(r"& .\winderust.exe cli status --json | Out-String")
-                .mono()
-                .w_fill()
-                .selectable();
-            ui.separator();
-            let label = t!("settings.cli_explain");
-            let help = t!("settings.cli_explain_help");
-            setting_row(ui, &label, Some(&help), |ui| {
-                // Keep one excess digit so a long paste cannot become a different valid PID.
-                ui.text_input(input)
-                    .aria_label(&label)
-                    .aria_description(&help)
-                    .placeholder("1234")
-                    .max_length(11)
-                    .w(132);
-            });
-            if input.is_empty() {
-                return;
-            }
-            match input.parse::<std::num::NonZeroU32>() {
-                Ok(pid) if input.len() <= 10 && input.bytes().all(|b| b.is_ascii_digit()) => {
-                    ui.text(format_args!(
-                        r"& .\winderust.exe cli explain --pid {pid} --json | Out-String"
-                    ))
-                    .mono()
-                    .w_fill()
-                    .selectable();
-                }
-                _ => {
-                    ui.alert(t!("settings.cli_invalid_pid")).danger();
-                }
-            }
-        });
-    });
-}
-
 fn experimental_controls(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
     let mut values = settings.global().advanced.expose_all_priority_values;
     let mut visibility = settings.global().advanced.show_advanced_controls;
@@ -1415,10 +1371,16 @@ fn automation_previews_read_only_commands_without_editing_settings() {
     }
 
     crate::ui::test_both_languages(|language| {
-        let title = t!("settings.cli_preview");
-        for query in [title.as_ref(), "CLI status", "PowerShell", "explain --pid"] {
-            assert!(crate::application::navigation::search_pages(query, false)
-                .contains(&Page::Automation));
+        let title = t!("settings.cli_commands");
+        for query in [
+            t!("settings.cli_preview").as_ref(),
+            "CLI status",
+            "PowerShell",
+            "explain --pid",
+        ] {
+            let pages = crate::application::navigation::search_pages(query, false);
+            assert_eq!(pages.first(), Some(&Page::Automation));
+            assert!(!pages.contains(&Page::WinderustBehaviour));
         }
         let mut page = Harness::with(
             Setup::new().size(560, 1440).fonts(cpui::FontSet::default()),
@@ -1438,7 +1400,7 @@ fn automation_previews_read_only_commands_without_editing_settings() {
         page.click(Role::TextInput, &t!("settings.cli_explain"));
         page.type_text("1234");
         assert!(page.find(Role::Label, explain).is_some());
-        for bad in ["0", "+7", "7|dir", "4294967296", "1234567890123"] {
+        for bad in ["0", "+7", "７", "7|dir", "4294967296", "1234567890123"] {
             page.shortcut(Shortcut::command('a'));
             page.type_text(bad);
             assert_eq!(
@@ -1450,11 +1412,11 @@ fn automation_previews_read_only_commands_without_editing_settings() {
                 .is_some_and(|text| text.contains("cli explain --pid"))));
             assert!(!page.app.0.has_invalid_inputs());
         }
-        page.shortcut(Shortcut::command('a'));
-        page.type_text("4294967295");
-        assert!(page
-            .find(Role::Label, &explain.replace("1234", "4294967295"))
-            .is_some());
+        for (input, pid) in [("0000000007", "7"), ("4294967295", "4294967295")] {
+            page.shortcut(Shortcut::command('a'));
+            page.type_text(input);
+            page.get(Role::Label, &explain.replace("1234", pid));
+        }
         assert!(!page.app.1.has_unsaved_changes());
     });
 }

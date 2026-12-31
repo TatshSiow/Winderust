@@ -30,7 +30,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           . .\scripts\architecture\baseline.ps1
-          "WINDERUST_ARCHITECTURE_BASE=$(Get-ArchitectureBaseline),7a93c94828865d9054490a55d2d41ac83df93196,9ad89802db440868552ccb044c9588accc6ae888" >> $env:GITHUB_ENV
+          "WINDERUST_ARCHITECTURE_BASE=$(Get-ArchitectureBaseline),ac6d22f345d1b29acc083637d87d84db24c2002f,7a93c94828865d9054490a55d2d41ac83df93196,9ad89802db440868552ccb044c9588accc6ae888" >> $env:GITHUB_ENV
 
       - name: Install Rust
         run: |
@@ -92,7 +92,7 @@ jobs:
 
       - name: Verify elevated workspace queries on CLI changes
         run: |
-          $changed = git diff --name-only 7a93c94828865d9054490a55d2d41ac83df93196 HEAD -- src/cli.rs src/cli src/main.rs src/backend/privilege.rs src/platform/windows/cli_identity.rs src/runtime/automation/reports.rs src/runtime/automation/reports scripts/check_cli_session.ps1
+          $changed = git diff --name-only ac6d22f345d1b29acc083637d87d84db24c2002f HEAD -- src/cli.rs src/cli src/main.rs src/backend/privilege.rs src/platform/windows/cli_identity.rs src/runtime/automation/reports.rs src/runtime/automation/reports scripts/check_cli_session.ps1
           if ($LASTEXITCODE) { throw 'Cannot determine CLI changes.' }
           if ($changed) { .\scripts\check_cli_session.ps1 }
 
@@ -101,7 +101,7 @@ jobs:
 
       - name: Verify Game profile priority restoration on a disposable child
         run: |
-          $changed = git diff --name-only 7a93c94828865d9054490a55d2d41ac83df93196 HEAD -- src/config/adaptive_game.rs src/features/cpu_control/adaptive_engine_process src/runtime/automation/adaptive_engine.rs src/runtime/automation/adaptive_engine
+          $changed = git diff --name-only ac6d22f345d1b29acc083637d87d84db24c2002f HEAD -- src/config/adaptive_game.rs src/features/cpu_control/adaptive_engine_process src/runtime/automation/adaptive_engine.rs src/runtime/automation/adaptive_engine
           if ($LASTEXITCODE) { throw 'Cannot determine Game profile changes.' }
           if ($changed) {
             $case = 'runtime::automation::adaptive_engine::tests::native_game_profile_withdraws_and_restores_the_owned_worker'

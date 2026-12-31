@@ -121,7 +121,7 @@ available. Discard partial output on failure.
 
 ### Read-only runtime queries
 
-In **Settings → Automation → Read-only CLI commands**, select
+In **Settings → Automation → Command line**, select
 the PowerShell text to copy it. Enter a PID from 1 to 4294967295 using
 up to ten ASCII digits to preview `explain`. The preview never runs a
 command, checks the listener or saves the PID.
@@ -165,9 +165,11 @@ A fresh connection must also be denied. The `cli-native` line records actual tok
 run leaves elevated coverage open. The fixture uses a test pipe and an idle
 runtime. The [hosted session check](../scripts/check_cli_session.ps1) also
 queries the default application binary in a fresh directory on a disposable,
-already elevated Windows runner. It verifies redirected output, denial from
-another image path, an unknown PID explanation, a second status read and
-helper exit after parent loss. It then restarts the same image without opt-in
+already elevated Windows runner. It checks offline capabilities before launch,
+invalid and unknown PIDs, denial from another image path and idle status
+before and after the queries. It verifies that the same recovery helper stays
+attached and that both queries are unavailable after parent loss and helper
+exit. It then restarts the same image without opt-in
 and verifies that both queries remain unavailable, even after a second launch
 with the switch. Each workspace requires a new completion record for its own
 helper. The check never runs against an existing workspace.

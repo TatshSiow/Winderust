@@ -11,7 +11,9 @@ Tray and system-wide toggles still apply immediately. The preview groups visible
 switches by shared, Plugged In and On Battery settings and shows the saved value beside
 any changed list. If loading fails, warn before replacement and leave saved values
 unavailable. Rules, eligibility and live ownership are evaluated separately.
-The command examples are selectable text. Viewing them never starts a listener or runs a command.
+Command line groups the three offline examples above the opt-in runtime queries.
+The PID only changes the selectable PowerShell preview. Opening the section never
+checks for a listener, runs a command or changes saved settings.
 
 ### Preferences and keyboard shortcuts
 
