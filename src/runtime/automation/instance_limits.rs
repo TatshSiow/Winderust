@@ -8,12 +8,66 @@ use crate::{
         enabled_selectors, ordered_counts, project_counts, PathEvent,
     },
     platform::windows::executable_identity::instance_limits_paths,
-    process_values::instance_limits::PathCounts,
+    process_values::instance_limits::{InstanceLimitsStatus, Notification, PathCounts},
     runtime::observations::ExecutableObservations,
 };
 use rust_i18n::t;
 
 pub(super) use crate::features::watchdog::instance_limits::PendingResets;
+
+impl RuntimeHandle {
+    /// Subscribe to normal accepted batches only. Opening the view neither
+    /// schedules a refresh nor starts the worker.
+    pub(crate) fn view_instance_limits(&self, visible: bool) {
+        set_view(&self.shared, visible && !(self.is_hidden)());
+    }
+}
+
+fn set_view(shared: &SharedAutomationState, visible: bool) {
+    let mut state = shared.lock_state();
+    if visible != state.status.instance_limits.is_some() {
+        state.status.instance_limits = visible.then(|| waiting(&state));
+        bump_status_generation(shared, &mut state);
+    }
+}
+
+fn waiting(state: &AutomationWorkerState) -> Arc<InstanceLimitsStatus> {
+    Arc::new(InstanceLimitsStatus {
+        monitoring: instance_limits_required(&state.settings),
+        watcher_active: state.windows_event_watcher_active,
+        ..Default::default()
+    })
+}
+
+pub(super) fn invalidate_view(shared: &SharedAutomationState, state: &mut AutomationWorkerState) {
+    if state.status.instance_limits.is_some() {
+        state.status.instance_limits = Some(waiting(state));
+        bump_status_generation(shared, state);
+    }
+}
+
+struct PendingView {
+    previous: Arc<InstanceLimitsStatus>,
+    sample: InstanceLimitsStatus,
+}
+
+impl PendingView {
+    fn publish(self, shared: &SharedAutomationState, settings: &Arc<Settings>) {
+        let mut state = shared.lock_state();
+        // Notification delivery ran outside intake. A different view, watcher,
+        // settings or session can supersede this sample during that time.
+        if sample_is_current(&state, settings, true)
+            && state
+                .status
+                .instance_limits
+                .as_ref()
+                .is_some_and(|previous| Arc::ptr_eq(previous, &self.previous))
+        {
+            state.status.instance_limits = Some(Arc::new(self.sample));
+            bump_status_generation(shared, &mut state);
+        }
+    }
+}
 
 pub(super) fn record_settings_changes(state: &mut AutomationWorkerState, settings: &Settings) {
     state
@@ -39,20 +93,37 @@ impl RuntimeCore {
         shared: &SharedAutomationState,
         settings: &Arc<Settings>,
         watcher_active: bool,
+        sampled_at: Instant,
         counts: &[PathCounts],
         identity: &impl ExecutableIdentity,
-    ) -> Vec<PathEvent> {
+    ) -> (Vec<PathEvent>, Option<PendingView>) {
         let resolved = self.instance_limits.resolve_counts(counts, identity);
         let state = shared.lock_state();
         if sample_is_current(&state, settings, watcher_active) {
-            self.instance_limits.commit_counts(
+            let now = Instant::now();
+            let mut view = state
+                .status
+                .instance_limits
+                .as_ref()
+                .map(|previous| PendingView {
+                    previous: Arc::clone(previous),
+                    sample: InstanceLimitsStatus {
+                        monitoring: true,
+                        watcher_active,
+                        sampled_at: Some(sampled_at),
+                        ..Default::default()
+                    },
+                });
+            let events = self.instance_limits.commit_counts(
                 resolved,
-                Instant::now(),
+                now,
                 state.settings.general.windows_notifications,
-            )
+                view.as_mut().map(|view| &mut view.sample),
+            );
+            (events, view)
         } else {
             self.instance_limits.invalidate();
-            Vec::new()
+            (Vec::new(), None)
         }
     }
 
@@ -71,17 +142,30 @@ impl RuntimeCore {
         }
         let selectors = enabled_selectors(&settings.instance_limits);
         // Native queries use one fresh catalog and never hold the shared intake mutex.
+        // Display age includes acquisition and alias resolution. Qualification still uses commit time.
+        let sampled_at = Instant::now();
         let observed = collect_selectors(&selectors, &settings.advanced.process_guard);
         #[cfg(test)]
         super::tests::idle_profile::record_scan(&observed);
         let counts = ordered_counts(&settings.instance_limits, selectors.len(), observed);
-        let events = self.accept_instance_limits_sample(
+        let (events, view) = self.accept_instance_limits_sample(
             shared,
             settings,
             watcher_active,
+            sampled_at,
             &counts,
             &instance_limits_paths(),
         );
+        self.dispatch_instance_limits(shared, settings, events, view);
+    }
+
+    fn dispatch_instance_limits(
+        &mut self,
+        shared: &SharedAutomationState,
+        settings: &Arc<Settings>,
+        events: Vec<PathEvent>,
+        mut view: Option<PendingView>,
+    ) {
         for entry in events {
             let index = match &entry.event {
                 InstanceLimitsEvent::Excess(index)
@@ -123,6 +207,15 @@ impl RuntimeCore {
                         ),
                         false,
                     );
+                    self.instance_limits
+                        .record_delivery(index, &entry.path, result.is_ok());
+                    if let (Some(view), Some(row)) = (&mut view, entry.status_row) {
+                        view.sample.rows[row].notification = if result.is_ok() {
+                            Notification::Accepted
+                        } else {
+                            Notification::Failed
+                        };
+                    }
                     match result {
                         Ok(()) => (
                             ActionLogResult::Applied,
@@ -142,6 +235,9 @@ impl RuntimeCore {
                 outcome,
                 reason,
             );
+        }
+        if let Some(view) = view {
+            view.publish(shared, settings);
         }
     }
 }
@@ -165,6 +261,103 @@ mod tests {
     use super::*;
     use crate::application::settings::RuntimeSettingsSnapshot;
     use crate::process_values::instance_limits::CountObservation;
+
+    #[test]
+    fn instance_limits_status_uses_accepted_batches_and_keeps_delivery_during_uncertainty() {
+        use crate::{
+            config::{InstanceLimitsRule, TestIdentity},
+            process_values::instance_limits::{Incident, SampleCount},
+        };
+
+        let mut settings = Settings::default();
+        settings.general.enabled = true;
+        settings.general.windows_notifications = true;
+        settings.instance_limits.enabled = true;
+        let mut rule =
+            InstanceLimitsRule::with_selector(ExecutableSelector::from_name("app.exe").unwrap());
+        rule.max_instances = 2;
+        settings.instance_limits.rules.push(rule);
+        let path = r"C:\Games\app.exe";
+        let partial = |known_lower_bound| PathCounts {
+            present: vec![(
+                path.into(),
+                CountObservation::Incomplete {
+                    known_lower_bound,
+                    reason: "missing process".into(),
+                },
+            )],
+            absent: CountObservation::Complete(0),
+        };
+        for accepted in [false, true] {
+            let mut shared = super::super::tests::shared_automation_state(settings.clone());
+            if accepted {
+                shared.notify = |_, _, _| Ok(());
+            } else {
+                shared.notify = |_, _, _| Err("denied".into());
+            }
+            let settings = Arc::clone(&shared.lock_state().settings);
+            let mut runner = RuntimeCore::default();
+            runner.instance_limits.sync(&settings.instance_limits, true);
+            let snapshot = || shared.lock_state().status.instance_limits.clone().unwrap();
+            let sampled_at = Instant::now() - Duration::from_secs(4);
+            let accept = |runner: &mut RuntimeCore, count| {
+                runner.accept_instance_limits_sample(
+                    &shared,
+                    &settings,
+                    true,
+                    sampled_at,
+                    &[partial(count)],
+                    &TestIdentity,
+                )
+            };
+            // The worker keeps qualifying when the dialog is closed, without creating a report.
+            assert!(accept(&mut runner, 3).1.is_none());
+            runner.instance_limits.invalidate();
+            runner.instance_limits.observe_groups(
+                &[partial(3)],
+                Instant::now() - Duration::from_secs(1),
+                true,
+                &TestIdentity,
+            );
+            set_view(&shared, true);
+            assert_eq!(shared.lock_state().change_generation, 0);
+            let (events, view) = accept(&mut runner, 3);
+            assert!(events
+                .iter()
+                .any(|e| e.event == InstanceLimitsEvent::Notify(0)));
+            runner.dispatch_instance_limits(&shared, &settings, events, view);
+            let report = snapshot();
+            assert_eq!(report.sampled_at, Some(sampled_at));
+            let row = &report.rows[0];
+            assert_eq!(row.path.as_deref(), Some(path));
+            assert_eq!(row.maximum, 2);
+            assert_eq!(row.count, SampleCount::AtLeast(3));
+            assert_eq!(row.incident, Incident::Excess);
+            assert_eq!(
+                row.notification,
+                if accepted {
+                    Notification::Accepted
+                } else {
+                    Notification::Failed
+                }
+            );
+
+            let (events, view) = accept(&mut runner, 2);
+            assert!(events.is_empty());
+            runner.dispatch_instance_limits(&shared, &settings, events, view);
+            assert_eq!(snapshot().rows[0].incident, Incident::Unresolved);
+            assert_eq!(snapshot().rows[0].notification, row.notification);
+            let (_, old_view) = accept(&mut runner, 2);
+            set_view(&shared, false);
+            set_view(&shared, true);
+            old_view.unwrap().publish(&shared, &settings);
+            assert!(snapshot().sampled_at.is_none());
+            set_windows_event_watcher_active(&shared, false);
+            assert!(!snapshot().watcher_active && snapshot().rows.is_empty());
+            notify_tray_visibility_changed(&shared, true);
+            assert!(shared.lock_state().status.instance_limits.is_none());
+        }
+    }
 
     fn runtime() -> RuntimeHandle {
         RuntimeHandle::start(&RuntimeSettingsSnapshot {
@@ -358,14 +551,16 @@ mod tests {
                 .instance_limits
                 .observe_groups(&old, start, true, &TestIdentity)
                 .is_empty());
-            let events = runner.accept_instance_limits_sample(
+            let (events, view) = runner.accept_instance_limits_sample(
                 &shared,
                 &settings,
                 true,
+                Instant::now(),
                 &current,
                 &ChangeIntake(&shared, edit_rule),
             );
             assert!(!sample_is_current(&shared.lock_state(), &settings, true));
+            assert!(view.is_none());
             assert!(events.is_empty());
             let fresh = Instant::now();
             assert!(runner

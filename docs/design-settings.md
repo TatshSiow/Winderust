@@ -152,6 +152,9 @@ headers/bodies. Require explicit enablement and conservative defaults for Window
   labeled by group and size. Never infer cache data, shrink unsupported selections or replace signatures during
   load, edit or copy. Topology changes block Save until explicit full review or replacement. Discovery failures
   disable confirmation.
+- Show saved group and processor numbers even if discovery fails. On a verified layout distinguish missing
+  members from present members outside group 0. Explain [group restrictions](runtime-cpu.md#processor-group-support)
+  in the picker without treating editor eligibility as a live Windows assignment.
 - Instance Balancing shares path rules across sources. Keep activation, editing and deletion available while off.
   Show latest results with hover details and log each rule. Prioritize capacity shortages over unstable cohorts and
   missing instances.
@@ -221,8 +224,10 @@ help beside navigation. Omit power selectors for shared settings.
 
 - Sleep Prevention shows observed rule and timer requests beside enable. Under Temporary timers, separate Temporary
   keep awake and Temporary keep display on. Switch from duration and Start to end time and Stop while active.
-- Instance Limits places Custom Rules below enable. Edit Maximum processes by cell even while off. Log incidents
-  and notification outcomes. Keep picker help inline.
+- Instance Limits places Custom Rules below enable. Edit Maximum processes by cell even while off. Keep picker
+  help inline. Status opens a read-only view of the last accepted sample. Show each rule and verified installation,
+  user/session scope, limit, count or lower bound, age, watcher coverage, qualification and notification outcome.
+  Label historical paths and stale samples. Keep incidents and notification outcomes in the Action Log.
 
 ### Resource Thresholds
 
