@@ -147,6 +147,13 @@ denied, conflicting evidence and busy or timed out respectively. Errors before
 the server replies can leave stdout empty. No command changes settings or
 Windows state.
 
+Run `cargo test --locked local_reader_connects_across_processes -- --nocapture`
+to check the bound pipe's logon ACL, both image checks, lower-integrity denial,
+same-image reads and cancellation. Only a disposable child lowers its own
+integrity. The `cli-native` line records actual token elevation. An unelevated
+run leaves elevated coverage open. The fixture uses a test pipe and an idle
+runtime. It does not exercise interactive UAC or a second Windows logon.
+
 ## Running the UI
 
 ### Interactive workspace

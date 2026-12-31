@@ -6,6 +6,8 @@ use std::{
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
+mod security;
+
 #[test]
 fn accepts_only_one_versioned_read_per_request() {
     let runtime = RuntimeHandle::idle_for_report_test();
@@ -47,13 +49,28 @@ fn rejects_missing_or_misdirected_success_responses() {
 #[test]
 fn local_reader_connects_across_processes_and_shutdown_cancels_idle_input() {
     const PARENT: &str = "WINDERUST_TEST_REPORT_SERVER_PID";
+    const CASE: &str = "WINDERUST_TEST_REPORT_PEER";
     if let Some(pid) = std::env::var_os(PARENT) {
-        let server = Endpoint::test(pid.to_str().unwrap().parse().unwrap());
-        let status = exchange(&server, Query::Status).unwrap();
-        assert_eq!(status["outcome"], "ok");
-        assert!(status["status"]["generation"].is_number());
-        assert_eq!(status["status"]["observed_age_ms"], Value::Null);
-        println!("status received");
+        let pid = pid.to_str().unwrap().parse().unwrap();
+        match std::env::var(CASE).unwrap().as_str() {
+            "other-image" => security::verify_server_refusal(pid),
+            "lower-integrity" => security::lower_child_integrity(),
+            "same" => {
+                let server = Endpoint::test(pid);
+                let status = exchange(&server, Query::Status).unwrap();
+                assert_eq!(status["outcome"], "ok");
+                assert!(status["status"]["generation"].is_number());
+                assert_eq!(status["status"]["observed_age_ms"], Value::Null);
+                println!("status received");
+                return;
+            }
+            _ => panic!("unknown test peer"),
+        }
+        assert_eq!(
+            Endpoint::test(pid).open().unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        println!("peer denied");
         return;
     }
 
@@ -61,11 +78,28 @@ fn local_reader_connects_across_processes_and_shutdown_cancels_idle_input() {
     let endpoint = || Endpoint::test(process::id());
     let listener = Listener::bind(endpoint(), Arc::downgrade(&runtime)).unwrap();
     assert!(endpoint().bind().is_err());
-    let result = Command::new(std::env::current_exe().unwrap())
+    security::verify_descriptor(&listener.server.upgrade().unwrap().pipe);
+    let exe = std::env::current_exe().unwrap();
+    let peer = |path: &std::path::Path, case: &str| {
+        Command::new(path)
         .args(["--exact", "cli::resident::tests::local_reader_connects_across_processes_and_shutdown_cancels_idle_input", "--nocapture"])
         .env(PARENT, process::id().to_string())
+        .env(CASE, case)
         .creation_flags(CREATE_NO_WINDOW)
-        .output().unwrap();
+        .output().unwrap()
+    };
+    let other = exe.with_file_name(format!("winderust-cli-peer-{}.exe", process::id()));
+    std::fs::hard_link(&exe, &other).unwrap();
+    let different_image = peer(&other, "other-image");
+    std::fs::remove_file(other).unwrap();
+    for denied in [different_image, peer(&exe, "lower-integrity")] {
+        assert!(
+            denied.status.success()
+                && String::from_utf8_lossy(&denied.stdout).contains("peer denied"),
+            "{denied:?}"
+        );
+    }
+    let result = peer(&exe, "same");
     assert!(
         result.status.success()
             && String::from_utf8_lossy(&result.stdout).contains("status received"),
@@ -119,4 +153,5 @@ fn local_reader_connects_across_processes_and_shutdown_cancels_idle_input() {
     drop(idle);
     let waiting = Listener::bind(endpoint(), Arc::downgrade(&runtime)).unwrap();
     waiting.finish().unwrap();
+    writeln!(io::stdout().lock(), "cli-native elevated={} dacl=verified image=denied lower-integrity=denied same=accepted shutdown=confirmed", security::elevated()).unwrap();
 }
