@@ -160,27 +160,27 @@ fn local_reader_connects_across_processes_and_shutdown_cancels_idle_input() {
     )
     .unwrap();
     drop(oversized);
-    let client = connect();
-    let deadline = Some(Instant::now() + DEADLINE);
-    let request = Query::Explain {
-        pid: NonZeroU32::new(1).unwrap(),
-    }
-    .encode()
-    .unwrap();
-    pipe::transfer(&client, None, deadline, Operation::Write(&request)).unwrap();
-    let mut data = [0; MAX_REPLY];
-    let n = pipe::transfer(&client, None, deadline, Operation::Read(&mut data)).unwrap();
-    let report: Value = serde_json::from_slice(&data[..n]).unwrap();
+    let read = |client: OwnedHandle, query: Query| -> Value {
+        let deadline = Some(Instant::now() + DEADLINE);
+        let request = query.encode().unwrap();
+        pipe::transfer(&client, None, deadline, Operation::Write(&request)).unwrap();
+        let mut data = [0; MAX_REPLY];
+        let n = pipe::transfer(&client, None, deadline, Operation::Read(&mut data)).unwrap();
+        serde_json::from_slice(&data[..n]).unwrap()
+    };
+    let explain = |pid| Query::Explain {
+        pid: NonZeroU32::new(pid).unwrap(),
+    };
+    let report = read(connect(), explain(1));
     assert_eq!(report["outcome"], "unavailable");
     assert_eq!(report["process"]["pid"], 1);
-    drop(client);
     // A silent client cannot reserve the only slot indefinitely.
     let silent = connect();
     let error = pipe::transfer(
         &silent,
         None,
         Some(Instant::now() + DEADLINE * 2),
-        Operation::Read(&mut data),
+        Operation::Read(&mut [0; 1]),
     )
     .unwrap_err();
     assert!(
@@ -190,6 +190,15 @@ fn local_reader_connects_across_processes_and_shutdown_cancels_idle_input() {
         "{error}"
     );
     drop(silent);
+    // Intake may close after a client connects but before it asks for published evidence.
+    let connected = connect();
+    runtime.request_session_end();
+    for response in [read(connected, Query::Status), read(connect(), explain(42))] {
+        assert_eq!(
+            response,
+            json!({"protocol_version":1,"request_id":1,"outcome":"unavailable"})
+        );
+    }
     let idle = connect();
     assert_eq!(
         endpoint().open().unwrap_err().raw_os_error(),

@@ -48,10 +48,10 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Command> {
             (Some("explain"), Some(flag)) if flag == "--pid" => {
                 let pid = args.next().and_then(|value| {
                     let raw = value.to_str()?;
-                    raw.bytes()
-                        .all(|b| b.is_ascii_digit())
-                        .then(|| raw.parse().ok())
-                        .flatten()
+                    if raw.len() > 10 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+                        return None;
+                    }
+                    raw.parse().ok()
                 });
                 match (pid, args.next(), args.next()) {
                     (Some(pid), Some(json), None) if json == "--json" => {
@@ -141,12 +141,14 @@ mod tests {
             request(&["cli", "status", "--json"]),
             Some(Command::Resident(Query::Status))
         );
-        assert_eq!(
-            request(&["cli", "explain", "--pid", "7", "--json"]),
-            Some(Command::Resident(Query::Explain {
-                pid: std::num::NonZeroU32::new(7).unwrap()
-            }))
-        );
+        for (input, pid) in [("7", 7), ("0000000007", 7), ("4294967295", u32::MAX)] {
+            assert_eq!(
+                request(&["cli", "explain", "--pid", input, "--json"]),
+                Some(Command::Resident(Query::Explain {
+                    pid: std::num::NonZeroU32::new(pid).unwrap()
+                }))
+            );
+        }
         assert_eq!(request(&[]), None);
         assert_eq!(request(&["CLI"]), Some(Command::Invalid));
         assert_eq!(request(&["Cli", "version"]), Some(Command::Version));
@@ -175,6 +177,8 @@ mod tests {
             &["cli", "status", "--json", "extra"],
             &["cli", "explain", "--pid", "0", "--json"],
             &["cli", "explain", "--pid", "+7", "--json"],
+            &["cli", "explain", "--pid", "７", "--json"],
+            &["cli", "explain", "--pid", "00000000007", "--json"],
             &["cli", "explain", "--pid", "4294967296", "--json"],
             &["cli", "explain", "--pid", "11", "--json", "extra"],
             &["cli", "capabilities"],

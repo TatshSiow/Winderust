@@ -83,7 +83,9 @@ fn repeat_reports_leave_errors_history_and_pending_work_for_the_gui() {
     assert_eq!(gui.generation, status.generation);
     assert_eq!(gui.worker_error.as_deref(), Some("private error"));
     assert_eq!(gui.action_log_entries[0].process_name, "private.exe");
-    assert!(!runtime.try_status_report().unwrap().worker_error_pending);
+    let acknowledged = runtime.try_status_report().unwrap();
+    assert_eq!(acknowledged.generation, status.generation);
+    assert!(!acknowledged.worker_error_pending);
     let state = runtime.shared.lock_state();
     assert!(state.pending_events.foreground_changed);
     assert_eq!(state.pending_auto_exclusions.cpu_limiter, ["private path"]);
