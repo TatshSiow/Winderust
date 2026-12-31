@@ -32,6 +32,7 @@ use crate::{
 };
 
 mod accent_picker;
+mod automation;
 mod frame_report;
 mod shortcuts;
 mod updates;
@@ -223,6 +224,7 @@ impl Editor {
         let mut action = None;
         ui.column().w_fill().gap(12).children(|ui| match page {
             Page::WinderustBehaviour => action = self.behaviour(ui, settings),
+            Page::Automation => automation::view(ui, settings),
             Page::LanguageAndAppearance => self.language_and_appearance(ui, settings),
             Page::KeyboardShortcuts => self.keyboard_shortcuts(ui, settings),
             Page::Notifications => Self::notifications(ui, settings),
@@ -234,14 +236,6 @@ impl Editor {
 
     fn behaviour(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) -> Option<Action> {
         let mut general = settings.global().general.clone();
-        settings_section(ui, &t!("settings.functionality"), |ui| {
-            toggle_card(
-                ui,
-                &mut general.enabled,
-                &t!("settings.master_switch"),
-                Some(&t!("settings.master_switch_help")),
-            );
-        });
         settings_heading(ui, &t!("settings.launch_settings"));
         settings_card(ui).children(|ui| {
             toggle(

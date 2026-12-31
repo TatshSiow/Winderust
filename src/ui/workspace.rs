@@ -4071,14 +4071,25 @@ mod tests {
             let feature_page = t!("nav.feature_page");
             assert!(!contains_label(&context, &reset_shortcuts));
             assert!(!contains_label(&context, &windows_notifications));
+            assert!(!contains_label(&context, &t!("settings.master_switch")));
 
-            for page in [Page::KeyboardShortcuts, Page::Notifications] {
+            for page in [
+                Page::Automation,
+                Page::KeyboardShortcuts,
+                Page::Notifications,
+            ] {
                 if contains_label(&context, &feature_page) {
                     activate(&mut context, &mut surface, &mut content, &feature_page);
                 }
                 activate(&mut context, &mut surface, &mut content, &page.label());
                 assert_eq!(content.0.page, page);
-                if page == Page::KeyboardShortcuts {
+                if page == Page::Automation {
+                    assert!(contains_label(&context, &t!("settings.master_switch")));
+                    assert!(contains_label(
+                        &context,
+                        &t!("settings.configured_features")
+                    ));
+                } else if page == Page::KeyboardShortcuts {
                     assert!(contains_label(&context, &reset_shortcuts));
                     assert!(!contains_label(&context, &windows_notifications));
                     let show_winderust = ShortcutAction::ShowWinderust.label();
