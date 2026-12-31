@@ -53,6 +53,7 @@ pub(super) fn page_icon(page: Page) -> IconName {
         Page::CpuControl => IconName::Cpu,
         Page::PriorityControl => IconName::ArrowUp,
         Page::SettingsHome | Page::WinderustBehaviour => IconName::Settings,
+        Page::Automation => IconName::Play,
         Page::AdvancedControls => IconName::Gear,
         Page::ByActivity => IconName::Mouse,
         Page::ByCpuLoad => IconName::Percent,
