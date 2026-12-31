@@ -794,6 +794,7 @@ interrupt_timing:
 
 adaptive_game:
   title: "遊戲設定檔"
+  last_match: "上次評估時符合的前景處理程序 PID 為 %{pid}。背景應用程式的忙碌閾值為 %{busy}%，恢復閾值為 %{recovery}%。"
   help: "確認遊戲在前景執行時，調整背景應用程式的閾值。各電源來源的設定檔彼此獨立。"
   name: "設定檔名稱"
   thresholds: "忙碌 / 還原"

@@ -103,6 +103,11 @@ The editor previews the selected source's base thresholds and the pair that woul
 a verified foreground match. It explains when the profile has no effect. This preview uses
 draft settings and does not query foreground apps, verify a live target or apply changes.
 
+**Status** shows the foreground PID and effective background thresholds when the last
+successful evaluation matched a Game profile. A match alone does not mean a background
+process was restrained. Check the process rows for verified changes and pending restoration.
+The status view reuses the evaluation result and never queries the game.
+
 For file-based editing, close Winderust before editing `settings.toml` beside the executable,
 or edit an exported settings file and import it. Replace the example path with the game's actual path.
 

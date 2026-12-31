@@ -14,6 +14,16 @@ pub(crate) struct GameWorkload {
     pub(crate) thresholds: BackgroundThresholds,
 }
 
+impl GameWorkload {
+    pub(crate) fn status(self) -> (u32, u8, u8) {
+        (
+            self.generation.0,
+            self.thresholds.background,
+            self.thresholds.recovery,
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BackgroundThresholds {
     pub(super) background: u8,

@@ -282,6 +282,13 @@ fn game_pressure_replay(
         assert_eq!((status.adjusted_processes, status.failed_processes), (0, 0));
         assert_eq!(sampled, !status.observation_paused);
         assert_eq!(settings.background_app_cpu_threshold_percent, 30);
+        assert_eq!(
+            status.game_match,
+            manager.previous_game.map(GameWorkload::status)
+        );
+        if let Some((pid, _, _)) = status.game_match {
+            assert_eq!(Some(pid), observations.foreground_process_id());
+        }
         let worker = manager.tracked_processes.get(&43);
         (
             status.observation_paused,
