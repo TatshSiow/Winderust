@@ -88,6 +88,33 @@ fn a_single_hitch_changes_elapsed_fps_and_low_without_moving_p99() {
 }
 
 #[test]
+fn chronological_peaks_keep_interior_hitches_and_the_partial_last_group() {
+    use crate::metric_values::frame_report::TIMELINE_BARS;
+
+    let mut rows = format!("{HEADER}\ng,7,16,0,NA\n");
+    let mut stamp = 0;
+    for i in 0..2 * TIMELINE_BARS - 1 {
+        let duration = match i {
+            1 => 40,
+            2 => 50,
+            _ => 10,
+        };
+        stamp += duration;
+        writeln!(rows, "g,7,16,{stamp},{duration}").unwrap();
+    }
+    let report = read(&rows).unwrap();
+    let span = &report.streams[0].present.spans[0];
+    assert_eq!(span.peaks_ms.len(), TIMELINE_BARS);
+    assert_eq!(&span.peaks_ms[..3], &[40.0, 50.0, 10.0]);
+    assert_eq!(span.peaks_ms.last(), Some(&10.0));
+    assert_eq!(
+        (span.count, span.over_budget[1]),
+        (2 * TIMELINE_BARS - 1, 2)
+    );
+    assert_eq!(span.p99_ms, 10.0);
+}
+
+#[test]
 fn alternate_frames_use_nearest_rank_exact_budget_and_a_thousand_sample_low() {
     let mut rows = format!("{HEADER}\ng,7,16,0,NA\n");
     for i in 0..500 {
@@ -132,6 +159,8 @@ fn stream_identity_and_display_gaps_never_mix_cadences() {
     };
     assert_eq!(durations(&s.present), [40.0, 10.0]);
     assert_eq!(durations(&s.display), [20.0, 20.0, 20.0]);
+    assert_eq!(&*s.present.spans[0].peaks_ms, &[10.0; 4]);
+    assert!(s.display.spans.iter().all(|span| *span.peaks_ms == [20.0]));
     assert_eq!(
         read(&rows.replacen("DXGI", "D3D9", 1)).unwrap_err(),
         ImportError::Ambiguous
