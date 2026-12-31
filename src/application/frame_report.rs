@@ -11,13 +11,115 @@ use csv::StringRecord;
 
 use crate::{
     features::frame_report::{Cadence, SpanLimit},
-    metric_values::frame_report::{FrameReport, Stream},
+    metric_values::frame_report::{FrameReport, Span, Stream},
 };
 
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_LINE: u64 = 64 * 1024;
 const MAX_ROWS: usize = 250_001; // Includes the initial timestamp.
 const MAX_STREAMS: usize = 128;
+
+/// An import number distinguishes two reads even if the filenames and stream IDs coincide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Selection {
+    pub(crate) import: u64,
+    pub(crate) stream: usize,
+    pub(crate) display: bool,
+    pub(crate) span: usize,
+}
+
+impl Selection {
+    fn sample(self, report: &FrameReport) -> Option<(&Stream, &Span)> {
+        let stream = report.streams.get(self.stream)?;
+        let series = if self.display {
+            &stream.display
+        } else {
+            &stream.present
+        };
+        Some((stream, series.spans.get(self.span)?))
+    }
+}
+
+pub(crate) struct Baseline {
+    pub(crate) source: Selection,
+    pub(crate) file: String,
+    pub(crate) target: String,
+    pub(crate) span: Span,
+    pub(crate) labeled: bool,
+    application: String,
+    runtime: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Comparison {
+    DifferentCadence,
+    DifferentTarget,
+    ValuesOnly,
+    Mixed,
+    Application,
+}
+
+pub(crate) fn target_label(s: &Stream) -> String {
+    format!(
+        "{} · PID {} · 0x{:X} {}",
+        s.application, s.pid, s.chain, s.runtime
+    )
+}
+
+impl Baseline {
+    pub(crate) fn pin(file: &str, report: &FrameReport, source: Selection) -> Option<Self> {
+        let (stream, span) = source.sample(report)?;
+        Some(Self {
+            source,
+            file: file.to_owned(),
+            target: target_label(stream),
+            span: span.clone(),
+            labeled: report.labeled,
+            application: stream.application.clone(),
+            runtime: stream.runtime.clone(),
+        })
+    }
+
+    /// User-selected spans only. PID and swap-chain addresses are local to each capture.
+    pub(crate) fn comparison(
+        &self,
+        report: &FrameReport,
+        selected: Selection,
+    ) -> Option<Comparison> {
+        let (stream, _) = selected.sample(report)?;
+        if selected == self.source {
+            return None;
+        }
+        if selected.display != self.source.display {
+            return Some(Comparison::DifferentCadence);
+        }
+        let known = |value: &str| {
+            let value = value.trim();
+            !value.is_empty()
+                && !["NA", "N/A", "Unknown", "<Unknown>", "-"]
+                    .iter()
+                    .any(|marker| value.eq_ignore_ascii_case(marker))
+        };
+        let mut complete = true;
+        for (base, current) in [
+            (&self.application, &stream.application),
+            (&self.runtime, &stream.runtime),
+        ] {
+            if !known(base) || !known(current) {
+                complete = false;
+            } else if base != current {
+                return Some(Comparison::DifferentTarget);
+            }
+        }
+        Some(if !complete || self.labeled != report.labeled {
+            Comparison::ValuesOnly
+        } else if self.labeled {
+            Comparison::Application
+        } else {
+            Comparison::Mixed
+        })
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ImportError {
