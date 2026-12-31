@@ -166,6 +166,13 @@ no-op stale-plan cleanup and bypasses application startup. The production helper
 uses `delete_stale_inactive_adaptive_plans`; these tests do not establish
 machine-wide plan recovery coverage.
 
+For the opt-in Soft placement pair, the parent and helper independently choose a
+group-qualified pair from the system inventory. The helper rejects a stale target
+and a partial list before the controller applies the full selection. The parent
+rechecks topology and mapping after readback. The harness verifies the exact
+changed ID list and restored baseline through its original child handle.
+See [recovery verification](development.md#recovery-subprocess-tests) for the coverage markers.
+
 `PowerPlanController` is the sole producer of automatic power-plan journal
 transactions. It verifies the active GUID before committing, preserves observed
 external selections during compensation, and leaves an acknowledged intent
