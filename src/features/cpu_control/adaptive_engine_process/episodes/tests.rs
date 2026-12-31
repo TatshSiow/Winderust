@@ -102,6 +102,15 @@ fn game_profile_changes_keep_placement_holds_and_cooldown() {
         game,
         game
     ));
+    // Only the busy threshold matches Game. The new recovery threshold requires
+    // fresh qualification without cancelling the independent placement hold.
+    tracked
+        .get_mut(&7)
+        .unwrap()
+        .pressure_restraint
+        .mark_selected(start);
+    settings.background_app_cpu_threshold_percent = 20;
+    settings.cpu_recovery_threshold_percent = 6;
     assert!(refresh_allocation_settings(
         &mut previous,
         &mut tracked,
@@ -111,6 +120,7 @@ fn game_profile_changes_keep_placement_holds_and_cooldown() {
         None
     ));
     assert!(!tracked[&7].pressure_restraint.is_selected());
+    assert_eq!(tracked[&7].active_since, Some(start));
     assert_eq!(tracked[&8].below_since, Some(start));
 }
 
