@@ -145,12 +145,13 @@ mod tests {
 
     fn await_members(path: &str, expected: &[u32]) -> Vec<Member> {
         let deadline = Instant::now() + Duration::from_secs(5);
-        let protected = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
-            .join("System32")
-            .join("csrss.exe")
-            .to_str()
+        // An elevated runner can prove a system process is out of scope. This live process
+        // always matches our session and account, but the safety check must reject it.
+        let protected = std::env::current_exe()
             .unwrap()
-            .to_owned();
+            .into_os_string()
+            .into_string()
+            .unwrap();
         loop {
             let (counts, mut groups): (Vec<_>, Vec<_>) =
                 collect_members(&[path.into(), protected.clone()])
@@ -165,11 +166,12 @@ mod tests {
                 .map(|(count, _)| count)
                 .collect();
                 assert_eq!(projected[0], counts[0]);
-                assert!(matches!(projected[1], CountObservation::Incomplete { .. }));
-                assert!(
-                    matches!(counts[1], CountObservation::Incomplete { .. }),
-                    "Protected matching targets cannot prove absence: {counts:?}"
-                );
+                let rejected = CountObservation::Incomplete {
+                    known_lower_bound: 0,
+                    reason: "Winderust and its recovery helper cannot be monitored.".into(),
+                };
+                assert_eq!(projected[1], rejected);
+                assert_eq!(counts[1], rejected);
                 let members = groups.remove(0);
                 let actual: std::collections::BTreeSet<_> =
                     members.iter().map(|member| member.id).collect();
