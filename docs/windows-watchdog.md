@@ -80,6 +80,10 @@ compatibility evidence; unsupported contexts fail closed.
 
 ## Instance Limits
 
+The optional preview reuses the existing verified read-only membership and cycle foreground PID.
+Only exact path spelling, PID and creation time leave the collector for preview. It retains no native handle,
+opens no second catalog and never requests mutation rights.
+
 The [model](../src/config/instance_limits.rs) checks the limit, [path syntax](../src/config/executable_validation.rs)
 and reserved Winderust name first. Each remaining exact path needs a fresh self lookup from the
 [Windows identity reader](../src/platform/windows/executable_identity.rs). Failed lookups, unsupported Unicode

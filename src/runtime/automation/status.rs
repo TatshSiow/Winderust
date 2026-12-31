@@ -11,6 +11,8 @@ pub(super) struct AutomationSnapshot {
     pub(super) guarded_thresholds: BTreeSet<&'static str>,
     pub(super) keep_running_resets: keep_running::PendingResets,
     pub(super) instance_limits_resets: instance_limits::PendingResets,
+    pub(super) instance_limits_preview:
+        Option<Arc<crate::process_values::instance_limits::Preview>>,
     pub(super) instance_balancing_resets: instance_balancing::PendingResets,
     pub(super) sleep_prevention_settings: PendingSleepPreventionSettings,
     pub(super) windows_event_watcher_active: bool,
@@ -28,6 +30,11 @@ pub(super) fn automation_snapshot(shared: &SharedAutomationState) -> Option<Auto
         guarded_thresholds: std::mem::take(&mut state.pending_guarded_thresholds),
         keep_running_resets: std::mem::take(&mut state.pending_keep_running_resets),
         instance_limits_resets: std::mem::take(&mut state.pending_instance_limits_resets),
+        instance_limits_preview: state
+            .status
+            .instance_limits
+            .as_ref()
+            .and_then(|view| view.preview.clone()),
         instance_balancing_resets: std::mem::take(&mut state.pending_instance_balancing_resets),
         sleep_prevention_settings: std::mem::take(&mut state.pending_sleep_prevention_settings),
         windows_event_watcher_active: state.windows_event_watcher_active,

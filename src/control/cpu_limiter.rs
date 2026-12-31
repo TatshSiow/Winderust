@@ -222,6 +222,16 @@ pub(crate) struct CpuLimiterController {
 }
 
 impl CpuLimiterController {
+    #[cfg(test)]
+    pub(crate) fn idle_without_worker(suspension: Arc<Mutex<SuspensionController>>) -> Self {
+        Self {
+            suspension,
+            state: Arc::default(),
+            command_event: CommandEvent::new().unwrap(),
+            worker: None,
+        }
+    }
+
     pub(crate) fn new(suspension: Arc<Mutex<SuspensionController>>) -> Result<Self, String> {
         let state = Arc::new(Mutex::new(WorkerState::default()));
         let command_event = CommandEvent::new()?;
@@ -505,6 +515,13 @@ impl CpuLimiterController {
         self.state
             .lock()
             .map_or(true, |state| !state.targets.is_empty())
+    }
+
+    /// A retained worker can be idle. A contended or failed worker cannot confirm that.
+    pub(crate) fn targets_busy_or_unknown(&self) -> bool {
+        self.state.try_lock().map_or(true, |state| {
+            state.shutdown || state.fatal_error.is_some() || !state.targets.is_empty()
+        })
     }
 
     pub(crate) fn release_in_progress(&self) -> bool {
@@ -968,15 +985,13 @@ mod tests {
     fn empty_refresh_prunes_orphaned_coverage_without_accessing_suspension() {
         let owner = target(1, Vec::new()).suspension_target.key();
         let child = target(2, vec![1]).suspension_target.key();
-        let mut controller = CpuLimiterController {
-            suspension: Arc::new(Mutex::new(SuspensionController::default())),
-            state: Arc::new(Mutex::new(WorkerState {
-                covered_targets: BTreeMap::from([(child, owner)]),
-                ..Default::default()
-            })),
-            command_event: CommandEvent::new().unwrap(),
-            worker: None,
-        };
+        let mut controller = CpuLimiterController::idle_without_worker(Arc::default());
+        controller
+            .state
+            .lock()
+            .unwrap()
+            .covered_targets
+            .insert(child, owner);
         assert!(catch_unwind(AssertUnwindSafe(|| {
             let _guard = controller.suspension.lock().unwrap();
             panic!("test suspension lock poison");
@@ -984,11 +999,14 @@ mod tests {
         .is_err());
 
         assert_eq!(controller.replace_targets(Vec::new()), Ok(()));
+        assert!(!controller.targets_busy_or_unknown());
         {
             let mut state = controller.state.lock().unwrap();
+            assert!(controller.targets_busy_or_unknown());
             assert!(state.covered_targets.is_empty());
             state.fatal_error = Some("worker failed".to_owned());
         }
+        assert!(controller.targets_busy_or_unknown());
         assert_eq!(
             controller.replace_targets(Vec::new()),
             Err("worker failed".to_owned())
@@ -1210,6 +1228,11 @@ mod tests {
             std::slice::from_ref(&child_key)
         );
         assert!(retained_covered_owner(&state, &child_key).is_none());
+        let controller = CpuLimiterController::idle_without_worker(Arc::default());
+        *controller.state.lock().unwrap() = state;
+        assert!(controller.targets_busy_or_unknown());
+        controller.state.lock().unwrap().targets.clear();
+        assert!(!controller.targets_busy_or_unknown());
     }
 
     #[test]
