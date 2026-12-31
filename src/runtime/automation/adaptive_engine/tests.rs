@@ -1796,7 +1796,7 @@ fn restraint_target_observations(
 fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), String> {
     use super::super::{active_power_source_settings, SourcePolicy};
     use crate::{
-        config::ProcessPrioritySetting::{BelowNormal, Idle, Normal},
+        config::ProcessPrioritySetting::{AboveNormal, BelowNormal, Idle, Normal},
         control::priority_efficiency::current_process_priority,
         foreground::{active_window::process_from_id, process_list::process_cpu_times},
     };
@@ -1808,6 +1808,8 @@ fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), S
         SourceLost,
         StaleGeneration,
         FocusLost,
+        ManualOverride,
+        ProfileDisabled,
         ExplicitClaim,
     }
 
@@ -1879,6 +1881,11 @@ fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), S
         (Game, Normal),
         (Game, Normal),
         (Game, BelowNormal),
+        (ManualOverride, AboveNormal),
+        (ProfileDisabled, AboveNormal),
+        (Game, Normal),
+        (Game, Normal),
+        (Game, BelowNormal),
         (ExplicitClaim, Idle),
         (SourceLost, Idle),
         (SourceLost, Idle),
@@ -1888,6 +1895,22 @@ fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), S
     .into_iter()
     .enumerate()
     {
+        if matches!(step, ManualOverride) {
+            assert_eq!(read()?, BelowNormal);
+            let result = priority
+                .apply_process_list_priority(
+                    &target,
+                    AboveNormal,
+                    false,
+                    &configured.advanced.process_guard,
+                )
+                .map_err(|error| error.to_string())?;
+            assert_eq!(result, ProcessPropertyApplyOutcome::Applied);
+            assert_eq!(read()?, AboveNormal);
+        }
+        if matches!(step, ProfileDisabled) {
+            configured.battery_profile_mut().adaptive_game_profiles[0].enabled = false;
+        }
         if matches!(step, ExplicitClaim) {
             let outcome = priority
                 .apply_priority_claim(
@@ -1996,12 +2019,16 @@ fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), S
         assert_eq!(sampled, !paused);
         assert_eq!(
             status.game_match,
-            (plugged_in == Some(false) && !paused).then_some((pid, 15, 5))
+            (plugged_in == Some(false) && !paused && !matches!(step, ProfileDisabled))
+                .then_some((pid, 15, 5))
         );
         assert_eq!(status.failed_processes, 0, "{status:?}");
         assert_eq!(read()?, expected, "{elapsed_ms} ms: {status:?}");
         assert_eq!(priority.has_managed_state(), expected != Normal);
-        assert_eq!(priority.has_policy_claims(), expected != Normal);
+        assert_eq!(
+            priority.has_policy_claims(),
+            matches!(expected, BelowNormal | Idle)
+        );
         let restrained = expected == BelowNormal;
         assert_eq!(priority.has_adaptive_restraint_claims(), restrained);
         assert_eq!(
@@ -2015,6 +2042,24 @@ fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), S
             priority.policy_managed_process_count(ControlOwner::ProcessPriority),
             usize::from(expected == Idle)
         );
+        assert_eq!(
+            priority.policy_managed_process_count(ControlOwner::ProcessList),
+            usize::from(expected == AboveNormal)
+        );
+        if matches!(step, ProfileDisabled) {
+            // The previous restraint cannot authorize restoring the manual override.
+            let guard = &configured.advanced.process_guard;
+            assert!(!priority
+                .restore_process_list_priority(&target, BelowNormal, false, guard)
+                .map_err(|error| error.to_string())?);
+            assert_eq!(read()?, AboveNormal);
+            assert!(priority
+                .restore_process_list_priority(&target, AboveNormal, false, guard)
+                .map_err(|error| error.to_string())?);
+            assert_eq!(read()?, baseline);
+            assert!(!priority.has_managed_state() && !priority.has_policy_claims());
+            configured.battery_profile_mut().adaptive_game_profiles[0].enabled = true;
+        }
     }
     let release = priority.release_all_priority_policy(ControlOwner::ProcessPriority);
     assert!(release.failures.is_empty());
@@ -2024,6 +2069,7 @@ fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), S
     println!(
         "Verified owned child priority and restoration. Simulated focus, process grouping and CPU. \
          Simulated AC, battery and repeated power-source loss. \
+         Verified manual Process List override across Game disable and checked restore. \
          Native session {session}, simulated foreground session: {}",
         session == 0
     );

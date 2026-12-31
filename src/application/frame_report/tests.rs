@@ -150,6 +150,19 @@ fn stream_identity_and_display_gaps_never_mix_cadences() {
     let s = &report.streams[0];
     assert_eq!((s.application.as_str(), s.missing_display), ("遊戲,甲", 1));
     assert_eq!((s.present.invalid, s.display.invalid), (1, 2));
+    for (display, invalid) in [(false, 1), (true, 2)] {
+        let source = Selection {
+            import: 1,
+            stream: 0,
+            display,
+            span: 0,
+        };
+        let pin = Baseline::pin("a.csv", &report, source).unwrap();
+        assert_eq!(
+            (pin.unidentified, pin.missing_display, pin.invalid),
+            (1, 1, invalid)
+        );
+    }
     let durations = |series: &crate::metric_values::frame_report::Series| {
         series
             .spans
@@ -216,6 +229,17 @@ fn clock_and_type_breaks_need_fresh_anchors() {
         (1, 1, 1, 2)
     );
     assert_eq!(s.present.spans.len(), 5);
+    let source = Selection {
+        import: 1,
+        stream: 0,
+        display: false,
+        span: 0,
+    };
+    let pin = Baseline::pin("a.csv", &report, source).unwrap();
+    assert_eq!(
+        (pin.generated, pin.unknown, pin.resets, pin.spans),
+        (1, 1, 1, 5)
+    );
     assert!(s.present.spans.iter().all(|span| span.count == 1));
 }
 

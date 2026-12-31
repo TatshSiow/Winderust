@@ -119,7 +119,10 @@ To check Game priority restoration on Windows, run
 The test changes only its disposable child. It supplies focus, process grouping,
 CPU samples and power-source observations. It reads the child's actual priority
 through repeated loss of power-source evidence, fresh qualification, changes in
-focus and a competing claim. Session zero also needs simulated foreground
+focus and a competing claim. A manual Process List priority change must survive
+disabling the Game profile. Restore must reject the old restraint value and restore
+the original baseline only when the manual value still matches.
+Session zero also needs simulated foreground
 session evidence. A real game session is still required to measure responsiveness.
 
 For file-based editing, close Winderust before editing `settings.toml` beside the executable,

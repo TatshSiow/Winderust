@@ -34,15 +34,30 @@ fn accepts_only_one_versioned_read_per_request() {
 
 #[test]
 fn rejects_missing_or_misdirected_success_responses() {
-    let mut result = json!({"protocol_version":1, "request_id":1, "outcome":"ok"});
+    let runtime = RuntimeHandle::idle_for_report_test();
+    let mut status = reply(&runtime, &Query::Status.encode().unwrap());
+    assert!(valid_response(&Query::Status, &status));
+    status["status"]["app_suspension"]["path"] = json!("private.exe");
+    assert!(!valid_response(&Query::Status, &status));
+    status["status"] = json!({"generation":2, "automation_enabled":true, "observed_age_ms":null});
+    assert!(!valid_response(&Query::Status, &status));
+
     let query = Query::Explain {
         pid: NonZeroU32::new(7).unwrap(),
     };
+    runtime.publish_suspension_for_report_test(7, 1234);
+    let mut result = reply(&runtime, &query.encode().unwrap());
+    assert!(valid_response(&query, &result));
     assert!(!valid_response(&Query::Status, &result));
+    result["process"]["evidence"]["app_suspension_claim"] = json!(false);
     assert!(!valid_response(&query, &result));
-    result["process"] = json!({"pid":7, "generation":2, "observed_age_ms":null, "evidence":{"state":"observed","creation_time_100ns":"1234"}});
+    result["process"]["evidence"]["adaptive_restraint"] = json!("unknown");
+    assert!(!valid_response(&query, &result));
+    result["process"]["evidence"]["adaptive_restraint"] = json!("restoration_pending");
     assert!(valid_response(&query, &result));
     result["process"]["pid"] = json!(8);
+    assert!(!valid_response(&query, &result));
+    result["process"] = json!({"pid":7, "generation":2, "observed_age_ms":null, "evidence":{"state":"observed","creation_time_100ns":"1234"}});
     assert!(!valid_response(&query, &result));
 }
 

@@ -4,7 +4,7 @@ use crate::{
     features::cpu_control::adaptive_engine_process::RestraintIdlePause,
     process_values::{app_suspension::AppSuspensionStatus, AdaptiveRestraintState},
 };
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use std::sync::{MutexGuard, TryLockError};
 
 /// The restraint audit chains multiple controllers' ledgers and is not PID sorted.
@@ -121,7 +121,8 @@ impl RuntimeHandle {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct StatusReport {
     generation: u64,
     observed_age_ms: Option<u64>,
@@ -152,14 +153,15 @@ pub(crate) struct StatusReport {
     restoring_previous_power_plan: bool,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PolicyReport {
     enabled: bool,
     adjusted_processes: usize,
     pause: Option<Pause>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Pause {
     PowerSourceUnknown,
@@ -207,7 +209,7 @@ fn decimal_string<S: Serializer>(time: &u64, serializer: S) -> Result<S::Ok, S::
     serializer.collect_str(time)
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RestraintEvidence {
     PriorityVerified,
