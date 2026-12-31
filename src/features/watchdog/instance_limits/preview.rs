@@ -141,7 +141,9 @@ pub(crate) fn advance(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process_values::instance_limits::{Incident, Installation, Notification};
+    use crate::process_values::instance_limits::{
+        Incident, Installation, Notification, DEFAULT_PREVIEW_SECONDS,
+    };
     use std::time::Duration;
 
     fn status(at: Instant) -> InstanceLimitsStatus {
@@ -153,6 +155,7 @@ mod tests {
                 rule: "worker.exe".into(),
                 path: Some(r"C:\A\worker.exe".into()),
                 maximum: 1,
+                preview_grace_seconds: DEFAULT_PREVIEW_SECONDS,
                 count: SampleCount::Exact(2),
                 incident: Incident::Excess,
                 notification: Notification::Accepted,
@@ -166,7 +169,13 @@ mod tests {
         use PreviewOutcome::*;
         let zero = Instant::now();
         let second = |s| zero + Duration::from_secs(s);
-        let selected = start(&status(zero), 0, 2, zero).unwrap();
+        let accepted = status(zero);
+        let selected = start(&accepted, 0, 2, zero).unwrap();
+        assert_eq!(selected.target.grace_seconds, 2);
+        assert_eq!(
+            accepted.rows[0].preview_grace_seconds,
+            DEFAULT_PREVIEW_SECONDS
+        );
         let first = advance(
             &selected,
             &status(zero),
