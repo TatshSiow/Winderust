@@ -16,6 +16,25 @@ compatibility-sensitive boundaries; routine window rendering and infrastructure 
 | [Process List and Dashboard APIs](windows-metrics.md) | [Process List resource usage](windows-metrics.md#process-list-resource-usage) · [GPU Engine utilization](windows-metrics.md#gpu-engine-utilization) · [Adaptive Processor Power process I/O](windows-metrics.md#adaptive-processor-power-process-io) · [Dashboard disk I/O](windows-metrics.md#dashboard-disk-io) · [Dashboard memory usage](windows-metrics.md#dashboard-memory-usage) · [Dashboard network rates](windows-metrics.md#dashboard-network-rates) · [Process icons](windows-metrics.md#process-icons) · [Process icon extraction](windows-metrics.md#process-icon-extraction) · [Executable properties](windows-metrics.md#executable-properties) |
 | [Desktop integration APIs](windows-desktop.md) | [System tray lifecycle](windows-desktop.md#system-tray-lifecycle) · [Tray restoration](windows-desktop.md#tray-restoration) · [Single-instance window restoration](windows-desktop.md#single-instance-window-restoration) · [Tray UI wakeups](windows-desktop.md#tray-ui-wakeups) · [Administrator relaunch and single-instance handoff](windows-desktop.md#administrator-relaunch-and-single-instance-handoff) · [Start with Windows](windows-desktop.md#start-with-windows) · [Update checks](windows-desktop.md#update-checks) · [External web links](windows-desktop.md#external-web-links) · [Appearance change notifications](windows-desktop.md#appearance-change-notifications) · [UI animation preference](windows-desktop.md#ui-animation-preference) · [Accent color picker](windows-desktop.md#accent-color-picker) · [Mixed-DPI window geometry](windows-desktop.md#mixed-dpi-window-geometry) · [Themed window chrome](windows-desktop.md#themed-window-chrome) |
 
+## Read-only CLI
+
+Host [binds one local pipe](../src/cli/pipe.rs) with
+[CreateNamedPipeW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipew).
+Reject remote clients and name collisions. The [logon DACL](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)
+grants specific data, attribute and synchronize rights. Generic write would also
+permit creating another instance. Both ends use the kernel-provided peer PID
+([client](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-getnamedpipeclientprocessid),
+[server](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-getnamedpipeserverprocessid)).
+The [identity reader](../src/platform/windows/cli_identity.rs) compares the live image path
+and [token information](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-gettokeninformation).
+This check does not attest executable contents or authorize mutations.
+
+Each connection permits one 128-byte request and a reply up to 16 KiB, with
+a two-second transfer wait budget. There is no application queue. On stop or timeout,
+[cancel](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex)
+the specific operation and drain completion before releasing its buffers.
+Cancellation can outlast the transfer budget. Host bounds its own shutdown wait separately.
+
 ## Maintenance contract
 
 The [executable identity reader](../src/platform/windows/executable_identity.rs) uses

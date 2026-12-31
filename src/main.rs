@@ -170,6 +170,9 @@ fn run() {
     }
 
     let wait_for_previous_instance = privilege::elevated_relaunch_requested();
+    let enable_cli = std::env::args_os()
+        .skip(1 + usize::from(wait_for_previous_instance))
+        .eq([privilege::ENABLE_CLI]);
     let wait_ms = if wait_for_previous_instance {
         windows_sys::Win32::System::Threading::INFINITE
     } else {
@@ -193,7 +196,7 @@ fn run() {
         }
     };
     if !privilege::is_running_as_admin() {
-        if let Err(error) = privilege::relaunch_as_admin() {
+        if let Err(error) = privilege::relaunch_as_admin(enable_cli) {
             drop(single_instance_guard);
             show_startup_error(&rust_i18n::t!(
                 "admin_rights.relaunch_failed",
@@ -270,6 +273,21 @@ fn run() {
         &runtime_settings,
     )));
 
+    let listener = if enable_cli {
+        cli::Listener::start(&runtime)
+            .map_err(|error| {
+                let warning = rust_i18n::t!(
+                    "status.cli_start_failed",
+                    locale = settings.persisted().general.language.locale(),
+                    error = error
+                );
+                backend::diagnostics::error("cli.start_failed", &warning);
+                startup_warnings.push(warning.into_owned());
+            })
+            .ok()
+    } else {
+        None
+    };
     let session = application::workspace::Session::new(runtime, recovery_client);
     let workspace_error = ui::run_workspace(
         settings,
@@ -290,6 +308,9 @@ fn run() {
     .err();
     if let Some(error) = &workspace_error {
         backend::diagnostics::error("ui.workspace.failed", error);
+    }
+    if let Err(error) = listener.map(cli::Listener::finish).transpose() {
+        backend::diagnostics::error("cli.shutdown_failed", error);
     }
     if let Err(error) = session.shutdown() {
         backend::diagnostics::shutdown_warning("recovery.watchdog.shutdown_failed", &error);

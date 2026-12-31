@@ -330,6 +330,7 @@ status:
   file_dialog_unavailable: "Windows couldn't open the file dialog. Try again."
   priority_recovery_blocked: "Automatic priority updates are paused. Choose Exit from the tray menu to let Winderust attempt recovery."
   single_instance_failed: "Winderust could not check whether it is already running. %{error}"
+  cli_start_failed: "Read-only CLI queries are unavailable. %{error}"
   restore_listener_failed: "Winderust could not enable window restoration from a second launch. %{error}"
   workspace_start_failed: "Winderust could not open its window. %{error}"
   previous_recovery_running: "Winderust is still restoring changes from its previous session. Try opening it again when recovery finishes."
