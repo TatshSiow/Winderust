@@ -43,6 +43,22 @@ function Assert-ListenerAbsent([string]$Query = 'status') {
     }
 }
 
+function Assert-OfflineCapabilities {
+    $result = Invoke-ResidentQuery $image capabilities
+    if ($result.Code -ne 0 -or $result.Error) { throw 'Offline capability query failed.' }
+    $caps = $result.Text | ConvertFrom-Json
+    $product = & (Join-Path $PSScriptRoot 'release_package.ps1')
+    if ($caps.version -cne $product.version -or $caps.protocol_version -ne 1 -or
+        $caps.request_id -ne 1 -or $caps.commands_per_invocation -ne 1 -or
+        ($caps.commands -join '|') -cne 'help|version|capabilities --json|status --json|explain --pid <pid> --json' -or
+        $caps.resident_queries -ne $true -or $caps.resident_opt_in -cne '--enable-read-only-cli' -or
+        ($caps.observed_claims -join '|') -cne 'app_suspension|adaptive_restraint' -or
+        $caps.max_restraint_rows -ne 256 -or $caps.mutations -ne $false) {
+        throw 'Unexpected read-only CLI capabilities.'
+    }
+    if (Get-Process -Name winderust -ErrorAction SilentlyContinue) { throw 'CLI started a workspace or helper.' }
+}
+
 function Get-WorkspaceHelper([Diagnostics.Process]$Workspace) {
     $deadline = [DateTime]::UtcNow.AddSeconds(25)
     do {
@@ -56,6 +72,28 @@ function Get-WorkspaceHelper([Diagnostics.Process]$Workspace) {
     Get-Process -Id $children[0].ProcessId
 }
 
+function Read-PublishedView($Result, [string]$Field, [string]$Outcome) {
+    $reply = $Result.Text | ConvertFrom-Json
+    $view = $reply.$Field
+    if ($reply.protocol_version -ne 1 -or $reply.request_id -ne 1 -or $reply.outcome -cne $Outcome -or
+        $view.generation -isnot [long] -or $view.generation -lt 1 -or
+        $view.PSObject.Properties.Name -cnotcontains 'observed_age_ms' -or $null -ne $view.observed_age_ms) {
+        throw "Expected a published $Field view with unknown observation age."
+    }
+    $view
+}
+
+function Assert-IdleStatus($Result) {
+    if ($Result.Code -ne 0 -or $Result.Error) { throw "Status failed ($($Result.Code)): $($Result.Error)" }
+    $status = Read-PublishedView $Result status ok
+    if ($status.automation_enabled -ne $true -or $status.worker_accepting_work -ne $false -or
+        $status.worker_error_pending -ne $false -or $status.system_requested -ne $false -or
+        $status.display_requested -ne $false -or $null -ne $status.timer_resolution_requested_100ns -or
+        $status.app_suspension.adjusted_processes -ne 0 -or $status.adaptive_engine_process.adjusted_processes -ne 0) {
+        throw 'Expected idle automation without active claims.'
+    }
+}
+
 function Assert-EnabledQueries([Diagnostics.Process]$Workspace, [Diagnostics.Process]$Helper) {
     $deadline = [DateTime]::UtcNow.AddSeconds(25)
     do {
@@ -64,22 +102,24 @@ function Assert-EnabledQueries([Diagnostics.Process]$Workspace, [Diagnostics.Pro
         if ($result.Code -notin 3,6) { break }
         Start-Sleep -Milliseconds 150
     } while ([DateTime]::UtcNow -lt $deadline)
-    if ($result.Code -ne 0) { throw "Status failed ($($result.Code)): $($result.Error)" }
-    $status = $result.Text | ConvertFrom-Json
-    if ($status.outcome -ne 'ok' -or $status.protocol_version -ne 1 -or
-        $null -eq $status.status.generation -or $status.status.worker_error_pending -ne $false) {
-        throw 'Expected healthy live status.'
-    }
+    Assert-IdleStatus $result
     $denied = Invoke-ResidentQuery $other status
     if ($denied.Code -ne 4 -or $denied.Text) { throw 'A different executable path must be denied.' }
-    $unknown = Invoke-ResidentQuery $image "explain --pid $($Workspace.Id)"
-    if ($unknown.Code -ne 3) { throw 'Unexpected evidence for the workspace itself.' }
-    $report = $unknown.Text | ConvertFrom-Json
-    if ($report.outcome -ne 'unavailable' -or $report.process.pid -ne $Workspace.Id -or
-        $report.process.evidence.state -ne 'unavailable') { throw 'Missing or misdirected explanation.' }
-    $again = Invoke-ResidentQuery $image status
-    if ($again.Code -ne 0 -or ($again.Text | ConvertFrom-Json).outcome -ne 'ok' -or
-        $Workspace.HasExited -or $Helper.HasExited) { throw 'Workspace ownership changed during queries.' }
+    foreach ($value in '0', '00000000007', '4294967296', [char]0xFF17) {
+        $invalid = Invoke-ResidentQuery $image "explain --pid $value"
+        if ($invalid.Code -ne 2 -or $invalid.Text -or $invalid.Error -cnotmatch '^invalid_input:') {
+            throw "Invalid PID was not rejected locally: $value"
+        }
+    }
+    foreach ($value in $Workspace.Id.ToString('D10'), '4294967295') {
+        $unknown = Invoke-ResidentQuery $image "explain --pid $value"
+        if ($unknown.Code -ne 3 -or $unknown.Error -cnotmatch '^unavailable:') { throw "Unexpected evidence for PID $value." }
+        $process = Read-PublishedView $unknown process unavailable
+        if ($process.pid -isnot [long] -or $process.pid -ne [long]$value -or
+            $process.evidence.state -cne 'unavailable') { throw "Misdirected explanation for PID $value." }
+    }
+    Assert-IdleStatus (Invoke-ResidentQuery $image status)
+    if ($Workspace.HasExited -or $Helper.HasExited) { throw 'Workspace ownership changed during queries.' }
 }
 
 function Assert-DefaultOff([Diagnostics.Process]$Workspace, [Diagnostics.Process]$Helper) {
@@ -105,6 +145,7 @@ function Assert-DefaultOff([Diagnostics.Process]$Workspace, [Diagnostics.Process
 
 $launch = @{ FilePath = $image; WorkingDirectory = $directory; WindowStyle = 'Hidden'; PassThru = $true }
 $log = Join-Path $directory 'winderust-recovery.log'
+Assert-OfflineCapabilities
 Assert-ListenerAbsent
 foreach ($enabled in $true, $false) {
     # Reuse the same image and directory to catch persisted consent. Count only new log lines.
@@ -119,6 +160,12 @@ foreach ($enabled in $true, $false) {
         $helper = Get-WorkspaceHelper $workspace
         if ($enabled) { Assert-EnabledQueries $workspace $helper }
         else { Assert-DefaultOff $workspace $helper }
+        $current = Get-WorkspaceHelper $workspace
+        try {
+            if ($helper.HasExited -or $current.Id -ne $helper.Id) { throw 'Recovery helper changed during queries.' }
+        } finally {
+            $current.Dispose()
+        }
     } finally {
         if (!$workspace.HasExited) { $workspace.Kill() }
         if (!$workspace.WaitForExit(5000)) { throw 'Workspace termination unconfirmed.' }
@@ -133,5 +180,7 @@ foreach ($enabled in $true, $false) {
         }
     }
     Assert-ListenerAbsent
+    Assert-ListenerAbsent 'explain --pid 4294967295'
 }
+Write-Host 'cli-contract capabilities=offline pid=bounded age=unknown idle=confirmed helper=unchanged'
 Write-Host 'cli-workspace elevated=true status=ok other-image=denied explain=unavailable repeat=ok parent-loss=observed helper=exited endpoint=absent default=off second-launch=off'
