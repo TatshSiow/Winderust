@@ -76,6 +76,7 @@ pub(super) fn page_icon(page: Page) -> IconName {
         Page::ResourceThresholds => IconName::Monitor,
         Page::ProcessorAffinityHard => IconName::Lock,
         Page::InstanceBalancing => IconName::Compare,
+        Page::ProcessorGroups => IconName::Modules,
         Page::ByFocus => IconName::Locate,
         Page::ByTime => IconName::Calendar,
         Page::ActionLog => IconName::FileText,
@@ -83,6 +84,7 @@ pub(super) fn page_icon(page: Page) -> IconName {
         Page::KeyboardShortcuts => IconName::Keyboard,
         Page::Notifications => IconName::Bell,
         Page::ExperimentalFeatures => IconName::Lightbulb,
+        Page::Diagnostics => IconName::Monitor,
         Page::TimerResolution => IconName::Hourglass,
         Page::About => IconName::Info,
     }

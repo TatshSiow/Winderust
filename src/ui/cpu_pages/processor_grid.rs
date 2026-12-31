@@ -61,7 +61,7 @@ pub(super) fn selection_grid(
     )
 }
 
-fn processor_grid(
+pub(super) fn processor_grid(
     ui: &mut Ui<'_>,
     topology: &CpuTopology,
     frequencies: Option<&[u32; 64]>,
