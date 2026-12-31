@@ -1,5 +1,7 @@
 //! Per-installation qualification, notification eligibility and settings invalidation.
 //! Counts carry no process handles or permission to change process state.
+pub(crate) mod preview;
+
 use std::{
     path::Path,
     time::{Duration, Instant},
