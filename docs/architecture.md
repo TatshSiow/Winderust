@@ -193,6 +193,9 @@ and limits of source analysis.
 ### Startup and UI
 
 - `src/main.rs`: app entry, single-instance guard, elevation, and runtime startup.
+- Host handles [offline CLI queries](development.md#offline-cli) in [cli.rs](../src/cli.rs)
+  before helper dispatch. Responses describe this executable. They require no
+  Application session, portable settings, recovery client or background worker.
 - Host supplies tray and diagnostic callbacks when starting Runtime. The tray owns
   visibility and localized notification delivery. Runtime unregisters its own listener
   before joining the worker. Input hooks and Windows event watchers report errors on
