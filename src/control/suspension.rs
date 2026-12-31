@@ -588,6 +588,10 @@ where
         Ok(outcome)
     }
 
+    pub(crate) fn has_managed_state(&self) -> bool {
+        !self.managed.is_empty()
+    }
+
     pub(crate) fn managed_process_paths(&self) -> impl Iterator<Item = (u32, &Path)> + '_ {
         self.managed
             .iter()
