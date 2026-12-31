@@ -175,7 +175,7 @@ fn values(span: &Span, budget: usize) -> [Option<f64>; 7] {
         Some(span.p99_ms).filter(valid),
         span.low_1.filter(valid),
         span.low_01.filter(valid),
-        (over <= span.count).then(|| 100.0 * over as f64 / span.count as f64),
+        (over <= span.count).then_some(100.0 * over as f64 / span.count as f64),
     ]
 }
 
@@ -184,8 +184,9 @@ fn changes(before: Option<f64>, after: Option<f64>) -> (Option<f64>, Option<f64>
         return (None, None);
     };
     let delta = b - a;
-    let percentage = (a > 0.0)
-        .then(|| delta / a * 100.0)
+    let percentage = before
+        .filter(|&value| value > 0.0)
+        .map(|value| delta / value * 100.0)
         .filter(|v| v.is_finite());
     (delta.is_finite().then_some(delta), percentage)
 }
