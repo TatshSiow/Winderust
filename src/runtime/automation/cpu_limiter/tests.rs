@@ -116,6 +116,49 @@ fn detected_tier_groups_processes_from_the_same_app() {
 }
 
 #[test]
+fn duty_cycle_skips_only_the_matching_affinity_generation_and_path() {
+    let settings = CpuLimiterSettings {
+        enabled: true,
+        focus_allowed_cpu_time_percent: 50,
+        visible_window_allowed_cpu_time_percent: 50,
+        background_allowed_cpu_time_percent: 50,
+        rules: vec![rule()],
+    };
+    // A guarded row reaches eligibility only if affinity did not already cover it.
+    // No variant may send a target to the controller.
+    let process = ProcessInfo {
+        creation_time: Some(7),
+        image_path: Some(r"C:\Apps\encoder.exe".into()),
+        ..ProcessInfo::from_entry(42, 0, "encoder.exe".into())
+    };
+    let mut controller =
+        CpuLimiterController::new(Arc::new(Mutex::new(SuspensionController::default()))).unwrap();
+    let mut manager = CpuLimiterManager::default();
+    let key = |creation, path: &str| ProcessTargetKey::new(42, creation, Path::new(path));
+    for (owner, skipped) in [
+        (None, 1),
+        (Some(key(7, "c:/APPS/encoder.exe")), 0),
+        (Some(key(8, "c:/APPS/encoder.exe")), 1),
+        (Some(key(7, "c:/Other/encoder.exe")), 1),
+    ] {
+        let status = manager.update(
+            &mut controller,
+            DutyLimiterCycle {
+                settings: &settings,
+                automation_enabled: true,
+                allow_cross_session_process_control: true,
+                process_guard: &Default::default(),
+                affinity_targets: &owner.into_iter().collect(),
+            },
+            &mut CycleObservations::with_processes(vec![process.clone()]),
+            &mut ActionLog::default(),
+        );
+        assert_eq!(status.skipped_processes, skipped);
+        assert_eq!(status.tracked_processes, 0);
+    }
+}
+
+#[test]
 fn unverified_foreground_executable_pauses_focus_dependent_limits() {
     let process_id = std::process::id();
     let process = ProcessInfo {

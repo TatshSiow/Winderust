@@ -42,6 +42,9 @@
 
 Download and extract the release ZIP, then run `winderust.exe`. Settings are saved in `settings.toml` beside the executable.
 
+Use the [offline CLI](docs/development.md#offline-cli) to check the executable version
+and supported commands without opening the workspace.
+
 Check the [changelog](CHANGELOG.md) before upgrading; settings formats might still changeing between alpha phases.
 
 ## Run/Build it yourself
