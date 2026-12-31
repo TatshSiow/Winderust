@@ -161,6 +161,10 @@ impl Editor {
         self.tabs.get(&page).copied().unwrap_or_default()
     }
 
+    pub(super) fn open_game_profiles(&mut self) {
+        self.tabs.insert(Page::AdaptiveEngine, Tab::Game);
+    }
+
     pub(super) fn prepare_page(&mut self, page: Page) {
         if self.page == Some(page) {
             return;

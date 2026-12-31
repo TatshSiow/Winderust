@@ -93,8 +93,10 @@ blocks automatic saving. Disable zoning or supply the intended block explicitly.
 
 ### Game workload profiles
 
-Under **CPU Control → Adaptive Engine → Game profiles**, choose Plugged In or On Battery
-and select **Add rule**. Name the profile and enter or browse to the game's exact executable.
+Open **CPU Control → Adaptive Engine → Game profiles** or search for **Game profiles**.
+Search opens the same tab and keeps the selected power source and staged changes.
+Choose Plugged In or On Battery and select **Add rule**. Name the profile and enter
+or browse to the game's exact executable.
 A launcher needs its own entry. New rules start disabled and copy the selected source's
 Busy app and App recovery thresholds. Adjust the percentages and check **Enable** to opt in.
 **Done** stages the rule. **Save** publishes all staged settings. Cancel leaves the original rule intact.

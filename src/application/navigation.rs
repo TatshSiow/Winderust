@@ -499,11 +499,26 @@ impl std::fmt::Display for SearchScope {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum SearchDestination {
+    Page(Page),
+    GameProfiles,
+}
+
+impl SearchDestination {
+    pub(crate) fn page(self) -> Page {
+        match self {
+            Self::Page(page) => page,
+            Self::GameProfiles => Page::AdaptiveEngine,
+        }
+    }
+}
+
 pub(crate) fn navigation_search_choices(
     query: &str,
     advanced: bool,
     scope: SearchScope,
-) -> Vec<Page> {
+) -> Vec<SearchDestination> {
     let mut pages = if query.trim().is_empty() {
         workspace_sections(advanced)
             .filter(|section| scope.0 == Some(section.landing_page))
@@ -518,7 +533,30 @@ pub(crate) fn navigation_search_choices(
         pages.retain(|page| page.section_landing_page() == section);
     }
     pages.dedup();
-    pages
+    let mut choices: Vec<_> = pages.into_iter().map(SearchDestination::Page).collect();
+    if matches!(scope.0, None | Some(Page::CpuControl)) {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            // Browsing CPU Control shows the tab beside its parent. Empty All stays empty.
+            if let Some(i) = choices
+                .iter()
+                .position(|item| item.page() == Page::AdaptiveEngine)
+            {
+                choices.insert(i + 1, SearchDestination::GameProfiles);
+            }
+        } else {
+            let title = t!("adaptive_game.title").to_lowercase();
+            if title.contains(&query) || "game profiles".contains(&query) {
+                // A partial hit must not displace the usual Enter target for a page search.
+                let direct = query == title || matches!(query.as_str(), "game" | "game profiles");
+                choices.insert(
+                    if direct { 0 } else { choices.len() },
+                    SearchDestination::GameProfiles,
+                );
+            }
+        }
+    }
+    choices
 }
 
 pub(crate) fn search_selection(selected: usize, count: usize, down: bool) -> usize {
@@ -971,6 +1009,21 @@ mod tests {
             );
         }
         assert!(search_pages("ETW", false).contains(&Page::ExperimentalFeatures));
+    }
+
+    #[test]
+    fn game_profiles_are_scoped_to_cpu_control_without_a_second_page() {
+        let choices =
+            |query: &str, section| navigation_search_choices(query, false, SearchScope(section));
+        let game = SearchDestination::GameProfiles;
+        assert_eq!(choices("GAME", None).first(), Some(&game));
+        assert!(choices("", None).is_empty());
+        assert!(!choices("game", Some(Page::PowerPlanControl)).contains(&game));
+        let cpu = choices("", Some(Page::CpuControl));
+        assert!(cpu
+            .windows(2)
+            .any(|items| items == [SearchDestination::Page(Page::AdaptiveEngine), game]));
+        assert_eq!(cpu.iter().filter(|&&item| item == game).count(), 1);
     }
 
     #[test]

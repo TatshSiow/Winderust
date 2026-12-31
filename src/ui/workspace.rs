@@ -15,7 +15,7 @@ use super::{ReadRequest, ReaderState, Reading};
 use crate::application::interrupt_timing::StartCapture;
 use crate::application::navigation::{
     feature_page_enabled, feature_toggle, section_enabled_feature_count, workspace_sections,
-    workspace_shortcut_defaults, History, Page,
+    workspace_shortcut_defaults, History, Page, SearchDestination,
 };
 use crate::application::settings::SettingsResult;
 use crate::application::SettingsEditor;
@@ -330,7 +330,7 @@ impl Workspace {
         let results_width =
             panel_width.max((12.0 * ui.theme().font_size).min(TITLE_SEARCH_MAX_WIDTH));
         let results_left = search_left.min(window_width - results_width - 16.0);
-        if let Some(page) = self.search.panel(
+        if let Some(destination) = self.search.panel(
             ui,
             &input,
             (results_left, results_width),
@@ -338,7 +338,13 @@ impl Workspace {
             search_reveal,
             self.settings.global().advanced.show_advanced_controls,
         ) {
-            self.navigate(page);
+            if !self.title_search_available(ui) {
+                return;
+            }
+            self.navigate(destination.page());
+            if destination == SearchDestination::GameProfiles {
+                self.cpu.open_game_profiles();
+            }
         }
     }
 
@@ -3499,6 +3505,68 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn search_opens_the_game_tab_without_changing_the_source_or_draft_in_both_languages() {
+        crate::ui::test_both_languages(|language| {
+            let mut saved = Settings::default();
+            saved.general.enabled = false;
+            saved.general.language = language;
+            let mut settings = SettingsEditor::with_memory_storage(saved);
+            let session = Session::for_test(&mut settings);
+            let source = if PowerProfileStatus::read().no_system_battery {
+                PowerSourceProfile::PluggedIn
+            } else {
+                PowerSourceProfile::OnBattery
+            };
+            settings.select_power_source(source);
+            let original = settings.persisted().clone();
+            settings
+                .adaptive_engine_process
+                .background_app_cpu_threshold_percent = 31;
+            let draft = settings.global().clone();
+            let mut app = Workspace::new(
+                settings,
+                session,
+                Vec::new(),
+                AdvancedEditors::for_test(),
+                interrupt_timing::unexpected_capture,
+            );
+            app.navigate(Page::CpuControl);
+            let mut test = Harness::with(
+                Setup::new().size(560, 640).fonts(cpui::FontSet::default()),
+                PageView(app),
+            );
+            test.ctx.set_locale(crate::ui::locale(language));
+            let title = t!("adaptive_game.title");
+            for width in [560, 1280] {
+                test.app.0.navigate(Page::CpuControl);
+                test.resize(width, 640);
+                test.click(Role::TextInput, &t!("dashboard.search_placeholder"));
+                test.type_text(&title);
+                let label = format!("{} · {}", title, Page::AdaptiveEngine.label());
+                test.get(Role::Link, &label);
+                if width == 560 {
+                    test.key(Key::Enter);
+                } else {
+                    test.click(Role::Link, &label);
+                }
+                test.frame();
+                let workspace = &test.app.0;
+                assert!(!workspace.search.is_open());
+                assert_eq!(workspace.page, Page::AdaptiveEngine);
+                assert!(workspace.cpu.tab(workspace.page) == cpu_pages::Tab::Game);
+                assert_eq!(workspace.settings.selected_power_source(), source);
+                assert_eq!(workspace.settings.global(), &draft);
+                assert_eq!(workspace.settings.persisted(), &original);
+            }
+            test.click(Role::Button, &t!("common.add_rule"));
+            test.frame();
+            assert!(test.app.0.cpu.editor_open());
+            test.app.0.navigate(Page::CpuControl);
+            assert_eq!(test.app.0.page, Page::AdaptiveEngine);
+        });
     }
 
     #[test]
