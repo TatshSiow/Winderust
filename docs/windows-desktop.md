@@ -80,7 +80,7 @@ the workspace leaves registration intact. Windows controls foreground activation
 `src/ui/lifecycle.rs` gets the window's HWND from CPUI's `Ui::window_handle`.
 Tray and duplicate-launch restore requests signal CPUI's waker. The CPUI update
 callback drains the requests while the workspace window is hidden or minimized.
-[`AppControl`](https://docs.rs/cpui/0.3.0/cpui/struct.AppControl.html) hides the native
+[`AppControl`](https://docs.rs/cpui/0.4.0/cpui/struct.AppControl.html) hides the native
 window and restores and focuses the same window. Start minimized verifies the
 tray registration before leaving the window hidden.
 
@@ -232,7 +232,7 @@ no shell command or parameters, and reports return codes at or below 32 as failu
 
 ## Mixed-DPI window geometry
 
-[CPUI's Windows scaling handler](https://github.com/DEEIX-AI/cpui/blob/v0.3.0/crates/cpui/src/platform/windows/rescale.rs)
+[CPUI's Windows scaling handler](https://github.com/DEEIX-AI/cpui/blob/v0.4.0/crates/cpui/src/platform/windows/rescale.rs)
 owns monitor transitions. During
 [WM_DPICHANGED](https://learn.microsoft.com/en-us/windows/win32/hidpi/wm-dpichanged),
 it applies the suggested position to Winit's first resize through
@@ -245,13 +245,13 @@ before CPUI handles the resize would count the restored frame twice.
 ## Themed window chrome
 
 `src/ui/workspace.rs` uses CPUI's `Options::decorations(false)` for the
-custom title bar. [CPUI's Windows frame](https://github.com/DEEIX-AI/cpui/blob/v0.3.0/crates/cpui/src/platform/windows/frame.rs)
+custom title bar. [CPUI's Windows frame](https://github.com/DEEIX-AI/cpui/blob/v0.4.0/crates/cpui/src/platform/windows/frame.rs)
 handles the native resize border and uses the current monitor's work area when
 maximized.
 
 Winderust uses CPUI's `Ui::maximize_button` for the Windows 11
 [Snap Layouts hit target](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu).
-[CPUI's caption input](https://github.com/DEEIX-AI/cpui/blob/v0.3.0/crates/cpui/src/platform/windows/caption.rs)
+[CPUI's caption input](https://github.com/DEEIX-AI/cpui/blob/v0.4.0/crates/cpui/src/platform/windows/caption.rs)
 returns `HTMAXBUTTON` during
 [WM_NCHITTEST](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-nchittest).
 The caption's Close button calls `Ui::request_close`, which routes through

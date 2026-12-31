@@ -3,6 +3,11 @@ updates:
   - package-ecosystem: cargo
     directory: /
     target-branch: dev
+    groups:
+      cpui:
+        patterns:
+          - "cpui"
+          - "cpui-test"
     commit-message:
       prefix: "chore(deps)"
     schedule:
