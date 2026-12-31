@@ -1786,6 +1786,7 @@ fn restraint_target_observations(
 #[test]
 #[ignore = "modifies and restores only an owned disposable Windows process"]
 fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), String> {
+    use super::super::{active_power_source_settings, SourcePolicy};
     use crate::{
         config::ProcessPrioritySetting::{BelowNormal, Idle, Normal},
         control::priority_efficiency::current_process_priority,
@@ -1796,6 +1797,7 @@ fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), S
     enum Step {
         Base,
         Game,
+        SourceLost,
         StaleGeneration,
         FocusLost,
         ExplicitClaim,
@@ -1806,9 +1808,9 @@ fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), S
     let image = process_from_id(pid).ok_or("Cannot verify the test image.")?;
     let (created, _) = process_cpu_times(pid).ok_or("Cannot verify the test generation.")?;
     let session = process_session_id(pid).ok_or("Cannot verify the test session.")?;
-    let mut profile = AdaptiveGameProfile {
+    let profile = AdaptiveGameProfile {
         name: "Fixture".into(),
-        enabled: false,
+        enabled: true,
         executable_path: image
             .executable_path
             .to_str()
@@ -1817,7 +1819,11 @@ fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), S
         background_app_cpu_threshold_percent: 15,
         cpu_recovery_threshold_percent: 5,
     };
-    let settings = AdaptiveEngineProcessSettings {
+    let mut configured = crate::config::Settings::default();
+    configured.general.enabled = true;
+    configured.general.allow_cross_session_process_control = session == 0;
+    configured.adaptive_engine.enabled = true;
+    configured.adaptive_engine_process = AdaptiveEngineProcessSettings {
         cpu_pressure_restraint_enabled: true,
         pressure_source: AdaptivePressureSource::System,
         background_app_cpu_threshold_percent: 30,
@@ -1825,6 +1831,10 @@ fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), S
         restraint_priority: AdaptiveRestraintPriority::BelowNormal,
         ..Default::default()
     };
+    configured
+        .battery_profile_mut()
+        .adaptive_game_profiles
+        .push(profile);
     // Drop the controllers before the child guard, including during unwinding.
     let (child, target) = disposable_restraint_target()?;
     assert_eq!(target.id, child.0.id());
@@ -1847,6 +1857,12 @@ fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), S
         (Game, Normal),
         (Game, Normal),
         (Game, BelowNormal),
+        // Hold focus and generation steady across a repeated power-source outage.
+        (SourceLost, Normal),
+        (SourceLost, Normal),
+        (Game, Normal),
+        (Game, Normal),
+        (Game, BelowNormal),
         (StaleGeneration, Normal),
         (Game, Normal),
         (Game, Normal),
@@ -1856,6 +1872,8 @@ fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), S
         (Game, Normal),
         (Game, BelowNormal),
         (ExplicitClaim, Idle),
+        (SourceLost, Idle),
+        (SourceLost, Idle),
         (Game, Idle),
         (FocusLost, Idle),
     ]
@@ -1877,8 +1895,16 @@ fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), S
             assert_eq!(outcome, ProcessPropertyApplyOutcome::Applied);
             assert_eq!(read()?, Idle);
         }
-        let paused = matches!(step, StaleGeneration | FocusLost);
-        profile.enabled = !matches!(step, Base);
+        let plugged_in = match step {
+            Base => Some(true),
+            SourceLost => None,
+            _ => Some(false),
+        };
+        let active = active_power_source_settings(&configured, plugged_in);
+        let policy = SourcePolicy::new(&configured, active, plugged_in, true);
+        let waiting = policy.adaptive_engine_process_waits_for_source;
+        assert_eq!(waiting, matches!(step, SourceLost));
+        let paused = waiting || matches!(step, StaleGeneration | FocusLost);
         let focus = (!matches!(step, FocusLost)).then_some(pid);
         let foreground = ProcessInfo {
             name: image.name.clone(),
@@ -1900,39 +1926,49 @@ fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), S
         }
         let elapsed_ms = tick as u64 * 250;
         let mut sampled = false;
-        let status = manager
-            .update_with_activity(
-                AdaptiveEngineProcessUpdate {
-                    game_profiles: std::slice::from_ref(&profile),
-                    process_guard: &Default::default(),
-                    settings: &settings,
-                    automation_enabled: true,
-                    allow_cross_session_process_control: session == 0,
-                    foreground_process_id: focus,
-                    total_cpu_usage_percent: Some(100.0),
-                    user_idle_for: Some(Duration::ZERO),
-                    running_app: None,
-                    explicit_cpu_allocation_rules: &[],
-                    observations: &mut observations,
-                },
-                &mut allocation,
-                &mut priority,
-                &mut log,
-                |id| {
-                    assert_eq!(id, target.id);
-                    assert_eq!(process_session_id(id), Some(session));
-                    sampled = true;
-                    Some((
-                        ProcessCpuSample {
-                            sampled_at: start + Duration::from_millis(elapsed_ms),
-                            cpu_time_100ns: elapsed_ms * 2_000,
-                        },
-                        target.creation_time,
-                    ))
-                },
-                || Ok(BTreeSet::new()),
-            )
-            .ok_or("Unexpected deferral without By Running App.")?;
+        let status = if waiting {
+            let status =
+                manager.pause_for_unknown_power_source(&mut allocation, &mut priority, &mut log);
+            assert!(manager.previous_game.is_none() && manager.tracked_processes.is_empty());
+            status
+        } else {
+            manager
+                .update_with_activity(
+                    AdaptiveEngineProcessUpdate {
+                        game_profiles: &active.adaptive_game_profiles,
+                        process_guard: &active.advanced.process_guard,
+                        settings: &active.adaptive_engine_process,
+                        automation_enabled: policy.adaptive_engine_process_active,
+                        allow_cross_session_process_control: active
+                            .general
+                            .allow_cross_session_process_control,
+                        foreground_process_id: focus,
+                        total_cpu_usage_percent: Some(100.0),
+                        user_idle_for: Some(Duration::ZERO),
+                        running_app: None,
+                        explicit_cpu_allocation_rules: &[],
+                        observations: &mut observations,
+                    },
+                    &mut allocation,
+                    &mut priority,
+                    &mut log,
+                    |id| {
+                        assert_eq!(id, target.id);
+                        assert_eq!(process_session_id(id), Some(session));
+                        sampled = true;
+                        Some((
+                            ProcessCpuSample {
+                                sampled_at: start + Duration::from_millis(elapsed_ms),
+                                cpu_time_100ns: elapsed_ms * 2_000,
+                            },
+                            target.creation_time,
+                        ))
+                    },
+                    || Ok(BTreeSet::new()),
+                )
+                .ok_or("Unexpected deferral without By Running App.")?
+        };
+        assert_eq!(status.waiting_for_power_source, waiting);
         assert_eq!(
             status.observation_paused, paused,
             "{elapsed_ms} ms: {status:?}"
@@ -1940,10 +1976,12 @@ fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), S
         assert_eq!(sampled, !paused);
         assert_eq!(
             status.game_match,
-            (profile.enabled && !paused).then_some((pid, 15, 5))
+            (plugged_in == Some(false) && !paused).then_some((pid, 15, 5))
         );
         assert_eq!(status.failed_processes, 0, "{status:?}");
         assert_eq!(read()?, expected, "{elapsed_ms} ms: {status:?}");
+        assert_eq!(priority.has_managed_state(), expected != Normal);
+        assert_eq!(priority.has_policy_claims(), expected != Normal);
         let restrained = expected == BelowNormal;
         assert_eq!(priority.has_adaptive_restraint_claims(), restrained);
         assert_eq!(
@@ -1965,6 +2003,7 @@ fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), S
     assert!(!priority.has_managed_state() && !priority.has_policy_claims());
     println!(
         "Verified owned child priority and restoration. Simulated focus, process grouping and CPU. \
+         Simulated AC, battery and repeated power-source loss. \
          Native session {session}, simulated foreground session: {}",
         session == 0
     );
