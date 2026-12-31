@@ -30,7 +30,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           . .\scripts\architecture\baseline.ps1
-          "WINDERUST_ARCHITECTURE_BASE=$(Get-ArchitectureBaseline),7a93c94828865d9054490a55d2d41ac83df93196" >> $env:GITHUB_ENV
+          "WINDERUST_ARCHITECTURE_BASE=$(Get-ArchitectureBaseline),7a93c94828865d9054490a55d2d41ac83df93196,9ad89802db440868552ccb044c9588accc6ae888" >> $env:GITHUB_ENV
 
       - name: Install Rust
         run: |
@@ -65,6 +65,17 @@ jobs:
 
       - name: Run tests
         run: cargo test --workspace --locked
+
+      - name: Repeat exclusive log contention in fresh test processes
+        run: |
+          $case = 'backend::diagnostics::critical_tests::exclusive_locks_preserve_shutdown_warning_or_report_uncertainty'
+          foreach ($i in 1..6) {
+            $report = "target/architecture/shutdown-lock-$i.txt"
+            cargo test --locked --bin winderust $case -- --exact --test-threads=1 | Tee-Object -FilePath $report
+            if ($LASTEXITCODE -or !(Select-String -Path $report -SimpleMatch "test $case ... ok" -Quiet)) {
+              throw "Locked-log check failed or skipped for process $i"
+            }
+          }
 
       - name: Verify Instance Limits on disposable Windows processes
         run: |
