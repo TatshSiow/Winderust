@@ -1,3 +1,4 @@
+mod instance_status;
 mod resource_thresholds;
 mod suspension;
 
@@ -49,6 +50,7 @@ const INSTANCE_LIMITS_DIALOG: &str = "cpui-instance-limits-rule";
 pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
     ui.is_dialog_open(KEEP_RUNNING_DIALOG)
         || ui.is_dialog_open(INSTANCE_LIMITS_DIALOG)
+        || ui.is_dialog_open(instance_status::DIALOG)
         || resource_thresholds::modal_open(ui)
         || suspension::modal_open(ui)
 }
@@ -148,6 +150,7 @@ pub(super) struct Editor {
     numbers: NumberFields,
     keep_rule: Option<KeepRunningEdit>,
     limits_rule: Option<InstanceLimitsEdit>,
+    viewing_limits: bool,
     quick_edit_generation: u64,
     suspension: suspension::Editor,
     thresholds: resource_thresholds::Editor,
@@ -277,7 +280,9 @@ impl Editor {
                 commands.map(WatchdogCommands::temporary_requests),
                 status.sleep_prevention,
             ),
-            Page::InstanceLimits => self.instance_limits(ui, settings),
+            Page::InstanceLimits => {
+                self.instance_limits(ui, settings, commands.as_ref(), status.instance_limits)
+            }
             Page::AppSuspension => {
                 self.suspension
                     .view(ui, tab, settings, commands.as_ref(), status.app_suspension)
@@ -969,7 +974,19 @@ impl Editor {
         }
     }
 
-    fn instance_limits(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+    pub(super) fn stop_limits_view(&mut self, commands: WatchdogCommands<'_>) {
+        if std::mem::take(&mut self.viewing_limits) {
+            commands.view_instance_limits(false);
+        }
+    }
+
+    fn instance_limits(
+        &mut self,
+        ui: &mut Ui<'_>,
+        settings: &mut SettingsEditor,
+        commands: Option<&WatchdogCommands<'_>>,
+        status: Option<&crate::process_values::instance_limits::InstanceLimitsStatus>,
+    ) {
         let dialog = INSTANCE_LIMITS_DIALOG;
         let mut enabled = settings.global().instance_limits.enabled;
         enable_card(
@@ -982,7 +999,21 @@ impl Editor {
             settings.edit_global(|s| s.instance_limits.enabled = enabled);
         }
         let rules = &settings.global().instance_limits.rules;
-        settings_heading(ui, &t!("common.rules"));
+        ui.row().w_fill().items_center().gap(8).children(|ui| {
+            settings_heading(ui, &t!("common.rules"));
+            ui.spacer();
+            if ui.button(t!("common.status")).outline().clicked() {
+                ui.open_dialog(instance_status::DIALOG);
+            }
+        });
+        instance_status::dialog(ui, status);
+        let visible = ui.is_dialog_open(instance_status::DIALOG);
+        if self.viewing_limits != visible || (visible && status.is_none()) {
+            self.viewing_limits = visible;
+            if let Some(commands) = commands {
+                commands.view_instance_limits(visible);
+            }
+        }
         let field = &mut self.paths[3];
         let (rows, add) = rule_toolbar(ui, rules, |query, rule| {
             query.matches(rule.selector.value())
@@ -1662,7 +1693,7 @@ mod tests {
         impl cpui::App for Rules {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 ui.column().w_fill().h_fill().children(|ui| {
-                    self.0.instance_limits(ui, &mut self.1);
+                    self.0.instance_limits(ui, &mut self.1, None, None);
                 });
             }
         }

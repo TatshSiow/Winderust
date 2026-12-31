@@ -583,6 +583,7 @@ impl Workspace {
     }
 
     fn park_readings(&mut self) {
+        self.watchdog.stop_limits_view(self.session.watchdog());
         self.reader.park();
         self.metrics_reader.park();
         self.processes.clear_snapshot(self.page == Page::Dashboard);
@@ -1162,6 +1163,9 @@ impl Workspace {
         }
         self.history.visit(page);
         if self.page != page {
+            if self.page == Page::InstanceLimits {
+                self.watchdog.stop_limits_view(self.session.watchdog());
+            }
             if self.page == Page::AdvancedPowerPlanTuning {
                 self.advanced_power_plan.cancel_refresh();
             }

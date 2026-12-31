@@ -127,6 +127,8 @@ impl StatusSource {
 
 #[derive(Clone, Default)]
 pub(crate) struct WorkspaceStatus {
+    pub(super) instance_limits:
+        Option<Arc<crate::process_values::instance_limits::InstanceLimitsStatus>>,
     pub(crate) generation: u64,
     pub(crate) appearance_change_generation: u64,
     pub(crate) worker_error: Option<String>,
@@ -173,6 +175,7 @@ impl From<RuntimeStatusSnapshot> for WorkspaceStatus {
         // Move each shared segment once on a generation change. Page reads borrow it.
         Self {
             generation: s.generation,
+            instance_limits: s.instance_limits,
             appearance_change_generation: s.appearance_change_generation,
             worker_error: s.worker_error,
             log: LogStatus {
@@ -197,7 +200,7 @@ impl WorkspaceStatus {
     }
 
     pub(crate) fn watchdog(&self) -> WatchdogStatus<'_> {
-        WatchdogStatus::new(&self.feature_status)
+        WatchdogStatus::new(&self.feature_status, self.instance_limits.as_deref())
     }
     pub(crate) fn timer_resolution(
         &self,

@@ -46,6 +46,69 @@ fn manager() -> InstanceLimitsPolicy {
 }
 
 #[test]
+fn instance_limits_status_keeps_installations_and_qualification_independent() {
+    let mut policy = InstanceLimitsPolicy::default();
+    policy.sync(
+        &InstanceLimitsSettings {
+            enabled: true,
+            notify: true,
+            rules: vec![InstanceLimitsRule::with_selector(
+                ExecutableSelector::from_name("app.exe").unwrap(),
+            )],
+        },
+        true,
+    );
+    let start = Instant::now();
+    let a = r"C:\Alpha\app.exe";
+    let b = r"C:\Beta\app.exe";
+    let mut observe = |second, first, second_present| {
+        let mut present = Vec::new();
+        if let Some(count) = first {
+            present.push((a.into(), CountObservation::Complete(count)));
+        }
+        if second_present {
+            present.push((b.into(), CountObservation::Complete(1)));
+        }
+        let groups = [PathCounts {
+            present,
+            absent: CountObservation::Complete(0),
+        }];
+        let resolved = policy.resolve_counts(&groups, &TestIdentity);
+        let mut status = InstanceLimitsStatus::default();
+        policy.commit_counts(
+            resolved,
+            start + Duration::from_secs(second),
+            false,
+            Some(&mut status),
+        );
+        status.rows
+    };
+    let rows = observe(0, Some(2), true);
+    assert_eq!(rows[0].incident, Incident::Qualifying);
+    assert_eq!(rows[1].incident, Incident::Within);
+    assert_eq!(rows[1].count, SampleCount::Exact(1));
+    assert_eq!(rows[1].path.as_deref(), Some(b));
+    assert_eq!(observe(1, Some(2), true)[0].incident, Incident::Excess);
+    let rows = observe(2, None, true);
+    assert_eq!(rows[0].path.as_deref(), Some(a));
+    assert_eq!(rows[0].incident, Incident::Recovering);
+    assert_eq!(rows[0].count, SampleCount::Exact(0));
+    assert_eq!(observe(3, None, true)[0].incident, Incident::Recovered);
+    let rows = observe(4, None, true);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path.as_deref(), Some(b));
+    assert_eq!(rows[0].notification, Notification::Off);
+    assert_eq!(observe(5, Some(1), true).len(), 2);
+    let rows = observe(6, None, true);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path.as_deref(), Some(b));
+    let rows = observe(7, None, false);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, None);
+    assert_eq!(rows[0].count, SampleCount::Exact(0));
+}
+
+#[test]
 fn stale_sample_gaps_restart_excess_and_recovery_qualification() {
     let mut manager = manager();
     let now = Instant::now();
