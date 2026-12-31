@@ -6,7 +6,7 @@ The approved M8 integration retired all tracked dependency findings. Keep one Wi
 executable with nine logical owners. A clean inventory establishes the dependency checkpoint.
 Behavioral, recovery and performance certification remain separate release decisions.
 
-**Hold release promotion.** [Integrated dev at 43262356b1](https://github.com/TatshSiow/Winderust/commit/43262356b1e4efed24bca7b0a39b7e57c9ccff9c)
+**Hold release promotion.** [Integrated dev at 46fa691266](https://github.com/TatshSiow/Winderust/commit/46fa69126601d430f5f026d178fdd8e577d83a5e)
 includes the critical shutdown diagnostic fix. Of 24 scenarios, 23 pass at their
 stated scope. R2 records the limit of single-owner recovery. L2 still requires
 verification during a real elevated session end. See the
@@ -206,6 +206,14 @@ unconfirmed deliveries exited 1, including after storage recovered. With
 both writers stalled, three warnings plus the flush took a median 826.80 ms
 (818.91–840.91 ms). File locks and process exits were real. Session end,
 capture and recovery were simulated. Native L2 remains open.
+
+Two further runs on c52cf9eb, which shares its product sources with 46fa691266,
+each reproduced all 70 outcomes. The quiet run took a median 824.53 ms with
+both writers stalled. Two earlier attempts exposed separate timing limits.
+The fixture now waits for the delayed producer to return before checking
+its receipt. A queue flush alone could race that check. Under contention
+the fallback also wrote records without confirming delivery in time.
+That result remained unconfirmed. The interrupted trial recorded no exit code.
 
 ### Recovery after owner loss
 
@@ -518,6 +526,19 @@ heap and render costs separately
 with fixed and changing catalogs. No cause or sustained leak is established.
 
 #### Automation and storage failures
+
+The [idle worker sampler](../benchmark/README.md#idle-worker-overhead) measured
+six AC launches of a release test binary built from 7341a31e, with identical
+product and test sources to 46fa691266. Each measured 5.5 seconds disabled,
+then 5.5 seconds with one absent-target Instance Limits rule after warmup.
+Disabled windows admitted no worker. Each enabled window added one thread,
+three handles and five deadline passes. Median process cycles rose from
+567,571 to 5,567,117. The worker used a median 1,021,090 cycles per pass
+and recorded five or six context switches per window. Separate attribution
+runs counted five basic process queries, six with a synthetic session change
+and none disabled. No shared process open occurred. These tests supplied
+power and watcher state. Full-shell costs, OS wakeups and battery use
+require separate measurements.
 
 In a disposable #132 test build, set both visibility callbacks in `idle_profile.rs`
 to hidden and extend both 5,500 ms intervals to 1,800,000 ms. Keep the supplied AC

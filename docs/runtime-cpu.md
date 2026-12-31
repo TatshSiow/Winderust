@@ -199,6 +199,12 @@ the helper and owns native trace cleanup. Host receives failures when the result
   second. It splits intervals crossing a second boundary between those seconds. Per-CPU shows inclusive DPC and ISR
   times in milliseconds on verified single-group systems. Both sections start collapsed for each new result. When a
   report has module rows and the CPU breakdown cannot be verified, Per-CPU shows Unavailable.
+- After two successful captures, expand Compare the last two captures to see the previous and latest
+  five-second totals and their difference. Winderust sums all five timeline buckets across processors,
+  including routines without a known module. It keeps only totals and quality flags from the previous
+  capture. Lost events, lost buffers or invalid timings in either report hide the differences. Boundary
+  exclusions and incomplete attribution appear separately. Cancellation and failure leave the pair intact.
+  The comparison does not match logical CPU IDs across captures or identify the cause of a change.
 - A completed report can be exported as JSON to a user-selected path. The export includes module basenames,
   aggregate durations, loss and attribution counts, and per-CPU totals when available. Its `timeline` array has
   five rows in elapsed-second order, starting at 0–1 seconds. It does not include raw trace events, addresses, or
