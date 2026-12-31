@@ -19,6 +19,8 @@ pub(super) struct RestraintOutcome {
     pub(super) placement_limit: Option<usize>,
     pub(super) placement_attempts: Vec<(Instant, ProcessTargetKey)>,
     pub(super) skipped_processes: usize,
+    pub(super) yielded_to_priority: bool,
+    pub(super) yielded_to_efficiency: bool,
     pub(super) auto_excluded_processes: BTreeSet<String>,
 }
 
@@ -49,6 +51,8 @@ impl AdaptiveEngineProcessManager {
             );
         }
         let mut skipped_processes = 0;
+        let mut yielded_to_priority = false;
+        let mut yielded_to_efficiency = false;
         let priority_action = match pass.settings.restraint_priority {
             AdaptiveRestraintPriority::BelowNormal => Some((
                 PriorityClassValue::BelowNormal,
@@ -84,14 +88,18 @@ impl AdaptiveEngineProcessManager {
                 }
                 match pass
                     .priority_efficiency_controller
-                    .can_apply_adaptive_restraint(
+                    .adaptive_restraint_preflight(
                         target,
                         pass.allow_cross_session_process_control,
                         priority_action.map(|(class, _)| class),
                         pass.settings.protect_non_normal_priority,
                     ) {
-                    Ok(true) => true,
-                    Ok(false) => {
+                    Ok(AdaptiveRestraintPreflight::Eligible) => true,
+                    Ok(decision) => {
+                        if let AdaptiveRestraintPreflight::BlockedBy(owner) = decision {
+                            yielded_to_priority |= owner == ControlOwner::ProcessPriority;
+                            yielded_to_efficiency |= owner == ControlOwner::EfficiencyMode;
+                        }
                         self.clear_process_failure(&executable_path);
                         false
                     }
@@ -204,6 +212,8 @@ impl AdaptiveEngineProcessManager {
             placement_limit: limits.placement,
             placement_attempts,
             skipped_processes,
+            yielded_to_priority,
+            yielded_to_efficiency,
             auto_excluded_processes,
         }
     }

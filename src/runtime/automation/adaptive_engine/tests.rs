@@ -280,6 +280,8 @@ fn game_pressure_replay(
             )
             .unwrap();
         assert_eq!((status.adjusted_processes, status.failed_processes), (0, 0));
+        assert_eq!(status.game_identity_unknown, status.observation_paused);
+        assert!(!status.restraint_yielded_to_priority && !status.restraint_yielded_to_efficiency);
         assert_eq!(sampled, !status.observation_paused);
         assert_eq!(settings.background_app_cpu_threshold_percent, 30);
         assert_eq!(
@@ -528,9 +530,15 @@ fn game_profile_transitions_keep_a_verified_priority_only_hold_until_its_origina
             .is_some_and(|usage| episode.qualifies(settings, thresholds, now, usage));
         assert_eq!(qualified, expected.is_some(), "{ms} ms");
         if let Some(outcome) = expected {
-            assert!(controller
-                .can_apply_adaptive_restraint(&claim.target, true, Some(claim.priority), true)
-                .unwrap());
+            assert_eq!(
+                controller.adaptive_restraint_preflight(
+                    &claim.target,
+                    true,
+                    Some(claim.priority),
+                    true
+                ),
+                Ok(AdaptiveRestraintPreflight::Eligible)
+            );
             assert_eq!(
                 controller
                     .apply_priority_claim(claim.clone(), true)
@@ -1970,6 +1978,18 @@ fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), S
         };
         assert_eq!(status.waiting_for_power_source, waiting);
         assert_eq!(
+            status.game_identity_unknown,
+            matches!(step, StaleGeneration)
+        );
+        // The explicit claim survives the outage. Only a qualified candidate
+        // blocked on this pass should report yielding to Process Priority.
+        assert_eq!(
+            status.restraint_yielded_to_priority,
+            matches!(step, ExplicitClaim),
+            "{elapsed_ms} ms: {status:?}"
+        );
+        assert!(!status.restraint_yielded_to_efficiency);
+        assert_eq!(
             status.observation_paused, paused,
             "{elapsed_ms} ms: {status:?}"
         );
@@ -2065,13 +2085,13 @@ fn native_pressure_restraint_idle_restores_priority() -> Result<(), String> {
         assert_eq!(outcome, ProcessPropertyApplyOutcome::Applied);
         assert_eq!(read_priority()?, priority_class.setting());
         assert_eq!(
-            priority.can_apply_adaptive_restraint(
+            priority.adaptive_restraint_preflight(
                 &control_target,
                 false,
                 Some(priority_class),
                 true,
             ),
-            Ok(true)
+            Ok(AdaptiveRestraintPreflight::Eligible)
         );
 
         let exclude_by_name = exclusion.is_some();

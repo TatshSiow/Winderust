@@ -23,11 +23,7 @@ fn rendered_status(panel: FeatureStatus) -> Vec<String> {
     text
 }
 
-#[test]
-fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses() {
-    use crate::runtime::automation::adaptive_engine::AdaptiveRestraintProcess;
-    use std::sync::Arc;
-
+fn game_restraint_settings() -> Settings {
     let mut settings = Settings::default();
     settings.adaptive_engine.enabled = true;
     settings
@@ -42,6 +38,86 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
     settings
         .adaptive_engine_process
         .cpu_pressure_restraint_enabled = true;
+    settings
+}
+
+#[test]
+fn game_status_limits_precedence_and_identity_warnings_to_current_evidence() {
+    let editor = SettingsEditor::with_settings(game_restraint_settings());
+    let source = Some(PowerSourceProfile::PluggedIn);
+    let mut pass = AdaptiveEngineProcessSnapshot {
+        enabled: true,
+        source,
+        scanned_processes: 2,
+        game_match: Some((42, 15, 5)),
+        ..Default::default()
+    };
+    let render = |pass: &AdaptiveEngineProcessSnapshot, current, generation, worker_error| {
+        let mut runtime = WorkspaceStatus {
+            generation,
+            worker_error,
+            ..Default::default()
+        };
+        std::sync::Arc::make_mut(&mut runtime.feature_status).adaptive_engine_process =
+            pass.clone();
+        rendered_status(adaptive_engine_status(&editor, &runtime, current))
+    };
+    let current = |pass: &AdaptiveEngineProcessSnapshot| render(pass, source, 1, None);
+    let priority = t!("nav.process_priority");
+    let efficiency = t!("nav.efficiency_mode");
+    let label = t!("adaptive_game.restraint_precedence");
+    let warning = t!("adaptive_game.identity_unknown");
+    for (priority_won, efficiency_won, owners) in [
+        (false, false, None),
+        (true, false, Some(priority.to_string())),
+        (false, true, Some(efficiency.to_string())),
+        (true, true, Some(format!("{priority} · {efficiency}"))),
+    ] {
+        pass.restraint_yielded_to_priority = priority_won;
+        pass.restraint_yielded_to_efficiency = efficiency_won;
+        let status = current(&pass);
+        let mut rows = status.windows(2).filter(|row| row[0] == label.as_ref());
+        assert_eq!(rows.next().map(|row| row[1].as_str()), owners.as_deref());
+        assert!(rows.next().is_none());
+    }
+    let no_details = |status: &[String]| {
+        assert!(!status
+            .iter()
+            .any(|line| line == label.as_ref() || line == warning.as_ref()));
+    };
+    let check_stale = |pass: &AdaptiveEngineProcessSnapshot| {
+        no_details(&render(pass, source, 0, None));
+        no_details(&render(pass, Some(PowerSourceProfile::OnBattery), 1, None));
+        no_details(&render(pass, source, 1, Some("worker stopped".into())));
+    };
+    check_stale(&pass);
+    pass.scanned_processes = 0;
+    let skipped = current(&pass);
+    no_details(&skipped);
+    assert!(skipped.contains(&t!("adaptive_game.not_evaluated").into_owned()));
+    pass.scanned_processes = 2;
+    pass.game_match = None;
+    no_details(&current(&pass));
+    pass.observation_paused = true;
+    assert_eq!(current(&pass)[1], t!("feature_status.paused_help"));
+    pass.game_identity_unknown = true;
+    let paused = current(&pass);
+    assert_eq!(paused[1], warning);
+    assert!(!paused.contains(&t!("adaptive_game.title").into_owned()));
+    check_stale(&pass);
+    pass.last_error = Some("restoration pending".into());
+    assert_eq!(current(&pass)[1], t!("feature_status.error_help"));
+    pass.last_error = None;
+    pass.waiting_for_power_source = true;
+    assert_eq!(current(&pass)[1], t!("dashboard.power_source_unavailable"));
+}
+
+#[test]
+fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses() {
+    use crate::runtime::automation::adaptive_engine::AdaptiveRestraintProcess;
+    use std::sync::Arc;
+
+    let mut settings = game_restraint_settings();
     let row = AdaptiveRestraintProcess::for_test;
     let mut runtime = WorkspaceStatus {
         generation: 1,

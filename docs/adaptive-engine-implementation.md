@@ -107,15 +107,19 @@ draft settings and does not query foreground apps, verify a live target or apply
 
 **Status** distinguishes a pass with no background scan from a scan with no Game override.
 When a profile matched, Status shows the foreground PID and selected thresholds.
-Sampling can still pause, for example when audio activity is unavailable.
+It identifies Process Priority or Efficiency Mode when those claims took precedence
+over restraint for a background candidate. Other candidates can still qualify.
+If Winderust cannot verify the foreground identity, Status explains why evaluation
+paused. Sampling can also pause when audio activity is unavailable.
 Check the process rows for verified changes and pending restoration.
 The status view reuses the evaluation result and never queries the game.
 
 To check Game priority restoration on Windows, run
 `cargo test --locked --bin winderust native_game_profile_withdraws_and_restores_the_owned_worker -- --ignored --show-output`.
-The test changes only its disposable child. It supplies focus, process grouping
-and CPU samples, then reads the child's actual priority through withdrawal,
-requalification and a competing claim. Session zero also needs simulated foreground
+The test changes only its disposable child. It supplies focus, process grouping,
+CPU samples and power-source observations. It reads the child's actual priority
+through repeated loss of power-source evidence, fresh qualification, changes in
+focus and a competing claim. Session zero also needs simulated foreground
 session evidence. A real game session is still required to measure responsiveness.
 
 For file-based editing, close Winderust before editing `settings.toml` beside the executable,
