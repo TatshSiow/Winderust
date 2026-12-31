@@ -152,7 +152,12 @@ to check the bound pipe's logon ACL, both image checks, lower-integrity denial,
 same-image reads and cancellation. Only a disposable child lowers its own
 integrity. The `cli-native` line records actual token elevation. An unelevated
 run leaves elevated coverage open. The fixture uses a test pipe and an idle
-runtime. It does not exercise interactive UAC or a second Windows logon.
+runtime. The [hosted session check](../scripts/check_cli_session.ps1) also
+queries the default application binary in a fresh directory on a disposable,
+already elevated Windows runner. It verifies redirected output, denial from
+another image path, an unknown PID explanation, a second status read and
+helper exit after parent loss. It never runs against an existing workspace.
+It does not exercise interactive UAC, another Windows logon or a clean GUI exit.
 
 ## Running the UI
 
