@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{executable_validation::validate_path, ExecutableSelector, ExecutableValidation};
+use crate::process_values::instance_limits::{DEFAULT_PREVIEW_SECONDS, MAX_PREVIEW_SECONDS};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstanceLimitsSettings {
@@ -12,6 +13,10 @@ pub struct InstanceLimitsSettings {
 
 fn default_notify() -> bool {
     true
+}
+
+fn default_preview_grace_seconds() -> u64 {
+    DEFAULT_PREVIEW_SECONDS
 }
 
 impl Default for InstanceLimitsSettings {
@@ -32,6 +37,8 @@ pub struct InstanceLimitsRule {
     #[serde(flatten)]
     pub selector: ExecutableSelector,
     pub max_instances: u32,
+    #[serde(default = "default_preview_grace_seconds")]
+    pub preview_grace_seconds: u64,
 }
 
 impl InstanceLimitsRule {
@@ -46,10 +53,12 @@ impl InstanceLimitsRule {
             notify: default_notify(),
             selector,
             max_instances: 1,
+            preview_grace_seconds: DEFAULT_PREVIEW_SECONDS,
         }
     }
 
     pub(crate) fn same_monitor(&self, other: &Self) -> bool {
+        // Notification preferences and preview grace do not change the monitored incident.
         self.enabled == other.enabled
             && self.selector == other.selector
             && self.max_instances == other.max_instances
@@ -69,6 +78,11 @@ impl InstanceLimitsRule {
     pub(crate) fn validate(&self, identity: &impl ExecutableValidation) -> Result<(), String> {
         if self.max_instances == 0 {
             return Err("Instance Limits requires a maximum of at least one instance.".into());
+        }
+        if !(1..=MAX_PREVIEW_SECONDS).contains(&self.preview_grace_seconds) {
+            return Err(format!(
+                "Instance Limits preview grace must be between 1 and {MAX_PREVIEW_SECONDS} seconds."
+            ));
         }
         let Some(path) = self.selector.exact_path() else {
             if matches!(&self.selector, ExecutableSelector::ExactName { executable_name } if executable_name.eq_ignore_ascii_case("winderust.exe"))
@@ -119,6 +133,33 @@ impl InstanceLimitsSettings {
 mod tests {
     use super::*;
     use crate::config::TestIdentity;
+
+    #[test]
+    fn preview_grace_defaults_and_validates_imported_rules_even_while_disabled() {
+        let rule: InstanceLimitsRule =
+            toml::from_str("enabled = false\nexecutable_name = 'app.exe'\nmax_instances = 1")
+                .unwrap();
+        assert_eq!(rule.preview_grace_seconds, 10);
+        assert_eq!(
+            InstanceLimitsRule::with_selector(rule.selector.clone()).preview_grace_seconds,
+            rule.preview_grace_seconds
+        );
+
+        let mut settings = crate::config::Settings::default();
+        settings.instance_limits.rules.push(rule);
+        for (seconds, valid) in [
+            (0, false),
+            (1, true),
+            (MAX_PREVIEW_SECONDS, true),
+            (MAX_PREVIEW_SECONDS + 1, false),
+        ] {
+            settings.instance_limits.rules[0].preview_grace_seconds = seconds;
+            let imported: crate::config::Settings =
+                toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(imported.instance_limits, settings.instance_limits);
+            assert_eq!(imported.validate(&TestIdentity).is_ok(), valid, "{seconds}");
+        }
+    }
 
     #[test]
     fn rules_round_trip_and_reject_invalid_limits_paths_duplicates_and_self() {

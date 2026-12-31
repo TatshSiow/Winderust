@@ -90,6 +90,11 @@ window:
 
 instance_limits:
   preview_grace: "Preview grace period"
+  preview_grace_help: "Wait 1 to 3,600 seconds before showing a candidate in Status. This changes only the preview."
+  preview_override: "Override saved grace for this dialog"
+  preview_rule_grace: "Saved grace · %{seconds} s"
+  preview_custom_grace: "Temporary grace · %{seconds} s"
+  preview_invalid_grace: "Enter a valid grace period"
   start_preview: "Preview only"
   preview_path: "Preview %{path}"
   stop_preview: "Stop preview"
