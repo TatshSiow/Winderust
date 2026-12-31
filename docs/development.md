@@ -174,9 +174,12 @@ same-image reads and cancellation. A disposable child lowers its own integrity
 after connecting but before requesting status. The server must withhold the reply.
 A fresh connection must also be denied. The `cli-native` line records actual token elevation. An unelevated
 run leaves elevated coverage open. The fixture uses a test pipe and an idle
-runtime. The [hosted session check](../scripts/check_cli_session.ps1) also
-queries the default application binary in a fresh directory on a disposable,
-already elevated Windows runner. It runs all five Automation examples through
+  runtime. The [hosted session check](../scripts/check_cli_session.ps1) uses
+  a disposable, already elevated Windows runner. A separate test runs the
+  real automation worker with a test journal. It suspends only its own child
+  and checks that the private test listener reports the same PID and creation
+  time, then withdraws the evidence after resume. The script also queries the
+  default application binary in a fresh directory. It runs all five Automation examples through
 PowerShell and checks output and exit codes 0, 2 and 3. The batch caller checks
 redirected status with and without a listener. The fixture also checks offline
 capabilities before launch, invalid and unknown PIDs, denial from another

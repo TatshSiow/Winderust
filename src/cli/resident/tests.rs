@@ -295,3 +295,119 @@ fn assert_rejected_writes_leave_pipe_unused(client: &OwnedHandle) {
     assert_eq!(write(Some(&stopped), None), io::ErrorKind::Interrupted);
     assert_eq!(write(None, Some(Instant::now())), io::ErrorKind::TimedOut);
 }
+
+#[test]
+#[ignore = "freezes only a disposable child in an interactive Windows test session"]
+fn native_explain_tracks_manual_suspension() {
+    use crate::{application::settings::RuntimeSettingsSnapshot, foreground};
+    use std::{fs, io::Read, path::PathBuf, process::Stdio};
+
+    struct Image(PathBuf);
+    impl Drop for Image {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    struct Worker(process::Child);
+    impl Drop for Worker {
+        fn drop(&mut self) {
+            if !matches!(self.0.try_wait(), Ok(Some(_))) {
+                let _ = self.0.kill();
+                let deadline = Instant::now() + DEADLINE;
+                while Instant::now() < deadline && matches!(self.0.try_wait(), Ok(None)) {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+    }
+
+    const CASE: &str = "control::instance_limits::tests::native_worker";
+    let exe = std::env::current_exe().unwrap();
+    let path = exe.with_file_name(format!("cli-suspension-{}.exe", process::id()));
+    fs::hard_link(exe, &path).unwrap();
+    let image = Image(path);
+    let mut child = Worker(
+        Command::new(&image.0)
+            .args(["--ignored", "--exact", CASE])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let target = foreground::capture_process_action_target(child.0.id(), &image.0, false).unwrap();
+    let mut settings = crate::config::Settings::default();
+    settings.general.allow_cross_session_process_control = false;
+    let runtime = Arc::new(RuntimeHandle::start(&RuntimeSettingsSnapshot {
+        value: Arc::new(settings),
+        runtime_revision: Default::default(),
+        persisted_revision: Default::default(),
+    }));
+    let endpoint = Endpoint::test(process::id());
+    let listener = Listener::bind(Endpoint::test(process::id()), Arc::downgrade(&runtime)).unwrap();
+    let change = |suspend| {
+        let batch = runtime
+            .request_app_suspension_process_action(vec![Ok(target.clone())], suspend)
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert_eq!(batch.results, [Ok(())]);
+    };
+    let explain = |expected: &str| {
+        // The controller can acknowledge the command before the snapshot is published.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let query = Query::Explain {
+                pid: NonZeroU32::new(target.id).unwrap(),
+            };
+            match exchange(&endpoint, query) {
+                Ok(mut reply) if reply["outcome"] == expected => return reply["process"].take(),
+                Err(e) if e.raw_os_error() != Some(ERROR_PIPE_BUSY as i32) => panic!("{e}"),
+                other => assert!(
+                    Instant::now() < deadline,
+                    "Expected {expected}, got {other:?}"
+                ),
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    change(true);
+    let held = explain("ok");
+    assert_eq!(held["pid"], target.id);
+    assert_eq!(held["evidence"]["app_suspension_claim"], true);
+    assert_eq!(
+        held["evidence"]["creation_time_100ns"],
+        target.creation_time.to_string()
+    );
+    assert_eq!(held["evidence"]["adaptive_restraint"], Value::Null);
+
+    // This worker exits on EOF. It must remain alive until the job is thawed.
+    drop(child.0.stdin.take());
+    thread::sleep(Duration::from_millis(200));
+    assert!(child.0.try_wait().unwrap().is_none());
+    change(false);
+    let released = explain("unavailable");
+    assert_eq!(released["pid"], target.id);
+    assert_eq!(released["evidence"], json!({"state":"unavailable"}));
+    assert!(released["generation"].as_u64().unwrap() > held["generation"].as_u64().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "Child did not resume");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(child.0.try_wait().unwrap().unwrap().success());
+    let mut output = String::new();
+    child
+        .0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut output)
+        .unwrap();
+    assert!(output.contains(&format!("{CASE} ... ok")), "{output}");
+    listener.finish().unwrap();
+    runtime.shutdown().unwrap();
+    println!("cli-claim manual=verified generation=exact release=unavailable child=exited");
+}

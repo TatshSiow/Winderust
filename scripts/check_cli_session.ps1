@@ -8,6 +8,14 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     throw 'CLI session verification requires a disposable, elevated, empty hosted Windows runner.'
 }
 
+$case = 'cli::resident::tests::native_explain_tracks_manual_suspension'
+$result = cargo test --locked --bin winderust $case -- --ignored --exact --test-threads=1 --show-output
+$result | Write-Output
+if ($LASTEXITCODE -or !($result -like "*test $case ... ok*") -or
+    !($result -like '*cli-claim manual=verified generation=exact release=unavailable child=exited*')) {
+    throw 'The live manual claim and release were not verified.'
+}
+
 cargo build --locked --bin winderust
 if ($LASTEXITCODE) { throw 'Default CLI build failed.' }
 $directory = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid()))
