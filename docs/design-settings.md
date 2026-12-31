@@ -63,6 +63,8 @@ cannot prove creation time, event loss or comparable workloads.
   frame budget. Counts and percentiles use every valid interval, including those
   below the peak in each group.
 - **Pin as baseline** keeps one span summary and its source in memory until cleared or exit.
+  The pinned span keeps its short-sample warning, capture identity gaps, stream
+  exclusions and cadence interruptions when you select another span or replace the file.
   Each successful import gets its own number, even for the same filename. Choose a
   second span or import another CSV, then select **Compare selected spans**. Check
   both PIDs, swap chains and workloads. Winderust cannot establish that separate
