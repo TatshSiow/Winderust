@@ -156,7 +156,10 @@ runtime. The [hosted session check](../scripts/check_cli_session.ps1) also
 queries the default application binary in a fresh directory on a disposable,
 already elevated Windows runner. It verifies redirected output, denial from
 another image path, an unknown PID explanation, a second status read and
-helper exit after parent loss. It never runs against an existing workspace.
+helper exit after parent loss. It then restarts the same image without opt-in
+and verifies that both queries remain unavailable, even after a second launch
+with the switch. Each workspace requires a new completion record for its own
+helper. The check never runs against an existing workspace.
 It does not exercise interactive UAC, another Windows logon or a clean GUI exit.
 
 ## Running the UI
