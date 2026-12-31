@@ -2,6 +2,8 @@ _version: 1
 
 frame_report:
   title: "Frame Report"
+  live: "Live frame capture"
+  live_help: "Winderust can read saved frame data but cannot record it directly."
   open: "View FPS and frame times"
   schema: "PresentMon 2.6.1 · TimeInMs"
   import: "Import CSV"
@@ -27,6 +29,11 @@ frame_report:
   low: "Low FPS (slowest intervals)   1%  %{one}    0.1%  %{tenth}"
   short: "Short sample. The 1% and 0.1% lows need 100 and 1,000 intervals respectively."
   budget: "Frame budget"
+  timeline: "Frame times · Selected span"
+  scale: "Scale 0–%{top} ms · Dashed line at the %{budget} ms budget"
+  ordinal: "Interval number"
+  peak: "One bar per interval. Peak %{peak} ms at #%{index}."
+  grouped_peak: "Each bar shows the longest of up to %{size} intervals. Peak %{peak} ms in %{range}."
   long: "%{count} intervals above budget (%{percent}%)"
   continuity: "All spans for this cadence · %{spans} spans, %{invalid} invalid intervals and %{resets} clock resets."
   missing_display: "Display interval unavailable on %{count} rows."
@@ -90,6 +97,11 @@ window:
 
 instance_limits:
   preview_grace: "Preview grace period"
+  preview_grace_help: "Wait 1 to 3,600 seconds before showing a candidate in Status. This changes only the preview."
+  preview_override: "Override saved grace for this dialog"
+  preview_rule_grace: "Saved grace · %{seconds} s"
+  preview_custom_grace: "Temporary grace · %{seconds} s"
+  preview_invalid_grace: "Enter a valid grace period"
   start_preview: "Preview only"
   preview_path: "Preview %{path}"
   stop_preview: "Stop preview"
@@ -180,6 +192,7 @@ nav:
   feature_view: "Feature view"
   feature_page: "Feature page"
   instance_balancing: "Instance Balancing"
+  processor_groups: "Processor Groups"
   instance_limits: "Instance Limits"
   keep_running: "Keep Running"
   watchdog: Watchdog
@@ -510,6 +523,7 @@ settings:
   language_and_appearance: "Language and Appearance"
   experimental_features: "Experimental"
   diagnostics: "Diagnostics"
+  diagnostics_help: "Run a five-second interrupt capture or import a PresentMon CSV to review frame times."
   advanced: "Advanced"
   allow_cross_session_process_control: "Allow cross-session process control"
   allow_cross_session_process_control_help: "Allow Winderust to control eligible services and processes outside the current Windows session. Windows access checks and protected-process exclusions still apply."
@@ -1230,6 +1244,19 @@ processor_affinity_hard:
   enable: "Processor Affinity (Hard)"
   enable_help: "Restrict apps that use only processor group 0 to the logical processors you select."
 
+processor_groups:
+  layout: "Processor layout"
+  summary: "Groups %{groups} · Logical processors %{processors}"
+  snapshot: "Read when this page opens. Refresh after a hardware change. This preview never changes CPU placement."
+  limits: "Placement limits"
+  hard: "Hard affinity and Adaptive Engine use group 0 only. Windows must confirm the target and its allowed processors before any change."
+  balancing: "Instance Balancing requires a single processor group, group 0. Each app must have access to its whole share of cores."
+  review: "Check custom presets"
+  soft_only: "This layout fits CPU Sets (Soft) only."
+  both: "This layout fits CPU Sets (Soft) and Processor Affinity (Hard)."
+  ideal: "Ideal Processor"
+  ideal_help: "Winderust cannot verify and restore a thread’s original processor preference yet."
+
 cpu_allocation:
   reported_clock: "Windows-reported clock · %{frequency}"
   processor_cache: "Processor cache\n%{cache}"
@@ -1250,7 +1277,9 @@ cpu_allocation:
   core_presets: "Core presets"
   processor_group_preset: "Processor group %{group}"
   cross_group_hint: "CPU Sets (Soft) can span groups. Windows may restrict which selected processors the app can use."
-  mapping_found: "When this preview opened, every selected processor had a CPU Set. Windows marked %{allocated} as allocated. Access depends on the app."
+  mapping_found: "When this preview opened, every selected processor had a CPU Set. Windows marked %{allocated} as allocated."
+  mapping_missing_members: "No CPU Set mapping for %{processors}"
+  mapping_allocated_members: "Windows marked the CPU Sets for %{processors} as allocated. Access depends on the app."
   mapping_missing: "Windows returned no CPU Set for %{count} selected processors. Winderust requires a complete mapping."
   mapping_unavailable: "Winderust could not verify a unique Windows CPU Set for each selected processor."
   group_zero_hint: "Only group 0 is available here. To select processors across groups, use a CPU Sets (Soft) rule."

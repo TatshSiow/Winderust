@@ -960,6 +960,10 @@ impl Workspace {
                         Some(self.session.watchdog()),
                         self.status.watchdog(),
                     ),
+                    Page::SettingsHome if self.page == Page::Diagnostics => {
+                        self.settings_pages
+                            .diagnostics(ui, &mut self.interrupt_timing);
+                    }
                     Page::SettingsHome if self.page == Page::ExperimentalFeatures => {
                         self.settings_pages.experimental(
                             ui,
@@ -1135,7 +1139,7 @@ impl Workspace {
             && !match self.page {
                 Page::Dashboard => self.processes.overlay_open(ui),
                 Page::ActionLog => action_log::modal_open(ui),
-                Page::ExperimentalFeatures => interrupt_timing::modal_open(ui),
+                Page::ExperimentalFeatures | Page::Diagnostics => interrupt_timing::modal_open(ui),
                 page if page.section_landing_page() == Page::CpuControl => {
                     cpu_pages::modal_open(ui)
                 }
@@ -1168,6 +1172,9 @@ impl Workspace {
             }
             if self.page == Page::AdvancedPowerPlanTuning {
                 self.advanced_power_plan.cancel_refresh();
+            }
+            if self.page == Page::ProcessorGroups {
+                self.cpu.leave_processor_groups();
             }
             self.settings_pages.cancel_shortcut_capture();
             self.page = page;
@@ -4337,24 +4344,27 @@ mod tests {
                 &mut content,
                 &t!("common.setup"),
             );
-            content.0.navigate(Page::ExperimentalFeatures);
-            surface.invalidate();
-            context.frame(&mut surface, &mut content);
-            activate(
-                &mut context,
-                &mut surface,
-                &mut content,
-                &t!("interrupt_timing.open"),
-            );
-            assert!(contains_label(&context, &t!("interrupt_timing.run")));
-            assert!(!title_search_available(&context));
-            context.input.push_key(Key::Escape);
-            context.frame(&mut surface, &mut content);
-            surface.invalidate();
-            context.frame(&mut surface, &mut content);
-            assert_eq!(content.0.page, Page::ExperimentalFeatures);
-            assert!(!contains_label(&context, &t!("interrupt_timing.run")));
-            assert!(title_search_available(&context));
+            for page in [Page::ExperimentalFeatures, Page::Diagnostics] {
+                content.0.navigate(page);
+                surface.invalidate();
+                context.frame(&mut surface, &mut content);
+                assert!(contains_label(&context, &t!("frame_report.open")));
+                activate(
+                    &mut context,
+                    &mut surface,
+                    &mut content,
+                    &t!("interrupt_timing.open"),
+                );
+                assert!(contains_label(&context, &t!("interrupt_timing.run")));
+                assert!(!title_search_available(&context));
+                context.input.push_key(Key::Escape);
+                context.frame(&mut surface, &mut content);
+                surface.invalidate();
+                context.frame(&mut surface, &mut content);
+                assert_eq!(content.0.page, page);
+                assert!(!contains_label(&context, &t!("interrupt_timing.run")));
+                assert!(title_search_available(&context));
+            }
             content.0.navigate(Page::PowerPlanControl);
             for (tab, label) in [
                 (PowerPlanTab::Setup, t!("common.current_power_plan")),

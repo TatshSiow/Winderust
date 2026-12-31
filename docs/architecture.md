@@ -576,7 +576,7 @@ Selecting a workspace opens its landing page. Workspaces with child pages show t
 list to the left of the editor. Editor tabs show views within the selected page.
 
 Dashboard opens at startup. See [PAGE_SECTIONS](../src/application/navigation.rs) for the current workspace order
-and child pages. Diagnostics on the Experimental page opens Interrupt Timing or the offline
+and child pages. Settings → Diagnostics and the Experimental shortcuts share Interrupt Timing and the offline
 [Frame Report](design-settings.md#frame-report). Its [importer](../src/application/frame_report.rs)
 feeds separate timelines to [Policy](../src/features/frame_report.rs). The
 [report values](../src/metric_values/frame_report.rs) carry no process authority.

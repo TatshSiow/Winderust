@@ -6,6 +6,7 @@ use std::{
 };
 
 pub(crate) const MAX_SAMPLE_AGE: Duration = Duration::from_secs(3);
+pub(crate) const DEFAULT_PREVIEW_SECONDS: u64 = 10;
 pub(crate) const MAX_PREVIEW_SECONDS: u64 = 3600;
 pub(crate) const MAX_PREVIEW_MEMBERS: usize = 128;
 
@@ -26,6 +27,7 @@ pub(crate) struct Installation {
     pub(crate) rule: String,
     pub(crate) path: Option<String>,
     pub(crate) maximum: u32,
+    pub(crate) preview_grace_seconds: u64,
     pub(crate) count: SampleCount,
     pub(crate) incident: Incident,
     pub(crate) notification: Notification,
