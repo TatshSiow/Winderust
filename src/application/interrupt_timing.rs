@@ -4,13 +4,46 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::features::interrupt_timing::CaptureTotals;
 use crate::metric_values::interrupt_timing::{
     worker_error, CaptureUpdate, InterruptTimingError, InterruptTimingReport, Outcome,
-    CANCEL_LIMIT, CLEANUP_GRACE,
+    TimingComparison, CANCEL_LIMIT, CLEANUP_GRACE,
 };
 use crate::platform::windows::local_clock::local_date_today;
 
 pub(crate) type StartCapture = fn() -> Result<InterruptTimingCapture, InterruptTimingError>;
+
+#[derive(Default)]
+pub(crate) struct CompletedReports {
+    latest: Option<InterruptTimingReport>,
+    previous: Option<CaptureTotals>,
+}
+
+impl CompletedReports {
+    pub(crate) fn record(&mut self, report: InterruptTimingReport) {
+        self.previous = self
+            .latest
+            .replace(report)
+            .as_ref()
+            .map(CaptureTotals::from_report);
+    }
+
+    pub(crate) fn latest(&self) -> Option<&InterruptTimingReport> {
+        self.latest.as_ref()
+    }
+
+    pub(crate) fn has_previous(&self) -> bool {
+        self.previous.is_some()
+    }
+
+    pub(crate) fn comparison(&self) -> Option<TimingComparison> {
+        Some(
+            self.previous
+                .as_ref()?
+                .compare(&CaptureTotals::from_report(self.latest()?)),
+        )
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct InterruptTimingCapture {
