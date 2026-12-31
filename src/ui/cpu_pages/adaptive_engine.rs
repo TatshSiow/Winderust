@@ -144,6 +144,7 @@ impl Editor {
                 }
                 number_errors(ui, &self.adaptive_numbers[source]);
             }
+            Tab::Game => self.game_profiles(ui, settings),
             Tab::Rules => self.adaptive_rules(ui, settings),
             Tab::Presets | Tab::Status => unreachable!("workspace renders this tab"),
         }
@@ -250,7 +251,7 @@ fn exclusion_table(ui: &mut Ui<'_>, settings: &mut SettingsEditor, rows: TableRo
     }
 }
 
-fn adaptive_profile(settings: &mut SettingsEditor) -> &mut Settings {
+pub(super) fn adaptive_profile(settings: &mut SettingsEditor) -> &mut Settings {
     if settings.selected_power_source() == PowerSourceProfile::PluggedIn
         && settings.global().on_battery.is_none()
     {
@@ -890,7 +891,7 @@ fn adaptive_tuning(
     changed || zones_toggled
 }
 
-fn number_errors(ui: &mut Ui<'_>, numbers: &LimitDrafts) {
+pub(super) fn number_errors(ui: &mut Ui<'_>, numbers: &LimitDrafts) {
     for draft in numbers.values() {
         ui.alert(&draft.message).danger();
     }

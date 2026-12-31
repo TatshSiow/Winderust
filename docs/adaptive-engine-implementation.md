@@ -93,10 +93,18 @@ blocks automatic saving. Disable zoning or supply the intended block explicitly.
 
 ### Game workload profiles
 
-Game profiles are opt-in through TOML. There is no profile editor or live preview yet.
-With Winderust closed, add one table per executable to `settings.toml` beside the executable
-or edit an exported settings file and import it. Replace the example path with the game's
-actual executable. A launcher needs its own entry.
+Under **CPU Control → Adaptive Engine → Game profiles**, choose Plugged In or On Battery
+and select **Add rule**. Name the profile and enter or browse to the game's exact executable.
+A launcher needs its own entry. New rules start disabled and copy the selected source's
+Busy app and App recovery thresholds. Adjust the percentages and check **Enable** to opt in.
+**Done** stages the rule. **Save** publishes all staged settings. Cancel leaves the original rule intact.
+
+The editor previews the selected source's base thresholds and the pair that would apply for
+a verified foreground match. It explains when the profile has no effect. This preview uses
+draft settings and does not query foreground apps, verify a live target or apply changes.
+
+For file-based editing, close Winderust before editing `settings.toml` beside the executable,
+or edit an exported settings file and import it. Replace the example path with the game's actual path.
 
 ```toml
 [[adaptive_game_profiles]]

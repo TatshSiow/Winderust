@@ -29,17 +29,26 @@ impl From<&AdaptiveEngineProcessSettings> for BackgroundThresholds {
     }
 }
 
+/// Conditional tuning only. This is never evidence of a live foreground match.
+pub(crate) fn game_thresholds(
+    base: &AdaptiveEngineProcessSettings,
+    game: &AdaptiveGameProfile,
+) -> Option<(u8, u8)> {
+    let hot = game.background_app_cpu_threshold_percent;
+    let recovery = game.cpu_recovery_threshold_percent;
+    (game.enabled
+        && (hot != base.background_app_cpu_threshold_percent
+            || recovery != base.cpu_recovery_threshold_percent))
+        .then_some((hot, recovery))
+}
+
 fn effective_profiles<'a>(
     base: &'a AdaptiveEngineProcessSettings,
     profiles: &'a [AdaptiveGameProfile],
 ) -> impl Iterator<Item = (&'a Path, u8, u8)> {
     profiles.iter().filter_map(|game| {
-        let hot = game.background_app_cpu_threshold_percent;
-        let recovery = game.cpu_recovery_threshold_percent;
-        (game.enabled
-            && (hot != base.background_app_cpu_threshold_percent
-                || recovery != base.cpu_recovery_threshold_percent))
-            .then_some((Path::new(&game.executable_path), hot, recovery))
+        let (hot, recovery) = game_thresholds(base, game)?;
+        Some((Path::new(&game.executable_path), hot, recovery))
     })
 }
 

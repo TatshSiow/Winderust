@@ -3550,6 +3550,7 @@ mod tests {
                 let expected = [
                     "common.setup",
                     "common.presets",
+                    "adaptive_game.title",
                     "common.exclusions",
                     "common.status",
                 ]
@@ -3587,6 +3588,9 @@ mod tests {
                     click(Role::Tab, label);
                 }
             };
+            select_tab(&mut context, &mut app, &t!("adaptive_game.title"));
+            assert!(app.0.cpu.tab(Page::AdaptiveEngine) == cpu_pages::Tab::Game);
+            assert_eq!(source_bounds(&context), source_before);
             select_tab(&mut context, &mut app, &t!("common.status"));
             assert!(app.0.cpu.tab(Page::AdaptiveEngine) == cpu_pages::Tab::Status);
             assert_eq!(source_bounds(&context), source_before);

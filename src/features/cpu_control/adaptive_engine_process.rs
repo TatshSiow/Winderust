@@ -22,7 +22,8 @@ mod policy;
 
 pub(crate) use episodes::{refresh_allocation_settings, PressureRestraintEpisode};
 pub(crate) use game::{
-    game_requires_foreground, game_workload, same_game_profiles, BackgroundThresholds, GameWorkload,
+    game_requires_foreground, game_thresholds, game_workload, same_game_profiles,
+    BackgroundThresholds, GameWorkload,
 };
 pub(crate) use placement::{PlacementHistory, PlacementPolicies, PlacementSelections};
 pub(crate) use policy::*;

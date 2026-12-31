@@ -1,4 +1,5 @@
 use super::{executable_validation::validate_path, ExecutableValidation, Settings};
+use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -14,38 +15,45 @@ pub struct AdaptiveGameProfile {
     pub cpu_recovery_threshold_percent: u8,
 }
 
+impl AdaptiveGameProfile {
+    pub(crate) fn validate<'a>(
+        &self,
+        others: impl Iterator<Item = &'a Self>,
+        identity: &impl ExecutableValidation,
+    ) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err(t!("adaptive_game.name_required").into_owned());
+        }
+        if self.background_app_cpu_threshold_percent > 100
+            || !(1..self.background_app_cpu_threshold_percent)
+                .contains(&self.cpu_recovery_threshold_percent)
+        {
+            return Err(t!("adaptive_game.invalid_pair").into_owned());
+        }
+        let path = &self.executable_path;
+        if validate_path(path).is_err()
+            || !Path::new(path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        {
+            return Err(t!("adaptive_game.invalid_path").into_owned());
+        }
+        for other in others {
+            if identity.paths_equal(&other.executable_path, path)? {
+                return Err(t!("adaptive_game.duplicate").into_owned());
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Settings {
     pub(crate) fn validate_adaptive_game_profiles(
         &self,
         identity: &impl ExecutableValidation,
     ) -> Result<(), String> {
         for (index, profile) in self.adaptive_game_profiles.iter().enumerate() {
-            if profile.name.trim().is_empty() {
-                return Err("A Game profile requires a name.".into());
-            }
-            if profile.background_app_cpu_threshold_percent > 100
-                || !(1..profile.background_app_cpu_threshold_percent)
-                    .contains(&profile.cpu_recovery_threshold_percent)
-            {
-                return Err("Game thresholds must be within 1–100%, with recovery below the background CPU threshold.".into());
-            }
-            let path = &profile.executable_path;
-            validate_path(path)
-                .map_err(|error| format!("Game profile '{}': {error}", profile.name))?;
-            if !Path::new(path)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-            {
-                return Err("A Game profile requires an exact .exe path.".into());
-            }
-            for previous in &self.adaptive_game_profiles[..index] {
-                if identity.paths_equal(&previous.executable_path, path)? {
-                    return Err(
-                        "Only one Game profile per executable path and power source is allowed."
-                            .into(),
-                    );
-                }
-            }
+            profile.validate(self.adaptive_game_profiles[..index].iter(), identity)?;
         }
         Ok(())
     }
