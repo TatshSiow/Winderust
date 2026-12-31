@@ -1771,6 +1771,194 @@ fn restraint_target_observations(
 }
 
 #[test]
+#[ignore = "modifies and restores only an owned disposable Windows process"]
+fn native_game_profile_withdraws_and_restores_the_owned_worker() -> Result<(), String> {
+    use crate::{
+        config::ProcessPrioritySetting::{BelowNormal, Idle, Normal},
+        control::priority_efficiency::current_process_priority,
+        foreground::{active_window::process_from_id, process_list::process_cpu_times},
+    };
+    use Step::*;
+
+    enum Step {
+        Base,
+        Game,
+        StaleGeneration,
+        FocusLost,
+        ExplicitClaim,
+    }
+
+    // The current executable stands in for a game. It can never be a control target.
+    let pid = std::process::id();
+    let image = process_from_id(pid).ok_or("Cannot verify the test image.")?;
+    let (created, _) = process_cpu_times(pid).ok_or("Cannot verify the test generation.")?;
+    let session = process_session_id(pid).ok_or("Cannot verify the test session.")?;
+    let mut profile = AdaptiveGameProfile {
+        name: "Fixture".into(),
+        enabled: false,
+        executable_path: image
+            .executable_path
+            .to_str()
+            .ok_or("Invalid game path.")?
+            .into(),
+        background_app_cpu_threshold_percent: 15,
+        cpu_recovery_threshold_percent: 5,
+    };
+    let settings = AdaptiveEngineProcessSettings {
+        cpu_pressure_restraint_enabled: true,
+        pressure_source: AdaptivePressureSource::System,
+        background_app_cpu_threshold_percent: 30,
+        restraint_trigger_time_ms: 250,
+        restraint_priority: AdaptiveRestraintPriority::BelowNormal,
+        ..Default::default()
+    };
+    // Drop the controllers before the child guard, including during unwinding.
+    let (child, target) = disposable_restraint_target()?;
+    assert_eq!(target.id, child.0.id());
+    assert_eq!(target.session_id, Some(session));
+    let control_target = ProcessControlTarget::from_action_target(&target);
+    let read = || current_process_priority(&target, false).map_err(|error| error.to_string());
+    let baseline = read()?;
+    assert_eq!(baseline, Normal);
+    let mut priority = PriorityEfficiencyController::default();
+    let mut allocation = CpuAllocationCoordinator::default();
+    let mut manager = AdaptiveEngineProcessManager::default();
+    let mut log = ActionLog::default();
+    let start = Instant::now();
+    // Simulate 20% CPU, enough only for the Game profile. Each re-entry needs
+    // a new baseline, one hot delta and a full trigger interval.
+    for (tick, (step, expected)) in [
+        (Base, Normal),
+        (Base, Normal),
+        (Base, Normal),
+        (Game, Normal),
+        (Game, Normal),
+        (Game, BelowNormal),
+        (StaleGeneration, Normal),
+        (Game, Normal),
+        (Game, Normal),
+        (Game, BelowNormal),
+        (FocusLost, Normal),
+        (Game, Normal),
+        (Game, Normal),
+        (Game, BelowNormal),
+        (ExplicitClaim, Idle),
+        (Game, Idle),
+        (FocusLost, Idle),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if matches!(step, ExplicitClaim) {
+            let outcome = priority
+                .apply_priority_claim(
+                    PriorityClassClaim {
+                        target: control_target.clone(),
+                        owner: ControlOwner::ProcessPriority,
+                        priority: PriorityClassValue::Idle,
+                        preservation: PriorityClassPreservation::Exact,
+                    },
+                    false,
+                )
+                .map_err(|error| error.to_string())?;
+            assert_eq!(outcome, ProcessPropertyApplyOutcome::Applied);
+            assert_eq!(read()?, Idle);
+        }
+        let paused = matches!(step, StaleGeneration | FocusLost);
+        profile.enabled = !matches!(step, Base);
+        let focus = (!matches!(step, FocusLost)).then_some(pid);
+        let foreground = ProcessInfo {
+            name: image.name.clone(),
+            image_path: Some(image.executable_path.clone()),
+            creation_time: Some(created + u64::from(matches!(step, StaleGeneration))),
+            session_id: Some(session.max(1)),
+            ..observed_process(pid)
+        };
+        let mut observations = CycleObservations::with_adaptive_cpu_sample(
+            vec![foreground, restraint_target_process_info(&target)],
+            focus,
+            None,
+        )
+        .with_visible_windows(BTreeSet::new());
+        // Session zero has no interactive foreground. Simulate a foreground session
+        // separately from the child. Never relabel the child's session to match it.
+        if session == 0 {
+            observations = observations.with_session_source(|| Some(1));
+        }
+        let elapsed_ms = tick as u64 * 250;
+        let mut sampled = false;
+        let status = manager
+            .update_with_activity(
+                AdaptiveEngineProcessUpdate {
+                    game_profiles: std::slice::from_ref(&profile),
+                    process_guard: &Default::default(),
+                    settings: &settings,
+                    automation_enabled: true,
+                    allow_cross_session_process_control: session == 0,
+                    foreground_process_id: focus,
+                    total_cpu_usage_percent: Some(100.0),
+                    user_idle_for: Some(Duration::ZERO),
+                    running_app: None,
+                    explicit_cpu_allocation_rules: &[],
+                    observations: &mut observations,
+                },
+                &mut allocation,
+                &mut priority,
+                &mut log,
+                |id| {
+                    assert_eq!(id, target.id);
+                    assert_eq!(process_session_id(id), Some(session));
+                    sampled = true;
+                    Some((
+                        ProcessCpuSample {
+                            sampled_at: start + Duration::from_millis(elapsed_ms),
+                            cpu_time_100ns: elapsed_ms * 2_000,
+                        },
+                        target.creation_time,
+                    ))
+                },
+                || Ok(BTreeSet::new()),
+            )
+            .ok_or("Unexpected deferral without By Running App.")?;
+        assert_eq!(
+            status.observation_paused, paused,
+            "{elapsed_ms} ms: {status:?}"
+        );
+        assert_eq!(sampled, !paused);
+        assert_eq!(
+            status.game_match,
+            (profile.enabled && !paused).then_some((pid, 15, 5))
+        );
+        assert_eq!(status.failed_processes, 0, "{status:?}");
+        assert_eq!(read()?, expected, "{elapsed_ms} ms: {status:?}");
+        let restrained = expected == BelowNormal;
+        assert_eq!(priority.has_adaptive_restraint_claims(), restrained);
+        assert_eq!(
+            priority
+                .adaptive_restraint_processes()
+                .next()
+                .map(|(process, state)| (process.key(), state)),
+            restrained.then(|| (control_target.key(), AdaptiveRestraintState::Verified)),
+        );
+        assert_eq!(
+            priority.policy_managed_process_count(ControlOwner::ProcessPriority),
+            usize::from(expected == Idle)
+        );
+    }
+    let release = priority.release_all_priority_policy(ControlOwner::ProcessPriority);
+    assert!(release.failures.is_empty());
+    assert_eq!(release.restored_processes, 1);
+    assert_eq!(read()?, baseline);
+    assert!(!priority.has_managed_state() && !priority.has_policy_claims());
+    println!(
+        "Verified owned child priority and restoration. Simulated focus, process grouping and CPU. \
+         Native session {session}, simulated foreground session: {}",
+        session == 0
+    );
+    Ok(())
+}
+
+#[test]
 #[ignore = "modifies and restores a disposable Windows process; run in explicit integration QA"]
 fn native_pressure_restraint_idle_restores_priority() -> Result<(), String> {
     use crate::config::{AdaptiveEngineExclusionRule, ProcessPrioritySetting};
