@@ -2,7 +2,9 @@ use super::SettingsEditor;
 use crate::{
     application::workspace::WorkspaceStatus,
     config::{PowerSourceProfile, Settings},
-    features::cpu_control::adaptive_engine_process::{RestraintIdlePause, ZoneStatus},
+    features::cpu_control::adaptive_engine_process::{
+        game_requires_foreground, RestraintIdlePause, ZoneStatus,
+    },
     metric_values::BottleneckState,
     process_values::AdaptiveRestraintState,
     runtime::automation::adaptive_engine::AdaptiveEngineProcessSnapshot,
@@ -139,9 +141,9 @@ pub(crate) fn adaptive_engine_status(
     let observed = observed.filter(|_| available);
     if let Some(pass) = observed.filter(|_| {
         enabled
-            && !settings.adaptive_game_profiles.is_empty()
-            && settings.adaptive_engine_process.has_enabled_policies()
             && runtime.worker_error.is_none()
+            && settings.adaptive_engine_process.has_enabled_policies()
+            && game_requires_foreground(settings)
     }) {
         let outcome = match pass.game_match {
             Some((pid, busy, recovery)) => t!(
@@ -151,7 +153,7 @@ pub(crate) fn adaptive_engine_status(
                 recovery = recovery
             ),
             None if pass.scanned_processes == 0 => t!("adaptive_game.not_evaluated"),
-            None => t!("adaptive_game.base_used"),
+            None => t!("adaptive_game.no_override"),
         };
         overview.push(detail_row("adaptive_game.title", outcome.into_owned()));
     }

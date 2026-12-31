@@ -103,10 +103,10 @@ The editor previews the selected source's base thresholds and the pair that woul
 a verified foreground match. It explains when the profile has no effect. This preview uses
 draft settings and does not query foreground apps, verify a live target or apply changes.
 
-**Status** distinguishes a pass that skipped background sampling from a scan that used
-the base thresholds. When the last evaluation matched a Game profile, Status shows the
-foreground PID and effective thresholds. A match alone does not mean a background
-process was restrained. Check the process rows for verified changes and pending restoration.
+**Status** distinguishes a pass with no background scan from a scan with no Game override.
+When a profile matched, Status shows the foreground PID and selected thresholds.
+Sampling can still pause, for example when audio activity is unavailable.
+Check the process rows for verified changes and pending restoration.
 The status view reuses the evaluation result and never queries the game.
 
 For file-based editing, close Winderust before editing `settings.toml` beside the executable,

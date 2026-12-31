@@ -88,15 +88,35 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
         recovery = 5
     );
     assert!(live.iter().any(|line| line == game.as_ref()));
+    let mut unchanged = settings.clone();
+    for enabled in [false, true] {
+        let profile = &mut unchanged.adaptive_game_profiles[0];
+        profile.enabled = enabled;
+        if enabled {
+            let base = &unchanged.adaptive_engine_process;
+            profile.background_app_cpu_threshold_percent =
+                base.background_app_cpu_threshold_percent;
+            profile.cpu_recovery_threshold_percent = base.cpu_recovery_threshold_percent;
+        }
+        let text = render(&unchanged, &runtime, Some(PowerSourceProfile::PluggedIn));
+        assert!(!text
+            .iter()
+            .any(|line| line == t!("adaptive_game.title").as_ref()));
+    }
     let mut sample = runtime.clone();
     for (scanned, key) in [
         (0, "adaptive_game.not_evaluated"),
-        (2, "adaptive_game.base_used"),
+        (2, "adaptive_game.no_override"),
     ] {
         let pass = &mut Arc::make_mut(&mut sample.feature_status).adaptive_engine_process;
         pass.game_match = None;
         pass.scanned_processes = scanned;
+        pass.last_error = (scanned > 0).then(|| "Audio unavailable".into());
         let text = render(&settings, &sample, Some(PowerSourceProfile::PluggedIn));
+        assert_eq!(
+            text.iter().any(|line| line == "Audio unavailable"),
+            scanned > 0
+        );
         assert!(text.iter().any(|line| line == t!(key).as_ref()));
         assert!(!text.iter().any(|line| line == game.as_ref()));
     }
