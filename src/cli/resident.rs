@@ -85,25 +85,45 @@ fn valid_response(query: &Query, result: &Value) -> bool {
     if result["protocol_version"] != 1 || result["request_id"] != 1 {
         return false;
     }
-    match result["outcome"].as_str() {
-        Some("unavailable" | "busy" | "invalid_input" | "runtime_failed") => true,
-        Some("ambiguous" | "limit_exceeded") => matches!(query, Query::Explain { .. }),
-        Some("ok") => match query {
-            Query::Status => {
-                result["status"]["generation"].is_u64()
-                    && result["status"]["automation_enabled"].is_boolean()
-            }
-            Query::Explain { pid } => {
-                let process = &result["process"];
-                let evidence = &process["evidence"];
-                process["pid"] == pid.get()
-                    && process["generation"].is_u64()
-                    && evidence["state"] == "observed"
-                    && evidence["creation_time_100ns"]
-                        .as_str()
-                        .is_some_and(|v| v.parse::<std::num::NonZeroU64>().is_ok())
-            }
-        },
+    let Some(outcome) = result["outcome"].as_str() else {
+        return false;
+    };
+    // Intake failures have only the protocol header. A published result has one payload.
+    match result.as_object().map(|fields| fields.len()) {
+        Some(3) => {
+            return matches!(
+                outcome,
+                "unavailable" | "busy" | "invalid_input" | "runtime_failed"
+            )
+        }
+        Some(4) => {}
+        _ => return false,
+    }
+    let Query::Explain { pid } = query else {
+        return outcome == "ok"
+            && result["status"]["generation"].is_u64()
+            && result["status"]["automation_enabled"].is_boolean();
+    };
+    let process = &result["process"];
+    if process["pid"] != pid.get()
+        || !process["generation"].is_u64()
+        || process.get("observed_age_ms") != Some(&Value::Null)
+        || process.as_object().is_none_or(|fields| fields.len() != 4)
+    {
+        return false;
+    }
+    let evidence = &process["evidence"];
+    match outcome {
+        "ok" => {
+            evidence["state"] == "observed"
+                && evidence["creation_time_100ns"]
+                    .as_str()
+                    .is_some_and(|v| v.parse::<std::num::NonZeroU64>().is_ok())
+        }
+        "unavailable" | "ambiguous" | "limit_exceeded" => {
+            evidence["state"] == outcome
+                && evidence.as_object().is_some_and(|fields| fields.len() == 1)
+        }
         _ => false,
     }
 }

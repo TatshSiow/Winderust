@@ -40,10 +40,57 @@ fn rejects_missing_or_misdirected_success_responses() {
     };
     assert!(!valid_response(&Query::Status, &result));
     assert!(!valid_response(&query, &result));
-    result["process"] = json!({"pid":7, "generation":2, "evidence":{"state":"observed","creation_time_100ns":"1234"}});
+    result["process"] = json!({"pid":7, "generation":2, "observed_age_ms":null, "evidence":{"state":"observed","creation_time_100ns":"1234"}});
     assert!(valid_response(&query, &result));
     result["process"]["pid"] = json!(8);
     assert!(!valid_response(&query, &result));
+}
+
+#[test]
+fn failed_queries_cannot_carry_unrelated_or_stale_evidence() {
+    let query = Query::Explain {
+        pid: NonZeroU32::new(7).unwrap(),
+    };
+    for outcome in [
+        "busy",
+        "runtime_failed",
+        "invalid_input",
+        "unavailable",
+        "ambiguous",
+        "limit_exceeded",
+    ] {
+        let mut reply = json!({"protocol_version":1, "request_id":1, "outcome":outcome});
+        let bare = !matches!(outcome, "ambiguous" | "limit_exceeded");
+        assert_eq!(valid_response(&query, &reply), bare);
+        assert_eq!(valid_response(&Query::Status, &reply), bare);
+        reply["status"] = json!({"generation":1, "automation_enabled":true});
+        assert!(!valid_response(&Query::Status, &reply));
+        reply.as_object_mut().unwrap().remove("status");
+        reply["process"] =
+            json!({"pid":7, "generation":2, "observed_age_ms":null, "evidence":{"state":outcome}});
+        assert_eq!(
+            valid_response(&query, &reply),
+            matches!(outcome, "unavailable" | "ambiguous" | "limit_exceeded")
+        );
+        assert!(!valid_response(&Query::Status, &reply));
+        for (field, wrong) in [
+            ("pid", json!(8)),
+            ("generation", Value::Null),
+            ("observed_age_ms", json!(0)),
+            (
+                "evidence",
+                json!({"state":"observed","creation_time_100ns":"1234"}),
+            ),
+            (
+                "evidence",
+                json!({"state":outcome,"creation_time_100ns":"1234"}),
+            ),
+        ] {
+            let mut invalid = reply.clone();
+            invalid["process"][field] = wrong;
+            assert!(!valid_response(&query, &invalid));
+        }
+    }
 }
 
 #[test]
@@ -166,7 +213,9 @@ fn local_reader_connects_across_processes_and_shutdown_cancels_idle_input() {
         pipe::transfer(&client, None, deadline, Operation::Write(&request)).unwrap();
         let mut data = [0; MAX_REPLY];
         let n = pipe::transfer(&client, None, deadline, Operation::Read(&mut data)).unwrap();
-        serde_json::from_slice(&data[..n]).unwrap()
+        let reply = serde_json::from_slice(&data[..n]).unwrap();
+        assert!(valid_response(&query, &reply));
+        reply
     };
     let explain = |pid| Query::Explain {
         pid: NonZeroU32::new(pid).unwrap(),
@@ -192,6 +241,7 @@ fn local_reader_connects_across_processes_and_shutdown_cancels_idle_input() {
     drop(silent);
     // Intake may close after a client connects but before it asks for published evidence.
     let connected = connect();
+    assert_rejected_writes_leave_pipe_unused(&connected);
     runtime.request_session_end();
     for response in [read(connected, Query::Status), read(connect(), explain(42))] {
         assert_eq!(
@@ -210,4 +260,15 @@ fn local_reader_connects_across_processes_and_shutdown_cancels_idle_input() {
     let waiting = Listener::bind(endpoint(), Arc::downgrade(&runtime)).unwrap();
     waiting.finish().unwrap();
     writeln!(io::stdout().lock(), "cli-native elevated={} dacl=verified image=denied lower-integrity=denied same=accepted idle=expired shutdown=confirmed generation=exact changed-integrity=denied", security::elevated()).unwrap();
+}
+
+fn assert_rejected_writes_leave_pipe_unused(client: &OwnedHandle) {
+    let stopped = AtomicBool::new(true);
+    let write = |stop, deadline| {
+        pipe::transfer(client, stop, deadline, Operation::Write(b"not a query"))
+            .unwrap_err()
+            .kind()
+    };
+    assert_eq!(write(Some(&stopped), None), io::ErrorKind::Interrupted);
+    assert_eq!(write(None, Some(Instant::now())), io::ErrorKind::TimedOut);
 }

@@ -148,9 +148,11 @@ elevation or starts the workspace.
   on each reply. They can change without a new snapshot. A null `observed_age_ms`
   means the observations have no common timestamp. The process may already
   have exited. Neither query samples Windows process state or authorizes an action.
-- After intake closes, even a reader that connected earlier receives only an
-  unavailable outcome if the listener can still reply. A closed pipe may leave
-  stdout empty.
+- Intake checks each query when it reads the snapshot. After closure, a new
+  read cannot obtain evidence, even on an existing connection. A reply already
+  in flight can still arrive. Cancellation or timeout can leave stdout empty.
+  The CLI rejects a mismatched PID or a failure carrying unrelated evidence
+  before writing JSON.
 
 Inspect the exit code before using a result. Codes 3, 4, 5 and 6 mean unavailable,
 denied, conflicting evidence and busy or timed out respectively. Errors before

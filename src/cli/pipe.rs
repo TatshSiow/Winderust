@@ -204,6 +204,14 @@ pub(super) fn transfer(
     deadline: Option<Instant>,
     mut operation: Operation<'_>,
 ) -> io::Result<usize> {
+    // Synchronous I/O can complete before the pending-operation check below.
+    let cancelled = || stop.is_some_and(|flag| flag.load(Ordering::SeqCst));
+    if cancelled() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    if deadline.is_some_and(|limit| Instant::now() >= limit) {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
     let ready = event()?;
     let mut overlapped = OVERLAPPED {
         hEvent: ready.as_raw_handle(),
@@ -248,7 +256,7 @@ pub(super) fn transfer(
         limit.saturating_duration_since(Instant::now()).as_millis() as u32
     });
     // Check after issuing I/O in case shutdown cancelled just before the operation began.
-    let failure = if stop.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+    let failure = if cancelled() {
         Some(io::ErrorKind::Interrupted.into())
     } else {
         // SAFETY: the OVERLAPPED's event is live until the operation has been drained.
