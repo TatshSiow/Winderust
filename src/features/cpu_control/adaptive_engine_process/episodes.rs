@@ -103,8 +103,10 @@ pub(crate) fn refresh_allocation_settings(
 ) -> bool {
     let game_changed = previous_game != game;
     if let Some(previous) = allocation_settings.as_mut() {
-        // Changes to the saved pair underneath an unchanged overlay are inactive.
-        if game.is_some() {
+        // The saved pair can be masked by Game or take over its exact effective values.
+        if game.is_some()
+            || previous_game.is_some_and(|active| active.thresholds == settings.into())
+        {
             previous.background_app_cpu_threshold_percent =
                 settings.background_app_cpu_threshold_percent;
             previous.cpu_recovery_threshold_percent = settings.cpu_recovery_threshold_percent;
