@@ -45,6 +45,11 @@ cannot prove creation time, event loss or comparable workloads.
   1,000 by the mean of the slowest 1% or 0.1% of intervals, rounding the count
   up. These require 100 and 1,000 samples respectively. Long frames strictly
   exceed the selected budget of 1,000 divided by target FPS in milliseconds.
+- The timeline shows the selected span in interval order, from left to right.
+  Each bar shows the longest frame time in a consecutive group. Up to 120 bars
+  are shown. The last group can be shorter. The dashed line marks the selected
+  frame budget. Counts and percentiles use every valid interval, including those
+  below the peak in each group.
 - **Pin as baseline** keeps one span summary and its source in memory until cleared or exit.
   Each successful import gets its own number, even for the same filename. Choose a
   second span or import another CSV, then select **Compare selected spans**. Check
@@ -59,7 +64,7 @@ cannot prove creation time, event loss or comparable workloads.
 - Only an explicit file choice starts one read job. Cancel, close or a failed
   import preserves the previous report. The importer rejects files above 128 MiB,
   lines above 64 KiB, more than 250,001 data rows, 128 streams or 256 spans per
-  cadence. Only summaries stay in memory after import.
+  cadence. Only summaries and bounded chart peaks stay in memory after import.
 
 ### Feature tabs and navigation
 
