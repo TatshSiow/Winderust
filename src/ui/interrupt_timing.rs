@@ -9,10 +9,10 @@ use cpui::{Align, FileDialog, TableColumn, Ui};
 use rust_i18n::t;
 
 use crate::application::interrupt_timing::{
-    export_filename, export_report, InterruptTimingCapture, StartCapture,
+    export_filename, export_report, CompletedReports, InterruptTimingCapture, StartCapture,
 };
 use crate::metric_values::interrupt_timing::{
-    CaptureUpdate, InterruptKind, InterruptTimingError, InterruptTimingReport,
+    CaptureUpdate, InterruptKind, InterruptTimingError, InterruptTimingReport, TimingComparison,
 };
 use crate::ui::{
     notifications,
@@ -38,7 +38,7 @@ enum Export {
 pub(super) struct Editor {
     start_capture: StartCapture,
     capture: Option<InterruptTimingCapture>,
-    report: Option<InterruptTimingReport>,
+    reports: CompletedReports,
     error: Option<InterruptTimingError>,
     cancelling: bool,
     export: Export,
@@ -69,7 +69,7 @@ impl Editor {
         Self {
             start_capture,
             capture: None,
-            report: None,
+            reports: CompletedReports::default(),
             error: None,
             cancelling: false,
             export: Export::Ready,
@@ -98,8 +98,8 @@ impl Editor {
                     ui.text(t!(status)).muted();
                 }
                 if let Some(report) = self
-                    .report
-                    .as_ref()
+                    .reports
+                    .latest()
                     .filter(|_| self.capture.is_none() || self.error.is_some())
                 {
                     ui.separator();
@@ -176,6 +176,14 @@ impl Editor {
                     .filter(t!("interrupt_timing.report_files"), &["json"]),
             );
         }
+        if self.reports.has_previous() {
+            ui.collapsible(t!("interrupt_timing.compare"))
+                .children(|ui| {
+                    if let Some(comparison) = self.reports.comparison() {
+                        comparison_table(ui, comparison);
+                    }
+                });
+        }
     }
 
     pub(super) fn export_writing(&self) -> bool {
@@ -195,7 +203,9 @@ impl Editor {
                 }
                 Err(TryRecvError::Empty) => {}
             }
-        } else if let (Some([path]), Some(report)) = (ui.file_dialog_result(EXPORT), &self.report) {
+        } else if let (Some([path]), Some(report)) =
+            (ui.file_dialog_result(EXPORT), self.reports.latest())
+        {
             self.export = export_async(ui, path.clone(), report.clone());
         }
 
@@ -209,7 +219,7 @@ impl Editor {
                 self.capture = None;
                 match result {
                     Ok(report) if !self.cancelling => {
-                        self.report = Some(report);
+                        self.reports.record(report);
                         self.export = Export::Ready;
                         notifications::success(ui, &t!("interrupt_timing.capture_completed"));
                     }
@@ -311,8 +321,7 @@ fn error_key(error: &InterruptTimingError) -> &'static str {
 }
 
 fn render_report(ui: &mut Ui<'_>, report: &InterruptTimingReport, writing: bool) -> bool {
-    let incomplete =
-        report.events_lost != 0 || report.buffers_lost != 0 || report.invalid_intervals != 0;
+    let incomplete = report.incomplete();
     if incomplete {
         ui.alert(t!("interrupt_timing.capture_quality")).warning();
         report_counts(
@@ -408,6 +417,52 @@ fn render_report(ui: &mut Ui<'_>, report: &InterruptTimingReport, writing: bool)
         });
     }
     export
+}
+
+fn comparison_table(ui: &mut Ui<'_>, comparison: TimingComparison) {
+    ui.text(t!("interrupt_timing.comparison_scope")).muted();
+    if comparison.change.is_none() {
+        ui.alert(t!("interrupt_timing.change_withheld")).warning();
+    }
+    if comparison.excluded_boundaries {
+        ui.text(t!("interrupt_timing.comparison_boundary")).muted();
+    }
+    if comparison.missing_attribution {
+        ui.text(t!("interrupt_timing.comparison_attribution"))
+            .muted();
+    }
+    let kind = t!("interrupt_timing.kind");
+    let previous = t!("interrupt_timing.previous_ms");
+    let latest = t!("interrupt_timing.latest_ms");
+    let change = t!("interrupt_timing.change_ms");
+    let width = table_fill_width(ui, 500.0, 102.0);
+    let columns = [
+        TableColumn::new(&kind).w(122),
+        TableColumn::new(&previous).w(width).align(Align::End),
+        TableColumn::new(&latest).w(width).align(Align::End),
+        TableColumn::new(&change).w(width).align(Align::End),
+    ];
+    let labels = [
+        "interrupt_timing.dpc",
+        "interrupt_timing.isr",
+        "interrupt_timing.threaded_dpc",
+    ];
+    fitted_table(
+        ui,
+        &columns,
+        TableRows::all(labels.len()),
+        REPORT_ROW_HEIGHT,
+        |row, i| {
+            row.text(t!(labels[i]));
+            row.text(format_args!("{:.3}", comparison.previous[i]));
+            row.text(format_args!("{:.3}", comparison.latest[i]));
+            if let Some(delta) = comparison.change {
+                row.text(format_args!("{:+.3}", delta[i]));
+            } else {
+                row.text(t!("common.unavailable"));
+            }
+        },
+    );
 }
 
 fn report_counts(ui: &mut Ui<'_>, counts: [(&str, usize); 3]) {
@@ -552,6 +607,12 @@ mod tests {
         .expect("valid Interrupt Timing report")
     }
 
+    fn reports(report: InterruptTimingReport) -> CompletedReports {
+        let mut history = CompletedReports::default();
+        history.record(report);
+        history
+    }
+
     fn request(context: &mut Context, action: Action, target_node: NodeId) {
         assert!(context.accessibility_action(ActionRequest {
             action,
@@ -606,7 +667,7 @@ mod tests {
 
         let mut editor = Editor {
             capture: Some(capture),
-            report: Some(report(true)),
+            reports: reports(report(true)),
             ..Editor::default()
         };
         let mut theme = Theme::dark();
@@ -674,7 +735,8 @@ mod tests {
         surface.invalidate();
         context.frame(&mut surface, &mut editor);
         assert!(editor.capture.is_none());
-        assert_eq!(editor.report, Some(report(true)));
+        assert_eq!(editor.reports.latest(), Some(&report(true)));
+        assert!(!editor.reports.has_previous());
 
         // The worker can start and drop the handoff receiver before accepting ownership.
         for queued in [
@@ -704,8 +766,89 @@ mod tests {
                 editor.error,
                 Some(queued.unwrap_or(InterruptTimingError::Cancelled))
             );
-            assert_eq!(editor.report, Some(report(true)));
+            assert_eq!(editor.reports.latest(), Some(&report(true)));
+            assert!(!editor.reports.has_previous());
         }
+    }
+
+    #[test]
+    fn comparison_uses_only_the_last_two_completed_timelines() {
+        let mut first = report(true);
+        first.events_lost = 0;
+        first.timeline[0].dpc_ms = 0.5;
+        first.timeline[4].dpc_ms = 0.25;
+        first.timeline[1].isr_ms = 0.4;
+        let mut second = first.clone();
+        second.timeline[0].dpc_ms = 0.0;
+        second.timeline[4].threaded_dpc_ms = 1.25;
+        second.incomplete_intervals = 1;
+        second.unresolved_attribution = 1;
+        let mut completed = reports(first.clone());
+        assert!(completed.comparison().is_none());
+        completed.record(second.clone());
+        let comparison = completed.comparison().unwrap();
+        assert_eq!(comparison.previous, [0.75, 0.4, 0.0]);
+        assert_eq!(comparison.latest, [0.25, 0.4, 1.25]);
+        assert_eq!(comparison.change, Some([-0.5, 0.0, 1.25]));
+        assert!(comparison.excluded_boundaries && comparison.missing_attribution);
+
+        for (events, buffers, invalid) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+            let mut partial = first.clone();
+            partial.events_lost = events;
+            partial.buffers_lost = buffers;
+            partial.invalid_intervals = invalid;
+            completed.record(partial);
+            assert!(completed.comparison().unwrap().change.is_none());
+            completed.record(first.clone());
+            assert!(completed.comparison().unwrap().change.is_none());
+        }
+        completed.record(first);
+        let comparison = completed.comparison().unwrap();
+        assert_eq!(comparison.change, Some([0.0; 3]));
+        assert!(!comparison.excluded_boundaries && !comparison.missing_attribution);
+    }
+
+    #[test]
+    fn completed_capture_comparison_is_available_in_both_languages() {
+        crate::ui::test_both_languages(|_| {
+            let mut before = report(true);
+            before.events_lost = 0;
+            before.timeline[1].isr_ms = 0.4;
+            let mut after = before.clone();
+            after.timeline[4].dpc_ms = 1.25;
+            let (capture, result) = InterruptTimingCapture::expired_for_test();
+            result.send(Ok(after)).unwrap();
+            let mut editor = Editor {
+                capture: Some(capture),
+                reports: reports(before),
+                ..Editor::default()
+            };
+            let mut theme = Theme::light();
+            theme.motion = 0.0;
+            let mut context = Context::new(theme);
+            let mut surface = Offscreen::new(560.0, 820.0, 1.0).unwrap();
+            context.frame(&mut surface, &mut editor);
+            click(
+                &mut context,
+                &mut surface,
+                &mut editor,
+                &t!("interrupt_timing.open"),
+            );
+            click(
+                &mut context,
+                &mut surface,
+                &mut editor,
+                &t!("interrupt_timing.compare"),
+            );
+            let tree = context.accessibility();
+            for label in [
+                t!("interrupt_timing.change_ms").as_ref(),
+                "+1.250",
+                t!("common.close").as_ref(),
+            ] {
+                assert!(tree.nodes.iter().any(|(_, node)| node.label() == Some(label) || node.value() == Some(label)), "missing {label}");
+            }
+        });
     }
 
     #[test]
@@ -722,7 +865,7 @@ mod tests {
             .expect("valid Per-CPU results"),
         );
         let mut editor = Editor {
-            report: Some(report),
+            reports: reports(report),
             ..Editor::default()
         };
         let mut theme = Theme::dark();
@@ -792,7 +935,7 @@ mod tests {
         let (send, result) = mpsc::channel();
         let mut editor = Editor {
             export: Export::Writing(result),
-            report: Some(report(false)),
+            reports: reports(report(false)),
             ..Editor::default()
         };
         let mut context = Context::new(Theme::dark());
@@ -811,7 +954,7 @@ mod tests {
                     .label()
                     .is_some_and(|label| label.contains("fixture error"))
         }));
-        assert_eq!(editor.report, Some(report(false)));
+        assert_eq!(editor.reports.latest(), Some(&report(false)));
 
         let (send, result) = mpsc::channel();
         editor.export = Export::Writing(result);
