@@ -15,13 +15,13 @@ use crate::{
         },
         process::{ControlOwner, ProcessControlTarget},
     },
-    cpu_topology::{CpuSelection, CpuTopology},
+    cpu_topology::{CpuSelection, CpuTopology, ProcessorId},
     foreground::{
         process_runs_as_service_account_from_handle, process_session_id, ProcessActionTarget,
     },
     platform::windows::{
         cpu_allocation::validate_group_zero_affinity,
-        cpu_set_inventory::{query as cpu_set_inventory, CpuSetRecord},
+        cpu_set_inventory::{index as index_cpu_sets, query as cpu_set_inventory, CpuSetRecord},
     },
 };
 
@@ -30,6 +30,7 @@ const HELPER_ARGUMENT: &str = "--recovery-smoke-helper";
 const CPU_SETS_SCENARIO: &str = "cpu-sets-pending-applied";
 const CLEAN_RUNTIME_EXIT: &str = "clean-runtime-exit";
 const CPU_SETS_RUNTIME_EXIT: &str = "cpu-sets-runtime-exit";
+const CPU_SETS_PAIR_RUNTIME_EXIT: &str = "cpu-sets-pair-runtime-exit";
 const AFFINITY_RUNTIME_EXIT: &str = "affinity-runtime-exit";
 
 fn parse_target(value: &str) -> Result<ProcessIdentity, String> {
@@ -55,6 +56,39 @@ struct PlacementCase {
     topology: CpuTopology,
     original: ProcessValue,
     expected: ProcessValue,
+}
+
+/// Parent and helper choose independently from the same group-qualified order.
+/// The journal stores normalized CPU Set IDs, not processor numbers.
+fn cpu_set_pair(
+    records: Vec<CpuSetRecord>,
+    original: &[u32],
+) -> Result<Option<[(ProcessorId, u32); 2]>, String> {
+    let available: Vec<_> = index_cpu_sets(records)
+        .ok_or("Smoke CPU Set inventory is ambiguous.")?
+        .into_values()
+        .filter_map(|record| match record {
+            CpuSetRecord::Unallocated { processor, id } => Some((processor, id)),
+            CpuSetRecord::Allocated { .. } => None,
+        })
+        .collect();
+    let mut same_group = None;
+    // Only one pair can equal the baseline. The first two anchors therefore
+    // suffice to find a changed pair, even if only one other group has a Set.
+    for (index, first) in available.iter().take(2).enumerate() {
+        for second in &available[index + 1..] {
+            let mut pair = [*first, *second];
+            pair.sort_unstable_by_key(|entry| entry.1);
+            if original == pair.map(|entry| entry.1) {
+                continue;
+            }
+            if first.0.group != second.0.group {
+                return Ok(Some(pair));
+            }
+            same_group.get_or_insert(pair);
+        }
+    }
+    Ok(same_group)
 }
 
 fn placement_case(
@@ -88,25 +122,34 @@ fn placement_case(
         let ProcessValue::CpuSets(original_ids) = &original else {
             return Err("Smoke target CPU Sets could not be read.".to_owned());
         };
-        let Some((processor, id)) = cpu_set_inventory()
-            .map_err(|error| format!("Smoke CPU Set inventory failed: {error:?}."))?
-            .into_iter()
-            .find_map(|record| match record {
+        let records = cpu_set_inventory()
+            .map_err(|error| format!("Smoke CPU Set inventory failed: {error:?}."))?;
+        let (processors, ids) = if scenario == CPU_SETS_PAIR_RUNTIME_EXIT {
+            let Some(pair) = cpu_set_pair(records, original_ids)? else {
+                return Ok(None);
+            };
+            (
+                pair.map(|entry| entry.0).to_vec(),
+                pair.map(|entry| entry.1).to_vec(),
+            )
+        } else {
+            let Some((processor, id)) = records.into_iter().find_map(|record| match record {
                 CpuSetRecord::Unallocated { id, processor } if original_ids.as_slice() != [id] => {
                     Some((processor, id))
                 }
                 _ => None,
-            })
-        else {
-            return Ok(None);
+            }) else {
+                return Ok(None);
+            };
+            (vec![processor], vec![id])
         };
         let selection =
-            CpuSelection::bind(&topology, vec![processor]).map_err(|error| error.to_string())?;
+            CpuSelection::bind(&topology, processors).map_err(|error| error.to_string())?;
         (
             ControlOwner::CpuSetsSoft,
             CpuAllocationRequest::SoftCpuSets { selection },
             original,
-            ProcessValue::CpuSets(vec![id]),
+            ProcessValue::CpuSets(ids),
         )
     };
     Ok(Some(PlacementCase {
@@ -128,7 +171,41 @@ fn placement_case(
 }
 
 fn is_placement_scenario(scenario: &str) -> bool {
-    matches!(scenario, CPU_SETS_RUNTIME_EXIT | AFFINITY_RUNTIME_EXIT)
+    matches!(
+        scenario,
+        CPU_SETS_RUNTIME_EXIT | CPU_SETS_PAIR_RUNTIME_EXIT | AFFINITY_RUNTIME_EXIT
+    )
+}
+
+impl PlacementCase {
+    /// Recheck the group attribution after the coordinator's verified write.
+    /// This reports the process defaults, never a thread's actual residency.
+    fn report_pair(&self) -> Result<(), String> {
+        let CpuAllocationRequest::SoftCpuSets { selection } = &self.claim.request else {
+            return Ok(());
+        };
+        let [first, second] = selection.processors() else {
+            return Ok(());
+        };
+        let topology = crate::platform::windows::cpu_allocation::topology::query()
+            .map_err(|error| format!("Smoke topology recheck failed: {error:?}."))?;
+        selection
+            .resolve_processors(&topology)
+            .map_err(|error| error.to_string())?;
+        let records = cpu_set_inventory()
+            .map_err(|error| format!("Smoke CPU Set recheck failed: {error:?}."))?;
+        let inventory = index_cpu_sets(records).ok_or("Smoke CPU Set recheck is ambiguous.")?;
+        let verified = |cpu: &ProcessorId| match inventory.get(cpu) {
+            Some(CpuSetRecord::Unallocated { id, .. }) => Ok((cpu.group, cpu.number, *id)),
+            _ => Err("A selected CPU Set became allocated or unavailable."),
+        };
+        let mut pair = [verified(first)?, verified(second)?];
+        pair.sort_unstable_by_key(|entry| entry.2);
+        if self.expected != ProcessValue::CpuSets(pair.map(|entry| entry.2).to_vec()) {
+            return Err("Smoke CPU Set IDs changed before readiness.".to_owned());
+        }
+        report(serde_json::json!({"state": "cpu_set_pair", "members": pair}))
+    }
 }
 
 fn authorize(
@@ -400,6 +477,7 @@ fn prepare_parent(scenario: &str, target: ProcessIdentity) -> Result<Request, St
         CPU_SETS_SCENARIO,
         CLEAN_RUNTIME_EXIT,
         CPU_SETS_RUNTIME_EXIT,
+        CPU_SETS_PAIR_RUNTIME_EXIT,
         AFFINITY_RUNTIME_EXIT,
     ]
     .contains(&scenario)
@@ -483,7 +561,8 @@ fn prepare_parent(scenario: &str, target: ProcessIdentity) -> Result<Request, St
         .transport
         .as_mut()
         .ok_or_else(|| "Smoke helper transport is unavailable.".to_owned())?;
-    let rejected = verify_scope_rejections(transport, &target, cpu_set_baseline)?;
+    let rejected =
+        verify_scope_rejections(transport, &target, cpu_set_baseline, placement.as_ref())?;
     let fixture = Fixture {
         target,
         process,
@@ -654,6 +733,7 @@ impl Placement {
             {
                 return Err("Smoke did not establish an owned CPU placement.".to_owned());
             }
+            placement.report_pair()?;
             wait_for_exit_request(target, process, NORMAL_PRIORITY_CLASS, *rejected)?;
             coordinator.shutdown()?;
             if query_process_value(process.raw(), &placement.original)? != placement.original {
@@ -743,6 +823,7 @@ fn verify_scope_rejections(
     transport: &mut RecoveryTransport,
     target: &ProcessIdentity,
     cpu_set_baseline: Option<u32>,
+    placement: Option<&PlacementCase>,
 ) -> Result<usize, String> {
     let mut stale = target.clone();
     stale.creation_time = stale.creation_time.wrapping_add(1);
@@ -799,8 +880,31 @@ fn verify_scope_rejections(
             },
         ]
     });
+    let pair_entries = match placement {
+        Some(PlacementCase {
+            original,
+            expected: ProcessValue::CpuSets(ids),
+            ..
+        }) if ids.len() == 2 => Some([
+            RecoveryEntry::Process {
+                identity: stale.clone(),
+                original: original.clone(),
+                expected: ProcessValue::CpuSets(ids.clone()),
+            },
+            RecoveryEntry::Process {
+                identity: target.clone(),
+                original: original.clone(),
+                expected: ProcessValue::CpuSets(vec![ids[0]]),
+            },
+        ]),
+        _ => None,
+    };
     let mut rejected = 0;
-    for entry in entries.into_iter().chain(cpu_set_entries) {
+    for entry in entries
+        .into_iter()
+        .chain(cpu_set_entries)
+        .chain(pair_entries.into_iter().flatten())
+    {
         let id = 100 + rejected as u64;
         match transport.send(RecoveryCommand::Begin { id, entry }) {
             Err(error) if error.contains("Smoke scope permits only") => rejected += 1,
@@ -813,4 +917,48 @@ fn verify_scope_rejections(
         }
     }
     Ok(rejected)
+}
+
+#[test]
+fn cpu_set_pair_prefers_distinct_groups_and_skips_the_original_pair() {
+    let a = ProcessorId {
+        group: 0,
+        number: 0,
+    };
+    let b = ProcessorId {
+        group: 0,
+        number: 63,
+    };
+    let c = ProcessorId {
+        group: 2,
+        number: 63,
+    };
+    let set = |processor, id| CpuSetRecord::Unallocated { processor, id };
+    let reserved = CpuSetRecord::Allocated {
+        processor: ProcessorId {
+            group: 1,
+            number: 0,
+        },
+        id: 23,
+    };
+    let local = vec![set(b, 900), reserved, set(a, 500)];
+    assert_eq!(
+        cpu_set_pair(local.clone(), &[]).unwrap(),
+        Some([(a, 500), (b, 900)])
+    );
+    assert_eq!(cpu_set_pair(local.clone(), &[500, 900]).unwrap(), None);
+    let mut records = local;
+    records.insert(0, set(c, 7));
+    assert_eq!(
+        cpu_set_pair(records.clone(), &[7, 500]).unwrap(),
+        Some([(c, 7), (b, 900)])
+    );
+    records.push(set(
+        ProcessorId {
+            group: 1,
+            number: 3,
+        },
+        900,
+    ));
+    assert!(cpu_set_pair(records, &[]).is_err());
 }
