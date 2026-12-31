@@ -1,7 +1,7 @@
 //! A single opt-in, same-logon listener, separate from command admission.
 use super::pipe::{self, Endpoint, Operation, DEADLINE, MAX_REPLY};
 use crate::runtime::automation::{
-    reports::{ProcessEvidence, ReportUnavailable},
+    reports::{ProcessEvidence, ReportUnavailable, RestraintEvidence, StatusReport},
     RuntimeHandle,
 };
 use serde::{Deserialize, Serialize};
@@ -100,9 +100,10 @@ fn valid_response(query: &Query, result: &Value) -> bool {
         _ => return false,
     }
     let Query::Explain { pid } = query else {
+        let status = &result["status"];
         return outcome == "ok"
-            && result["status"]["generation"].is_u64()
-            && result["status"]["automation_enabled"].is_boolean();
+            && status.get("observed_age_ms") == Some(&Value::Null)
+            && StatusReport::deserialize(status).is_ok();
     };
     let process = &result["process"];
     if process["pid"] != pid.get()
@@ -115,10 +116,20 @@ fn valid_response(query: &Query, result: &Value) -> bool {
     let evidence = &process["evidence"];
     match outcome {
         "ok" => {
-            evidence["state"] == "observed"
-                && evidence["creation_time_100ns"]
-                    .as_str()
-                    .is_some_and(|v| v.parse::<std::num::NonZeroU64>().is_ok())
+            let Some(suspended) = evidence["app_suspension_claim"].as_bool() else {
+                return false;
+            };
+            evidence.as_object().is_some_and(|fields| fields.len() == 4)
+                && evidence["state"] == "observed"
+                && match evidence.get("adaptive_restraint") {
+                    Some(Value::Null) => suspended,
+                    Some(value @ Value::String(_)) => RestraintEvidence::deserialize(value).is_ok(),
+                    _ => false,
+                }
+                && evidence["creation_time_100ns"].as_str().is_some_and(|v| {
+                    v.bytes().all(|b| b.is_ascii_digit())
+                        && v.parse::<std::num::NonZeroU64>().is_ok()
+                })
         }
         "unavailable" | "ambiguous" | "limit_exceeded" => {
             evidence["state"] == outcome
