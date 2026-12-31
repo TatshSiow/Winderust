@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     config::{InstanceLimitsRule, KeepRunningRule, ProcessRuleMode},
     cpu_topology::test_selection,
+    foreground::ProcessInfo,
     runtime::scheduler::{RefreshDomain::*, ALL_REFRESH_DOMAINS},
 };
 
@@ -31,37 +32,26 @@ fn plan(
     )
 }
 
-#[test]
-fn by_running_app_session_recovery_traces_adaptive_candidates() {
-    use crate::{
-        config::{AdaptivePressureSource, ByRunningAppRule, ExecutableSelector},
-        foreground::ProcessInfo,
-    };
-
-    static READS: AtomicU64 = AtomicU64::new(0);
-    fn row(id: u32) -> ProcessInfo {
-        ProcessInfo {
-            id,
-            creation_time: Some(u64::from(id)),
-            parent_id: None,
-            session_id: Some(1),
-            user_name: None,
-            is_service_account: Some(false),
-            is_critical: Some(false),
-            can_set_information: true,
-            name: format!("{id}.exe"),
-            image_path: Some(format!(r"C:\Apps\{id}.exe").into()),
-        }
+fn row(id: u32) -> ProcessInfo {
+    ProcessInfo {
+        id,
+        creation_time: Some(u64::from(id)),
+        parent_id: None,
+        session_id: Some(1),
+        user_name: None,
+        is_service_account: Some(false),
+        is_critical: Some(false),
+        can_set_information: true,
+        name: format!("{id}.exe"),
+        image_path: Some(format!(r"C:\Apps\{id}.exe").into()),
     }
-    let pass = || {
-        CycleObservations::with_processes(vec![row(41), row(43), row(45)])
-            .with_foreground_source(|| Some(41))
-            .with_visible_windows(BTreeSet::new())
-            .with_session_source(|| (READS.fetch_add(1, Ordering::Relaxed) != 1).then_some(1))
-    };
+}
+
+fn adaptive_with_running_app() -> (Settings, RuntimeCore) {
+    use crate::config::{AdaptivePressureSource, ByRunningAppRule, ExecutableSelector};
+
     let mut settings = Settings::default();
     settings.general.enabled = true;
-    settings.process_priority.enabled = true;
     settings.adaptive_engine.enabled = true;
     settings
         .adaptive_engine_process
@@ -78,6 +68,196 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
     runner
         .by_running_app_manager
         .use_catalog_for_candidate_reads = true;
+    (settings, runner)
+}
+
+#[test]
+fn game_entry_refreshes_a_cached_running_app_nonmatch_once_before_sampling() {
+    use crate::{config::AdaptiveGameProfile, runtime::observations::ObservationSources};
+
+    let (mut settings, mut runner) = adaptive_with_running_app();
+    settings.adaptive_game_profiles.push(AdaptiveGameProfile {
+        enabled: true,
+        name: "Game".into(),
+        executable_path: r"C:\Apps\41.exe".into(),
+        background_app_cpu_threshold_percent: 15,
+        cpu_recovery_threshold_percent: 5,
+    });
+    let mut earlier =
+        CycleObservations::with_processes(vec![row(41), row(45)]).with_session_source(|| Some(1));
+    runner.run_by_running_app_update(&settings, &mut earlier);
+    let cached = runner.by_running_app_manager.selection();
+    assert_eq!(*cached, crate::rules::RunningAppSelection::NoMatch);
+
+    let plan = plan(&settings, &runner, true, Default::default(), false);
+    let now = Instant::now();
+    let mut scheduler = RefreshScheduler::new(now + Duration::from_secs(60));
+    scheduler.invalidate(SchedulerEvent::ForegroundChanged, now);
+    let mut refresh = RunningAppRefresh::default();
+    assert!(!plan.running_app_due(&scheduler, now, None));
+    assert!(refresh.adaptive_due(&plan, &mut scheduler, now, false, cached));
+
+    // A windowless rule match joined between ordinary process discovery passes.
+    static SCANS: AtomicU64 = AtomicU64::new(0);
+    let pass = || {
+        CycleObservations::with_sources(ObservationSources {
+            process_entries: || {
+                SCANS.fetch_add(1, Ordering::Relaxed);
+                Ok(vec![row(41), row(43), row(45)])
+            },
+            process_metadata: |_, _| {},
+            observed_process_executable_path: |process| process.image_path.clone(),
+            current_session_id: || Some(1),
+            foreground_process_id: || Some(41),
+            visible_window_process_ids: || Some(BTreeSet::new()),
+            ..Default::default()
+        })
+    };
+    let mut entered = pass();
+    let (deferred, reads) = runner.trace_adaptive_candidates(&settings, &plan.source, &mut entered);
+    assert!(deferred.is_none() && reads.is_empty());
+    runner.run_by_running_app_update(&settings, &mut entered);
+    assert_eq!(SCANS.load(Ordering::Relaxed), 1);
+    let winner = runner.by_running_app_manager.selection();
+    assert_eq!(winner.winner(), Some((43, 43)));
+    refresh.refreshed(&plan, &mut scheduler, now, winner);
+    assert!(refresh.adaptive_due(&plan, &mut scheduler, now, false, winner));
+    for _ in 0..2 {
+        let (status, reads) =
+            runner.trace_adaptive_candidates(&settings, &plan.source, &mut pass());
+        assert!(!status.unwrap().observation_paused);
+        assert_eq!(reads, [45]);
+    }
+}
+
+#[test]
+fn game_profile_tracks_source_loss_and_recovery_without_another_focus_event() {
+    use crate::{
+        config::{AdaptiveGameProfile, AdaptivePressureSource, PowerSourceProfile::*},
+        runtime::observations::ObservationSources,
+    };
+
+    let mut settings = Settings::default();
+    settings.general.enabled = true;
+    settings.adaptive_engine.enabled = true;
+    settings
+        .adaptive_engine_process
+        .cpu_pressure_restraint_enabled = true;
+    settings.adaptive_engine_process.pressure_source = AdaptivePressureSource::System;
+    settings
+        .battery_profile_mut()
+        .adaptive_game_profiles
+        .push(AdaptiveGameProfile {
+            enabled: true,
+            name: "Game".into(),
+            executable_path: r"C:\Apps\41.exe".into(),
+            background_app_cpu_threshold_percent: 15,
+            cpu_recovery_threshold_percent: 5,
+        });
+    let shared = super::super::tests::shared_automation_state(settings);
+    let configured = Arc::clone(&shared.lock_state().settings);
+    let mut runner = RuntimeCore::default();
+    let now = Instant::now();
+    let mut scheduler = RefreshScheduler::new(now + Duration::from_secs(60));
+    static PATH_READS: AtomicU64 = AtomicU64::new(0);
+    let game = Some((41, 15, 5));
+    // All transitions precede the ordinary deadline. The foreground generation never changes.
+    for (plugged_in, source, expected_game, path_reads) in [
+        (Some(true), Some(PluggedIn), None, 0),
+        (Some(false), Some(OnBattery), game, 1),
+        (None, None, None, 1),
+        (Some(false), Some(OnBattery), game, 2),
+        (Some(true), Some(PluggedIn), None, 2),
+    ] {
+        let events = AutomationWakeEvents {
+            power_changed: true,
+            ..Default::default()
+        };
+        let changed = runner.note_settings(&configured, events, plugged_in);
+        let wake = WakeSchedule::new(&events, &Default::default());
+        wake.apply_events(&mut scheduler, now, &events, changed, false);
+        let active = active_power_source_settings(&configured, plugged_in);
+        let plan = RefreshPlan::new(
+            PassInputs {
+                configured: &configured,
+                settings: active,
+                plugged_in,
+                watcher_active: true,
+                hidden: false,
+                settings_changed: changed,
+                newly_blocked: false,
+                instance_balancing_reset: false,
+                controller_poll_required: false,
+                wake: &wake,
+            },
+            &runner,
+            &mut false,
+        );
+        assert!(plan.schedule.is_due(&scheduler, AdaptiveEngineProcess, now));
+        let waiting = plan.source.adaptive_engine_process_waits_for_source;
+        assert_eq!(waiting, source.is_none());
+        if waiting {
+            assert_eq!(
+                plan.schedule.interval(AdaptiveEngineProcess),
+                POWER_SOURCE_RECHECK_INTERVAL
+            );
+        }
+        let mut cycle = CycleObservations::with_sources(ObservationSources {
+            process_entries: || Ok(vec![row(41), row(45)]),
+            process_metadata: |_, _| {},
+            observed_process_executable_path: |process| {
+                assert_eq!(process.id, 41);
+                PATH_READS.fetch_add(1, Ordering::Relaxed);
+                process.image_path.clone()
+            },
+            current_session_id: || Some(1),
+            foreground_process_id: if waiting {
+                || panic!("requested foreground during a power source outage")
+            } else {
+                || Some(41)
+            },
+            visible_window_process_ids: || Some(BTreeSet::new()),
+            ..Default::default()
+        });
+        // Trace eligible reads without supplying CPU samples that could trigger a restraint.
+        let (status, reads) = runner.trace_adaptive_candidates(active, &plan.source, &mut cycle);
+        let expected: &[u32] = if waiting { &[] } else { &[45] };
+        assert_eq!(reads, expected);
+        assert_eq!(PATH_READS.load(Ordering::Relaxed), path_reads);
+        runner.publish_adaptive_engine_process_status(
+            &shared,
+            active_power_source(plugged_in),
+            (!waiting).then_some(active),
+            status,
+        );
+        let features = Arc::clone(&shared.lock_state().status.feature_status);
+        let published = &features.adaptive_engine_process;
+        assert_eq!(published.source, source);
+        assert_eq!(published.game_match, expected_game);
+        assert_eq!(published.waiting_for_power_source, waiting);
+        assert_eq!(published.observation_paused, waiting);
+        assert_eq!(
+            (published.adjusted_processes, published.failed_processes),
+            (0, 0)
+        );
+        assert!(!runner.has_managed_process_control_state());
+        plan.schedule
+            .schedule_next(&mut scheduler, AdaptiveEngineProcess, now);
+        assert!(!plan.schedule.is_due(&scheduler, AdaptiveEngineProcess, now));
+    }
+}
+
+#[test]
+fn by_running_app_session_recovery_traces_adaptive_candidates() {
+    static READS: AtomicU64 = AtomicU64::new(0);
+    let pass = || {
+        CycleObservations::with_processes(vec![row(41), row(43), row(45)])
+            .with_foreground_source(|| Some(41))
+            .with_visible_windows(BTreeSet::new())
+            .with_session_source(|| (READS.fetch_add(1, Ordering::Relaxed) != 1).then_some(1))
+    };
+    let (mut settings, mut runner) = adaptive_with_running_app();
+    settings.process_priority.enabled = true;
 
     let mut healthy = pass();
     let selection = runner
@@ -85,7 +265,8 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
         .unwrap();
     assert_eq!(selection.target_guid.as_deref(), Some("game-plan"));
     assert_eq!(runner.by_running_app_manager.active_process_id(), Some(43));
-    let (_, reads) = runner.trace_adaptive_candidates(&settings, &mut healthy);
+    let plan = plan(&settings, &runner, true, Default::default(), false);
+    let (_, reads) = runner.trace_adaptive_candidates(&settings, &plan.source, &mut healthy);
     assert_eq!(reads, [45]);
     println!("S1 healthy selection, selected=43, sampled={reads:?}");
     assert_eq!(READS.load(Ordering::Relaxed), 1);
@@ -93,7 +274,6 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
     // Ordinary deadline, with no settings change or intervening invalidation.
     let now = Instant::now();
     let mut scheduler = RefreshScheduler::new(now);
-    let plan = plan(&settings, &runner, true, Default::default(), false);
     let schedule = &plan.schedule;
     let mut refresh = RunningAppRefresh::default();
     assert!(plan.adaptive_uses_running_app);
@@ -125,7 +305,7 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
 
     // A separate pass pauses existing claims once. No new session read until the retry.
     assert!(refresh.adaptive_due(&plan, &mut scheduler, now, false, unknown));
-    let (status, reads) = runner.trace_adaptive_candidates(&settings, &mut pass());
+    let (status, reads) = runner.trace_adaptive_candidates(&settings, &plan.source, &mut pass());
     assert!(status.unwrap().observation_paused && reads.is_empty());
     assert_eq!(READS.load(Ordering::Relaxed), 2);
     assert_eq!(
@@ -153,7 +333,7 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
     assert!(!plan.running_app_due(&scheduler, next, Some(false)));
     assert!(plan.running_app_due(&scheduler, next, Some(true)));
     assert!(refresh.adaptive_due(&plan, &mut scheduler, next, false, recovered));
-    let (status, reads) = runner.trace_adaptive_candidates(&settings, &mut pass());
+    let (status, reads) = runner.trace_adaptive_candidates(&settings, &plan.source, &mut pass());
     let status = status.unwrap();
     assert!(status.cpu_pressure_restraint_active && !status.observation_paused);
     assert_eq!(reads, [45]);
@@ -178,7 +358,8 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
             .with_visible_windows(BTreeSet::new())
             .with_session_source(|| Some(1));
         let previous = runner.by_running_app_manager.selection().winner().unwrap();
-        let (deferred, reads) = runner.trace_adaptive_candidates(&settings, &mut changed);
+        let (deferred, reads) =
+            runner.trace_adaptive_candidates(&settings, &plan.source, &mut changed);
         assert!(deferred.is_none());
         assert_eq!(changed.process_generation_lost(previous), Some(true));
         assert!(reads.is_empty(), "sampled before reselection: {reads:?}");
@@ -187,7 +368,7 @@ fn by_running_app_session_recovery_traces_adaptive_candidates() {
             runner.by_running_app_manager.active_process_id(),
             Some(replacement_pid)
         );
-        let (_, reads) = runner.trace_adaptive_candidates(&settings, &mut changed);
+        let (_, reads) = runner.trace_adaptive_candidates(&settings, &plan.source, &mut changed);
         assert_eq!(reads, [45]);
         println!(
             "S4 first catalog deferred, refreshed winner={replacement_pid}, sampled={reads:?}"

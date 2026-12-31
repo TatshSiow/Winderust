@@ -69,6 +69,18 @@ jobs:
       - name: Capture session and visibility diagnostics
         run: .\scripts\architecture\observations.ps1
 
+      - name: Verify Game profile priority restoration on a disposable child
+        run: |
+          $changed = git diff --name-only HEAD^ HEAD -- src/config/adaptive_game.rs src/features/cpu_control/adaptive_engine_process src/runtime/automation/adaptive_engine.rs src/runtime/automation/adaptive_engine
+          if ($LASTEXITCODE) { throw 'Cannot determine Game profile changes.' }
+          if ($changed) {
+            $case = 'runtime::automation::adaptive_engine::tests::native_game_profile_withdraws_and_restores_the_owned_worker'
+            cargo test --locked --bin winderust $case -- --ignored --exact --show-output | Tee-Object -FilePath target/architecture/game-profile.txt
+            if ($LASTEXITCODE -or !(Select-String -Path target/architecture/game-profile.txt -SimpleMatch "test $case ... ok" -Quiet)) {
+              throw 'The Game profile restoration test did not pass.'
+            }
+          }
+
       - name: Check the standalone benchmark feature
         run: cargo check --locked -p winderust --features runtime-benchmark
 

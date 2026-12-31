@@ -1,4 +1,5 @@
 mod adaptive_engine;
+mod adaptive_game;
 mod cpu_allocation;
 mod cpu_limiter;
 mod instance_balancing;
@@ -42,6 +43,7 @@ use self::instance_balancing::INSTANCE_EDIT;
 pub(super) fn modal_open(ui: &Ui<'_>) -> bool {
     adaptive_engine::modal_open(ui)
         || [
+            adaptive_game::EDIT,
             INSTANCE_EDIT,
             LIMITER_EDIT,
             ALLOCATION_EDIT,
@@ -56,6 +58,7 @@ pub(super) enum Tab {
     #[default]
     Setup,
     Presets,
+    Game,
     Rules,
     Status,
 }
@@ -80,6 +83,7 @@ pub(super) struct Editor {
     adaptive_numbers: [LimitDrafts; 2],
     adaptive_preset_numbers: LimitDrafts,
     adaptive_preset: Option<(Option<usize>, AdaptiveEnginePreset)>,
+    game_profile: Option<adaptive_game::Draft>,
     adaptive_preview: Option<(PowerSourceProfile, AdaptiveEnginePreset)>,
     instance_edit: Option<(usize, PathField)>,
     limiter_edit: Option<LimiterEdit>,
@@ -128,6 +132,7 @@ impl Editor {
             Page::AdaptiveEngine => &[
                 (Tab::Setup, t!("common.setup")),
                 (Tab::Presets, t!("common.presets")),
+                (Tab::Game, t!("adaptive_game.title")),
                 (Tab::Rules, t!("common.exclusions")),
                 (Tab::Status, t!("common.status")),
             ][..],
@@ -156,6 +161,10 @@ impl Editor {
 
     pub(super) fn tab(&self, page: Page) -> Tab {
         self.tabs.get(&page).copied().unwrap_or_default()
+    }
+
+    pub(super) fn open_game_profiles(&mut self) {
+        self.tabs.insert(Page::AdaptiveEngine, Tab::Game);
     }
 
     pub(super) fn prepare_page(&mut self, page: Page) {

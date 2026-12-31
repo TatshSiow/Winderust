@@ -91,6 +91,69 @@ blocks automatic saving. Disable zoning or supply the intended block explicitly.
 
 ## Runtime behavior
 
+### Game workload profiles
+
+Open **CPU Control → Adaptive Engine → Game profiles** or search for **Game profiles**.
+Search opens the same tab and keeps the selected power source and staged changes.
+Choose Plugged In or On Battery and select **Add rule**. Name the profile and enter
+or browse to the game's exact executable.
+A launcher needs its own entry. New rules start disabled and copy the selected source's
+Busy app and App recovery thresholds. Adjust the percentages and check **Enable** to opt in.
+**Done** stages the rule. **Save** publishes all staged settings. Cancel leaves the original rule intact.
+
+The editor previews the selected source's base thresholds and the pair that would apply for
+a verified foreground match. It explains when the profile has no effect. This preview uses
+draft settings and does not query foreground apps, verify a live target or apply changes.
+
+**Status** distinguishes a pass with no background scan from a scan with no Game override.
+When a profile matched, Status shows the foreground PID and selected thresholds.
+Sampling can still pause, for example when audio activity is unavailable.
+Check the process rows for verified changes and pending restoration.
+The status view reuses the evaluation result and never queries the game.
+
+To check Game priority restoration on Windows, run
+`cargo test --locked --bin winderust native_game_profile_withdraws_and_restores_the_owned_worker -- --ignored --show-output`.
+The test changes only its disposable child. It supplies focus, process grouping
+and CPU samples, then reads the child's actual priority through withdrawal,
+requalification and a competing claim. Session zero also needs simulated foreground
+session evidence. A real game session is still required to measure responsiveness.
+
+For file-based editing, close Winderust before editing `settings.toml` beside the executable,
+or edit an exported settings file and import it. Replace the example path with the game's actual path.
+
+```toml
+[[adaptive_game_profiles]]
+name = "Example game"
+enabled = true
+executable_path = 'C:\Games\Example\play.exe'
+background_app_cpu_threshold_percent = 20
+cpu_recovery_threshold_percent = 5
+```
+
+Use `[[on_battery.adaptive_game_profiles]]` for an existing separate Battery profile.
+Without a Battery settings section both sources use the root settings. Omitting `enabled`
+disables an entry. Remove the table or set `enabled = false` to stop using it.
+Each source allows one entry per normalized absolute drive or UNC executable path.
+Both percentages are required, from 1 to 100, with recovery below the background threshold.
+Adaptive Engine presets leave the list intact.
+
+Automation, Adaptive Engine and a CPU process policy must already be enabled. Only
+the two thresholds change. The shared Windows watcher handles foreground changes
+when an enabled entry differs from saved tuning. Pressure evaluation keeps its
+existing cadence. Only a pressure pass with a matching foreground basename requests
+the generation-checked path, at most once across all Game entries. A missing
+generation, uncertain path or unverified session pauses affected process policies.
+Unknown power also pauses them when effective source settings differ.
+
+When By Running App is enabled, a newly matched profile waits for a fresh
+selection from the same process list before sampling candidates. This protects
+an app that started after the last selection, even if it has no visible window.
+Profile changes restart unfinished qualification. Eligible active restraints
+keep their original minimum and maximum deadlines. Independent placement holds
+and cooling deadlines also survive. Existing protections, launch grace, competition
+requirements, explicit placement precedence and controller restoration still apply.
+There is no automatic boost, new polling interval or change to processor power tuning.
+
 ### Power and process policies
 
 - [Adaptive Processor Power](runtime-power.md#adaptive-processor-power) uses the current source's Base Processor

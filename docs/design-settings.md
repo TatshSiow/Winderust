@@ -79,6 +79,9 @@ cannot prove creation time, event loss or comparable workloads.
 - Adaptive Engine pins enable and preset together above collapsible tuning unless height requires scrolling. Stage
   Balanced on first enable with factory tuning. Warn if enabled without policies. Exclusions contains service hosts
   and app rules.
+- [Game profiles](adaptive-engine-implementation.md#game-workload-profiles) keeps exact executable rules per
+  power source. Stage activation, path and both thresholds independently of presets. In the editor, show
+  base and conditional thresholds for the selected source and explain inactive overrides.
 - Use Presets for practical previews and Status for diagnostics. Add preset copies selected-source tuning into a
   separate draft. Focus the name and group options including Exclude service hosts under Adjust CPU tuning.
   Save/Discard applies to the selected source.
