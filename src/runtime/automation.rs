@@ -906,6 +906,7 @@ impl RuntimeHandle {
             }
             if state.persisted_revision != settings.persisted_revision {
                 state.persisted_revision = settings.persisted_revision;
+                instance_limits::cancel_preview(&self.shared, &mut state);
                 if state.pending_auto_exclusions_revision.is_some() {
                     state.pending_auto_exclusions_revision = Some(settings.persisted_revision);
                     state.pending_auto_exclusions.base_revision = settings.persisted_revision;
@@ -2308,6 +2309,10 @@ fn run_background_automation(
                 &shared,
                 &configured_settings,
                 windows_event_watcher_active,
+                snapshot
+                    .instance_limits_preview
+                    .as_ref()
+                    .map(|preview| (preview, event_now, &mut observations)),
             );
             schedule.schedule_next(
                 &mut scheduler,

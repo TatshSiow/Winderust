@@ -30,7 +30,7 @@ pub(crate) struct Series {
     pub(crate) resets: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Span {
     pub(crate) start_ms: f64,
     pub(crate) end_ms: f64,
