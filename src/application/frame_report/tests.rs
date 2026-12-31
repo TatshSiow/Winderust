@@ -8,6 +8,67 @@ fn read(data: &str) -> Result<FrameReport, ImportError> {
 }
 
 #[test]
+fn a_pin_selects_one_span_and_never_combines_different_cadences_or_frame_populations() {
+    let rows = format!(
+        "{HEADER},PresentRuntime,MsBetweenDisplayChange,FrameType\n\
+        g,42,1,0,NA,DXGI,10,Application\ng,42,1,10,10,DXGI,10,Application\n\
+        g,42,1,0,NA,DXGI,20,Application\ng,42,1,20,20,DXGI,20,Application\n"
+    );
+    let report = read(&rows).unwrap();
+    let first = Selection {
+        import: 1,
+        stream: 0,
+        display: false,
+        span: 0,
+    };
+    let second = Selection { span: 1, ..first };
+    let pin = Baseline::pin("same.csv", &report, second).unwrap();
+    assert_eq!(pin.span.fps, 50.0);
+    assert_eq!(pin.comparison(&report, second), None);
+    assert_eq!(
+        pin.comparison(&report, first),
+        Some(Comparison::Application)
+    );
+    assert_eq!(
+        pin.comparison(
+            &report,
+            Selection {
+                display: true,
+                ..first
+            }
+        ),
+        Some(Comparison::DifferentCadence)
+    );
+    assert!(Baseline::pin("same.csv", &report, Selection { span: 2, ..first }).is_none());
+
+    let next = Selection {
+        import: 2,
+        ..second
+    };
+    let another = read(&rows.replace(",42,1,", ",43,2,")).unwrap();
+    assert_eq!(
+        pin.comparison(&another, next),
+        Some(Comparison::Application)
+    );
+    for different in [rows.replace("g,", "h,"), rows.replace("DXGI", "D3D9")] {
+        assert_eq!(
+            pin.comparison(&read(&different).unwrap(), next),
+            Some(Comparison::DifferentTarget)
+        );
+    }
+    let mixed = read(&rows.replace(",FrameType", "").replace(",Application", "")).unwrap();
+    assert_eq!(pin.comparison(&mixed, next), Some(Comparison::ValuesOnly));
+    let mixed_pin = Baseline::pin("same.csv", &mixed, second).unwrap();
+    assert_eq!(mixed_pin.comparison(&mixed, next), Some(Comparison::Mixed));
+    assert_eq!(
+        mixed_pin.comparison(&report, next),
+        Some(Comparison::ValuesOnly)
+    );
+    let unknown = read(&rows.replace("DXGI", "NA")).unwrap();
+    assert_eq!(pin.comparison(&unknown, next), Some(Comparison::ValuesOnly));
+}
+
+#[test]
 fn a_single_hitch_changes_elapsed_fps_and_low_without_moving_p99() {
     let mut rows = format!("\u{feff}{HEADER}\r\ngame.exe,42,0x10,0,NA\r\n");
     for i in 1..100 {
