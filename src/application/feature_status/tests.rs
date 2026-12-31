@@ -31,6 +31,15 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
     let mut settings = Settings::default();
     settings.adaptive_engine.enabled = true;
     settings
+        .adaptive_game_profiles
+        .push(crate::config::AdaptiveGameProfile {
+            name: "Game".into(),
+            executable_path: r"C:\Games\game.exe".into(),
+            enabled: true,
+            background_app_cpu_threshold_percent: 15,
+            cpu_recovery_threshold_percent: 5,
+        });
+    settings
         .adaptive_engine_process
         .cpu_pressure_restraint_enabled = true;
     let row = AdaptiveRestraintProcess::for_test;
@@ -43,6 +52,7 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
             source: Some(PowerSourceProfile::PluggedIn),
             enabled: true,
             game_match: Some((42, 15, 5)),
+            scanned_processes: 2,
             restraint_processes: Some(Arc::from([
                 row(1, "verified.exe", AdaptiveRestraintState::Verified),
                 row(2, "restore.exe", AdaptiveRestraintState::RestorationPending),
@@ -78,6 +88,25 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
         recovery = 5
     );
     assert!(live.iter().any(|line| line == game.as_ref()));
+    let mut sample = runtime.clone();
+    for (scanned, key) in [
+        (0, "adaptive_game.not_evaluated"),
+        (2, "adaptive_game.base_used"),
+    ] {
+        let pass = &mut Arc::make_mut(&mut sample.feature_status).adaptive_engine_process;
+        pass.game_match = None;
+        pass.scanned_processes = scanned;
+        let text = render(&settings, &sample, Some(PowerSourceProfile::PluggedIn));
+        assert!(text.iter().any(|line| line == t!(key).as_ref()));
+        assert!(!text.iter().any(|line| line == game.as_ref()));
+    }
+    Arc::make_mut(&mut sample.feature_status)
+        .adaptive_engine_process
+        .observation_paused = true;
+    let paused = render(&settings, &sample, Some(PowerSourceProfile::PluggedIn));
+    assert!(!paused
+        .iter()
+        .any(|line| line == t!("adaptive_game.title").as_ref()));
 
     let item_visible = |status: &[String], name: &str, key: &str| {
         status

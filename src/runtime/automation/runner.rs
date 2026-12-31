@@ -921,12 +921,18 @@ impl RuntimeCore {
     pub(super) fn trace_adaptive_candidates(
         &mut self,
         settings: &Settings,
+        source: &SourcePolicy,
         observations: &mut CycleObservations,
     ) -> (Option<AdaptiveEngineProcessSnapshot>, Vec<u32>) {
         self.cpu_usage.percent = Some(100.0);
         self.cpu_usage_sampled_at = Some(Instant::now());
         self.adaptive_engine_process_manager.candidate_reads = Some(Vec::new());
-        let status = self.run_adaptive_engine_process_update(settings, false, None, observations);
+        let status = self.run_adaptive_engine_process_update(
+            settings,
+            source.adaptive_engine_process_waits_for_source,
+            None,
+            observations,
+        );
         let reads = self
             .adaptive_engine_process_manager
             .candidate_reads

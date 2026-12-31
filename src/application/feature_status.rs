@@ -137,17 +137,23 @@ pub(crate) fn adaptive_engine_status(
         overview.push(detail_row("feature_status.current_error", error.to_owned()));
     }
     let observed = observed.filter(|_| available);
-    if let Some((pid, busy, recovery)) = observed.filter(|_| enabled).and_then(|s| s.game_match) {
-        overview.push(detail_row(
-            "adaptive_game.title",
-            t!(
+    if let Some(pass) = observed.filter(|_| {
+        enabled
+            && !settings.adaptive_game_profiles.is_empty()
+            && settings.adaptive_engine_process.has_enabled_policies()
+            && runtime.worker_error.is_none()
+    }) {
+        let outcome = match pass.game_match {
+            Some((pid, busy, recovery)) => t!(
                 "adaptive_game.last_match",
                 pid = pid,
                 busy = busy,
                 recovery = recovery
-            )
-            .into_owned(),
-        ));
+            ),
+            None if pass.scanned_processes == 0 => t!("adaptive_game.not_evaluated"),
+            None => t!("adaptive_game.base_used"),
+        };
+        overview.push(detail_row("adaptive_game.title", outcome.into_owned()));
     }
     let mut panel = FeatureStatus {
         overview,

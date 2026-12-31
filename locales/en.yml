@@ -822,6 +822,8 @@ interrupt_timing:
 adaptive_game:
   title: "Game profiles"
   last_match: "Last pass matched foreground PID %{pid}. Background thresholds were %{busy}% busy and %{recovery}% recovery."
+  not_evaluated: "The last pass skipped background sampling. Game profiles are checked only when CPU pressure calls for a scan."
+  base_used: "The last background scan used the base thresholds. No Game profile changed them."
   help: "Adjust background app thresholds while a verified game has focus. Profiles are separate for each power source."
   name: "Profile name"
   thresholds: "Busy / recovery"
