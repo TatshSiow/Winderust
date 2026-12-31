@@ -33,7 +33,8 @@ cannot prove creation time, event loss or comparable workloads.
 
 - Select the application, PID and swap chain when multiple streams exist. A change in
   application or runtime for a PID and chain makes the capture ambiguous. Rows with
-  zero PID or chain or a blank app name are counted separately.
+  zero PID or chain or a blank app name are counted separately. A blank name
+  interrupts both timelines for the matching PID and swap chain.
 - `TimeInMs` and `MsBetweenPresents` define continuity. Alternate clocks are rejected.
   Display changes use `MsBetweenDisplayChange` when present. Invalid deltas, clock
   resets and explicit generated or unknown frames split the timeline. The first

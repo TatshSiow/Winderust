@@ -78,6 +78,27 @@ fn stream_identity_and_display_gaps_never_mix_cadences() {
 }
 
 #[test]
+fn a_missing_name_breaks_both_timelines_for_only_its_chain() {
+    let rows = format!(
+        "{HEADER},MsBetweenDisplayChange\n\
+         g,1,2,0,NA,10\ng,1,2,10,10,10\n\
+         g,1,3,0,NA,10\n,1,2,0,NA,NA\ng,1,3,10,10,10\n\
+         g,1,2,20,10,10\ng,1,2,30,10,10\n"
+    );
+    let report = read(&rows).unwrap();
+    assert_eq!(report.unidentified, 1);
+    let [affected, sibling] = report.streams.as_slice() else {
+        panic!("expected two swap chains");
+    };
+    for series in [&affected.present, &affected.display] {
+        assert_eq!(series.spans.len(), 2);
+        assert!(series.spans.iter().all(|span| span.count == 1));
+    }
+    assert_eq!(sibling.present.spans[0].count, 1);
+    assert_eq!(sibling.display.spans[0].count, 1);
+}
+
+#[test]
 fn clock_and_type_breaks_need_fresh_anchors() {
     let mut rows = format!("{HEADER},FrameType\n");
     for (stamp, interval, kind) in [

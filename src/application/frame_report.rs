@@ -153,7 +153,7 @@ fn parse(input: impl Read, cancel: &AtomicBool) -> Result<FrameReport, ImportErr
     }
     record(&line, &mut row, 1)?;
     let fields = Columns::new(&row)?;
-    let mut targets = BTreeMap::new();
+    let mut targets = BTreeMap::<_, Target>::new();
     let mut unidentified = 0;
     let mut number = 2;
     while next(&mut line, number)? {
@@ -185,6 +185,11 @@ fn parse(input: impl Read, cancel: &AtomicBool) -> Result<FrameReport, ImportErr
         number += 1;
         if pid == 0 || chain == 0 || app.trim().is_empty() {
             unidentified += 1;
+            // A missing name can hide a reset within an otherwise identifiable stream.
+            if let Some(target) = targets.get_mut(&(pid, chain)) {
+                target.present.gap()?;
+                target.display.gap()?;
+            }
             continue;
         }
         let full = targets.len() == MAX_STREAMS;
