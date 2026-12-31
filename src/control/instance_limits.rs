@@ -12,17 +12,22 @@ use crate::{
 
 pub(crate) use native::{member_state, paths_equal, Member, MemberState, MembershipObservation};
 
-/// A counts pass exposes only totals and owned path evidence. Each retained
-/// observation handle is released as its row is consumed or the iterator drops.
+/// A counts pass exposes only totals and handle-free path and generation evidence.
+/// Each observation handle is released as its row is consumed or the iterator drops.
 pub(crate) fn collect_counts(
     selectors: &[&ExecutableSelector],
     guard: &ProcessGuardSettings,
-) -> impl ExactSizeIterator<Item = (CountObservation, impl Iterator<Item = String>)> {
+) -> impl ExactSizeIterator<Item = (CountObservation, impl Iterator<Item = (String, u32, u64)>)> {
     collect(selectors, guard, native::Catalog::Counts)
         .into_iter()
         .map(|observation| {
             let (count, members) = observation.into_counted_members();
-            (count, members.into_iter().map(|member| member.path))
+            (
+                count,
+                members
+                    .into_iter()
+                    .map(|member| (member.path, member.id, member.creation_time)),
+            )
         })
 }
 
@@ -221,7 +226,7 @@ mod tests {
             .next()
             .unwrap();
         assert_eq!(count, CountObservation::Complete(3));
-        let paths = paths.collect::<Vec<_>>();
+        let paths = paths.map(|(path, _, _)| path).collect::<Vec<_>>();
         for (path, expected) in [(other_path.to_str().unwrap(), 1), (target, 2)] {
             assert_eq!(
                 paths

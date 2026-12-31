@@ -151,6 +151,7 @@ pub(super) struct Editor {
     keep_rule: Option<KeepRunningEdit>,
     limits_rule: Option<InstanceLimitsEdit>,
     viewing_limits: bool,
+    limits_preview: instance_status::PreviewEditor,
     quick_edit_generation: u64,
     suspension: suspension::Editor,
     thresholds: resource_thresholds::Editor,
@@ -976,6 +977,7 @@ impl Editor {
 
     pub(super) fn stop_limits_view(&mut self, commands: WatchdogCommands<'_>) {
         if std::mem::take(&mut self.viewing_limits) {
+            self.limits_preview = Default::default();
             commands.view_instance_limits(false);
         }
     }
@@ -1006,10 +1008,19 @@ impl Editor {
                 ui.open_dialog(instance_status::DIALOG);
             }
         });
-        instance_status::dialog(ui, status);
+        if let (Some(request), Some(status), Some(commands)) = (
+            instance_status::dialog(ui, status, &mut self.limits_preview),
+            status,
+            commands,
+        ) {
+            self.limits_preview.rejected = !commands.preview_instance_limit(status, request);
+        }
         let visible = ui.is_dialog_open(instance_status::DIALOG);
         if self.viewing_limits != visible || (visible && status.is_none()) {
             self.viewing_limits = visible;
+            if !visible {
+                self.limits_preview = Default::default();
+            }
             if let Some(commands) = commands {
                 commands.view_instance_limits(visible);
             }
