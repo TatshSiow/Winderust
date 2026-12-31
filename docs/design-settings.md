@@ -210,8 +210,10 @@ help beside navigation. Omit power selectors for shared settings.
 
 - Sleep Prevention shows observed rule and timer requests beside enable. Under Temporary timers, separate Temporary
   keep awake and Temporary keep display on. Switch from duration and Start to end time and Stop while active.
-- Instance Limits places Custom Rules below enable. Edit Maximum processes by cell even while off. Log incidents
-  and notification outcomes. Keep picker help inline.
+- Instance Limits places Custom Rules below enable. Edit Maximum processes by cell even while off. Keep picker
+  help inline. Status opens a read-only view of the last accepted sample. Show each rule and verified installation,
+  user/session scope, limit, count or lower bound, age, watcher coverage, qualification and notification outcome.
+  Label historical paths and stale samples. Keep incidents and notification outcomes in the Action Log.
 
 ### Resource Thresholds
 
