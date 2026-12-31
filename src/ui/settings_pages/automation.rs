@@ -8,6 +8,10 @@ use crate::{
 };
 
 pub(super) fn view(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+    let loaded = settings.load_error().is_none();
+    if !loaded {
+        ui.alert(t!("settings.automation_load_error")).danger();
+    }
     settings_section(ui, &t!("settings.functionality"), |ui| {
         let mut enabled = settings.global().general.enabled;
         toggle_card(
@@ -20,7 +24,7 @@ pub(super) fn view(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
             settings.edit_global(|draft| draft.general.enabled = enabled);
         }
         let previous = settings.persisted().general.enabled;
-        if enabled != previous {
+        if loaded && enabled != previous {
             let saved = if previous {
                 t!("common.on")
             } else {
@@ -51,8 +55,9 @@ pub(super) fn view(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
                 }
                 ui.text(t!(title)).font_medium();
                 ui.text(feature_names(source, profiled, advanced)).w_fill();
-                if !configured(previous, profiled, advanced)
-                    .eq(configured(source, profiled, advanced))
+                if loaded
+                    && !configured(previous, profiled, advanced)
+                        .eq(configured(source, profiled, advanced))
                 {
                     let names = feature_names(previous, profiled, advanced);
                     ui.text(t!("settings.saved_value", value = names))
@@ -198,6 +203,25 @@ mod tests {
                 assert!(!test.app.0.has_unsaved_changes());
                 assert!(test.app.0.global().cpu_limiter.enabled);
                 assert!(!test.app.0.global().battery_profile().cpu_limiter.enabled);
+                #[cfg(not(miri))]
+                {
+                    test.app.0 = SettingsEditor::with_exclusion_storage(
+                        Default::default(),
+                        true,
+                        Default::default(),
+                    );
+                    test.app.0.edit_global(|s| {
+                        s.general.enabled = false;
+                        s.cpu_limiter.enabled = true;
+                    });
+                    test.frame();
+                    assert!(!test.all(Role::Alert).is_empty());
+                    for value in [t!("common.on"), t!("common.none")] {
+                        assert!(test
+                            .find(Role::Label, &t!("settings.saved_value", value = value))
+                            .is_none());
+                    }
+                }
             }
         });
     }
