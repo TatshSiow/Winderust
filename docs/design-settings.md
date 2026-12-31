@@ -23,6 +23,33 @@ Use the [design spec](design.md) for shared controls, layout, and verification.
 - Explain file operations before opening pickers. Export includes drafts. Import requires a clean draft and
   immediately replaces active settings on success.
 
+### Frame Report
+
+In **Settings → Experimental → Diagnostics**, choose **View FPS and frame times** and
+**Import CSV**. Use a UTF-8 [PresentMon 2.6.1 console CSV](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/README-ConsoleApplication.md#csv-columns)
+with default v3 metrics and one record per line. Keep dropped rows and enable
+`--track_frame_type` where possible. Choose one process lifetime per file. The CSV
+cannot prove creation time, event loss or comparable workloads.
+
+- Select the application, PID and swap chain when multiple streams exist. A change in
+  application or runtime for a PID and chain makes the capture ambiguous. Rows with
+  zero PID or chain or a blank app name are counted separately. A blank name
+  interrupts both timelines for the matching PID and swap chain.
+- `TimeInMs` and `MsBetweenPresents` define continuity. Alternate clocks are rejected.
+  Display changes use `MsBetweenDisplayChange` when present. Invalid deltas, clock
+  resets and explicit generated or unknown frames split the timeline. The first
+  timestamp anchors a span. A missing display interval cannot anchor display timing.
+  Unlabeled data can include generated frames. Neither cadence measures input latency.
+- Choose a continuous span. Mean FPS divides 1,000 times its interval count by
+  elapsed milliseconds. P50, P95 and P99 use nearest rank. Low FPS divides
+  1,000 by the mean of the slowest 1% or 0.1% of intervals, rounding the count
+  up. These require 100 and 1,000 samples respectively. Long frames strictly
+  exceed the selected budget of 1,000 divided by target FPS in milliseconds.
+- Only an explicit file choice starts one read job. Cancel, close or a failed
+  import preserves the previous report. The importer rejects files above 128 MiB,
+  lines above 64 KiB, more than 250,001 data rows, 128 streams or 256 spans per
+  cadence. Only summaries stay in memory after import.
+
 ### Feature tabs and navigation
 
 - Order supported tabs Setup, Presets, Rules or Exclusions, Status. Start on Setup and remember tabs for the
