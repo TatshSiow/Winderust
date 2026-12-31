@@ -18,8 +18,8 @@ use crate::{
     control::{
         cpu_allocation::{CpuAllocationCoordinator, CpuAllocationReconciliationSummary},
         priority_efficiency::{
-            PriorityClassClaim, PriorityClassPreservation, PriorityClassValue,
-            PriorityEfficiencyController, PriorityEfficiencyReleaseSummary,
+            AdaptiveRestraintPreflight, PriorityClassClaim, PriorityClassPreservation,
+            PriorityClassValue, PriorityEfficiencyController, PriorityEfficiencyReleaseSummary,
             ProcessPropertyApplyOutcome,
         },
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity},
@@ -102,6 +102,9 @@ pub struct AdaptiveEngineProcessSnapshot {
     pub adjusted_processes: usize,
     pub cpu_pressure_restraint_active: bool,
     pub(crate) game_match: Option<(u32, u8, u8)>,
+    pub(crate) game_identity_unknown: bool,
+    pub(crate) restraint_yielded_to_priority: bool,
+    pub(crate) restraint_yielded_to_efficiency: bool,
     pub(crate) restraint_idle_pause: Option<RestraintIdlePause>,
     pub(crate) restraint_processes: Option<Arc<[AdaptiveRestraintProcess]>>,
     pub foreground_cpu_usage_tenths: Option<u16>,
@@ -433,14 +436,16 @@ impl AdaptiveEngineProcessManager {
                 |process| observations.observed_process_executable_path(process),
             );
             let Ok(game) = resolved else {
-                return Some(self.pause_for_observation_failure(
+                let mut paused = self.pause_for_observation_failure(
                     settings.dynamic_resource_zones_enabled,
                     restraint_idle_pause,
                     cpu_allocation_coordinator,
                     priority_efficiency_controller,
                     action_log,
                     ("Game profile identity is unknown", None),
-                ));
+                );
+                paused.game_identity_unknown = true;
+                return Some(paused);
             };
             game
         } else {
@@ -683,6 +688,8 @@ impl AdaptiveEngineProcessManager {
             placement_limit,
             placement_attempts,
             skipped_processes,
+            yielded_to_priority,
+            yielded_to_efficiency,
             mut auto_excluded_processes,
         } = self.reconcile_restraint(
             RestraintPass {
@@ -751,6 +758,9 @@ impl AdaptiveEngineProcessManager {
             adjusted_processes: 0,
             cpu_pressure_restraint_active: cpu_pressure_restraint_applies,
             game_match: game.map(GameWorkload::status),
+            game_identity_unknown: false,
+            restraint_yielded_to_priority: game.is_some() && yielded_to_priority,
+            restraint_yielded_to_efficiency: game.is_some() && yielded_to_efficiency,
             restraint_idle_pause,
             restraint_processes: None,
             foreground_cpu_usage_tenths,

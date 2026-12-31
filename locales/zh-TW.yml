@@ -877,6 +877,8 @@ interrupt_timing:
 
 adaptive_game:
   title: "遊戲設定檔"
+  identity_unknown: "自適應引擎無法確認前景應用程式是否符合遊戲設定檔，已暫停其處理程序規則。"
+  restraint_precedence: "略過一或多個背景應用程式 CPU 限制的原因"
   last_match: "上次評估時符合的前景處理程序 PID 為 %{pid}。為背景應用程式選定的忙碌閾值為 %{busy}%，恢復閾值為 %{recovery}%。"
   not_evaluated: "上次評估未掃描背景處理程序。只有在 CPU 壓力需要掃描時，才會檢查遊戲設定檔。"
   no_override: "上次掃描未選用遊戲設定檔，仍以基礎閾值為準。"

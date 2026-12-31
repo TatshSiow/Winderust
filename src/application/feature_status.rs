@@ -121,10 +121,24 @@ pub(crate) fn adaptive_engine_status(
     let observed = adaptive.filter(|status| status.enabled && !status.observation_paused);
     let enabled = settings.general.enabled && settings.adaptive_engine.enabled;
     let available = runtime.generation != 0;
+    let game_pass = adaptive.filter(|pass| {
+        available
+            && enabled
+            && pass.enabled
+            && !pass.waiting_for_power_source
+            && (!pass.observation_paused || pass.game_identity_unknown)
+            && runtime.worker_error.is_none()
+            && settings.adaptive_engine_process.has_enabled_policies()
+            && game_requires_foreground(settings)
+    });
     let state = run_state(settings, runtime, adaptive, observed);
     let (state_label, fallback, color) = state.status_keys();
     let reason = if state == FeatureRunState::Paused && snapshot.waiting_for_power_source {
         "dashboard.power_source_unavailable"
+    } else if state == FeatureRunState::Paused
+        && game_pass.is_some_and(|pass| pass.game_identity_unknown)
+    {
+        "adaptive_game.identity_unknown"
     } else {
         fallback
     };
@@ -139,13 +153,15 @@ pub(crate) fn adaptive_engine_status(
         overview.push(detail_row("feature_status.current_error", error.to_owned()));
     }
     let observed = observed.filter(|_| available);
-    if let Some(pass) = observed.filter(|_| {
-        enabled
-            && runtime.worker_error.is_none()
-            && settings.adaptive_engine_process.has_enabled_policies()
-            && game_requires_foreground(settings)
-    }) {
-        let outcome = match pass.game_match {
+    let configured = enabled
+        && settings
+            .adaptive_engine_process
+            .cpu_pressure_restraint_enabled;
+    if let Some(pass) =
+        game_pass.filter(|pass| !pass.observation_paused && !pass.game_identity_unknown)
+    {
+        let matched = pass.game_match.filter(|_| pass.scanned_processes != 0);
+        let outcome = match matched {
             Some((pid, busy, recovery)) => t!(
                 "adaptive_game.last_match",
                 pid = pid,
@@ -156,6 +172,24 @@ pub(crate) fn adaptive_engine_status(
             None => t!("adaptive_game.no_override"),
         };
         overview.push(detail_row("adaptive_game.title", outcome.into_owned()));
+        if matched.is_some() && configured && pass.restraint_idle_pause.is_none() {
+            let owners = match (
+                pass.restraint_yielded_to_priority,
+                pass.restraint_yielded_to_efficiency,
+            ) {
+                (true, true) => Some(format!(
+                    "{} · {}",
+                    t!("nav.process_priority"),
+                    t!("nav.efficiency_mode")
+                )),
+                (true, false) => Some(t!("nav.process_priority").into_owned()),
+                (false, true) => Some(t!("nav.efficiency_mode").into_owned()),
+                (false, false) => None,
+            };
+            if let Some(owners) = owners {
+                overview.push(detail_row("adaptive_game.restraint_precedence", owners));
+            }
+        }
     }
     let mut panel = FeatureStatus {
         overview,
@@ -178,10 +212,6 @@ pub(crate) fn adaptive_engine_status(
             ],
         )],
     };
-    let configured = enabled
-        && settings
-            .adaptive_engine_process
-            .cpu_pressure_restraint_enabled;
     let observed = adaptive.filter(|status| available && configured && status.enabled);
     let idle_pause = observed
         .filter(|_| settings.adaptive_engine_process.pause_restraint_when_idle)

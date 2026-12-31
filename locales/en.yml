@@ -876,6 +876,8 @@ interrupt_timing:
 
 adaptive_game:
   title: "Game profiles"
+  identity_unknown: "Adaptive Engine paused its process rules because it could not verify the foreground app for Game profiles."
+  restraint_precedence: "Restraint skipped for one or more background apps"
   last_match: "The last pass matched foreground PID %{pid} and selected background thresholds of %{busy}% busy and %{recovery}% recovery."
   not_evaluated: "The last pass scanned no background processes. Game profiles are checked only when CPU pressure calls for a scan."
   no_override: "No Game profile was selected for the last scan. The base thresholds still apply."
