@@ -32,6 +32,7 @@ use crate::{
 };
 
 mod accent_picker;
+mod automation;
 mod frame_report;
 mod shortcuts;
 mod updates;
@@ -224,6 +225,10 @@ impl Editor {
         let mut action = None;
         ui.column().w_fill().gap(12).children(|ui| match page {
             Page::WinderustBehaviour => action = self.behaviour(ui, settings),
+            Page::Automation => {
+                automation::view(ui, settings);
+                cli_preview(ui, &mut self.cli_preview_pid);
+            }
             Page::LanguageAndAppearance => self.language_and_appearance(ui, settings),
             Page::KeyboardShortcuts => self.keyboard_shortcuts(ui, settings),
             Page::Notifications => Self::notifications(ui, settings),
@@ -235,14 +240,6 @@ impl Editor {
 
     fn behaviour(&mut self, ui: &mut Ui<'_>, settings: &mut SettingsEditor) -> Option<Action> {
         let mut general = settings.global().general.clone();
-        settings_section(ui, &t!("settings.functionality"), |ui| {
-            toggle_card(
-                ui,
-                &mut general.enabled,
-                &t!("settings.master_switch"),
-                Some(&t!("settings.master_switch_help")),
-            );
-        });
         settings_heading(ui, &t!("settings.launch_settings"));
         settings_card(ui).children(|ui| {
             toggle(
@@ -372,7 +369,6 @@ impl Editor {
         {
             action = Some(Action::ReplaceSettings);
         }
-        cli_preview(ui, &mut self.cli_preview_pid);
         action
     }
 
@@ -1407,17 +1403,14 @@ fn contrast_theme_keeps_the_unchecked_switch_thumb_visible() {
 }
 
 #[test]
-fn behaviour_previews_read_only_commands_without_editing_settings() {
+fn automation_previews_read_only_commands_without_editing_settings() {
     use cpui_test::{Harness, Setup};
 
     struct Fixture(Editor, SettingsEditor);
 
     impl cpui::App for Fixture {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            assert!(self
-                .0
-                .view(ui, Page::WinderustBehaviour, &mut self.1)
-                .is_none());
+            assert!(self.0.view(ui, Page::Automation, &mut self.1).is_none());
         }
     }
 
@@ -1425,7 +1418,7 @@ fn behaviour_previews_read_only_commands_without_editing_settings() {
         let title = t!("settings.cli_preview");
         for query in [title.as_ref(), "CLI status", "PowerShell", "explain --pid"] {
             assert!(crate::application::navigation::search_pages(query, false)
-                .contains(&Page::WinderustBehaviour));
+                .contains(&Page::Automation));
         }
         let mut page = Harness::with(
             Setup::new().size(560, 1440).fonts(cpui::FontSet::default()),
