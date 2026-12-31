@@ -1,6 +1,7 @@
 //! Shared measurement values consumed by Dashboard, preview and automation.
 use std::time::{Duration, Instant, SystemTime};
 
+pub(crate) mod frame_report;
 pub(crate) mod timer_resolution;
 
 // Allow dispatch and worker jitter around the Dashboard's one-second sampling interval.

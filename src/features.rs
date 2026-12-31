@@ -2,6 +2,7 @@ use crate::{process_values::ProcessControlError, rules::ExecutionFailureTracker}
 
 pub(crate) mod advanced_controls;
 pub(crate) mod cpu_control;
+pub(crate) mod frame_report;
 pub(crate) mod interrupt_timing;
 pub(crate) mod power_plan_control;
 pub(crate) mod priority_control;
