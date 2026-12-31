@@ -12,6 +12,7 @@ pub(crate) mod dashboard_values;
 pub(crate) mod diagnostics;
 pub(crate) mod efficiency_mode;
 pub(crate) mod feature_status;
+pub(crate) mod frame_report;
 pub(crate) mod interrupt_timing;
 pub(crate) mod navigation;
 pub(crate) mod power_plan_tuning_editor;

@@ -1,0 +1,414 @@
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+
+use cpui::{FileDialog, Ui};
+use rust_i18n::t;
+
+use super::{setting_row, setting_select, settings_card, stateful_dialog};
+use crate::{
+    application::frame_report::{import, ImportError},
+    metric_values::frame_report::{FrameReport, Span, BUDGET_FPS},
+    ui::{job::Job, widgets::dialog_footer},
+};
+
+pub(super) const DIALOG: &str = "frame-report";
+const OPEN: &str = "frame-report-csv";
+
+#[derive(Default)]
+pub(super) struct Editor {
+    job: Job<Result<Loaded, ImportError>>,
+    cancel: Option<Arc<AtomicBool>>,
+    loaded: Option<Loaded>,
+    error: Option<ImportError>,
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+impl Editor {
+    fn cancel(&mut self) {
+        if let Some(flag) = self.cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn start(&mut self, ui: &Ui<'_>, path: PathBuf) {
+        self.error = None;
+        let flag = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&flag);
+        if self
+            .job
+            .start(ui, move || {
+                Ok(import(&path, &stop).map(|report| {
+                    let file = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    Loaded::new(file, report)
+                }))
+            })
+            .is_ok()
+        {
+            self.cancel = Some(flag);
+        } else {
+            self.error = Some(ImportError::Read);
+        }
+    }
+
+    pub(super) fn poll(&mut self, ui: &Ui<'_>) {
+        if !self.job.pending() {
+            return;
+        }
+        if !ui.is_dialog_open(DIALOG) {
+            self.cancel();
+        }
+        if let Some(done) = self.job.take() {
+            // Cancellation wins even when a successful result is already queued.
+            if self.cancel.take().is_some() {
+                match done.unwrap_or(Err(ImportError::Read)) {
+                    Ok(report) => self.loaded = Some(report),
+                    Err(ImportError::Cancelled) => {}
+                    Err(error) => self.error = Some(error),
+                }
+            }
+        }
+    }
+
+    pub(super) fn view(&mut self, ui: &mut Ui<'_>) {
+        if settings_card(ui).children(|ui| {
+            setting_row(ui, &t!("frame_report.title"), None, |ui| {
+                ui.button(t!("frame_report.open")).outline().clicked()
+            })
+        }) {
+            ui.open_dialog(DIALOG);
+        }
+        let height = (ui.window_size().1 - 212.0).clamp(110.0, 600.0);
+        stateful_dialog(ui, DIALOG, t!("frame_report.title"), |ui, open| {
+            if open && !self.job.pending() {
+                if let Some([path]) = ui.file_dialog_result(OPEN) {
+                    self.start(ui, path.clone());
+                }
+            }
+            ui.column().w_fill().gap(12).disabled(!open).children(|ui| {
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    if self.job.pending() {
+                        ui.text(t!("frame_report.loading")).w_fill().muted();
+                        if ui
+                            .button(t!("common.cancel"))
+                            .disabled(self.cancel.is_none())
+                            .clicked()
+                        {
+                            self.cancel();
+                        }
+                    } else {
+                        ui.text(t!("frame_report.schema")).w_fill().muted();
+                        if ui.button(t!("frame_report.import")).primary().clicked() {
+                            ui.show_file_dialog(
+                                OPEN,
+                                FileDialog::open_file()
+                                    .title(t!("frame_report.import"))
+                                    .filter("PresentMon CSV", &["csv"]),
+                            );
+                        }
+                    }
+                });
+                ui.scroll().w_fill().gap(8).max_h(height).children(|ui| {
+                    if let Some(error) = &self.error {
+                        ui.text(match error {
+                            ImportError::Read => t!("frame_report.read"),
+                            ImportError::Limit => t!("frame_report.limit"),
+                            ImportError::Header => t!("frame_report.header"),
+                            ImportError::Record(n) => t!("frame_report.record", line = n),
+                            ImportError::Ambiguous => t!("frame_report.ambiguous"),
+                            ImportError::Empty => t!("frame_report.empty"),
+                            ImportError::Cancelled => t!("common.cancel"),
+                        });
+                    }
+                    if let Some(loaded) = &mut self.loaded {
+                        if self.error.is_some() || self.job.pending() {
+                            ui.text(t!("frame_report.previous")).muted();
+                        }
+                        loaded.view(ui);
+                    } else {
+                        ui.text(t!("frame_report.instructions"));
+                    }
+                });
+                if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) {
+                    self.cancel();
+                    ui.close_dialog(DIALOG);
+                }
+            });
+        });
+    }
+}
+
+struct Loaded {
+    file: String,
+    report: FrameReport,
+    targets: Vec<(Option<usize>, String)>,
+    target: Option<usize>,
+    display: bool,
+    span: usize,
+    budget: usize,
+}
+
+impl Loaded {
+    fn new(file: String, report: FrameReport) -> Self {
+        let target = (report.streams.len() == 1).then_some(0);
+        let mut targets = vec![(None, "—".into())];
+        for (i, s) in report.streams.iter().enumerate() {
+            targets.push((
+                Some(i),
+                format!(
+                    "{} · PID {} · 0x{:X} {}",
+                    s.application, s.pid, s.chain, s.runtime
+                ),
+            ));
+        }
+        Self {
+            file,
+            report,
+            targets,
+            target,
+            display: false,
+            span: 0,
+            budget: 1,
+        }
+    }
+
+    fn view(&mut self, ui: &mut Ui<'_>) {
+        ui.text(&self.file)
+            .font_semibold()
+            .truncate()
+            .tooltip(&self.file);
+        if self.report.unidentified != 0 {
+            ui.text(t!(
+                "frame_report.unidentified",
+                count = self.report.unidentified
+            ))
+            .muted();
+        }
+        let old = (self.target, self.display);
+        if self.report.streams.len() > 1 {
+            let label = t!("frame_report.target");
+            ui.field(&label).children(|ui| {
+                ui.select(&mut self.target, &self.targets)
+                    .aria_label(&label)
+                    .w_fill();
+            });
+        }
+        let Some(i) = self.target else {
+            return;
+        };
+        let s = &self.report.streams[i];
+        let target = &self.targets[i + 1].1;
+        ui.text(target).truncate().tooltip(target);
+        if self.report.display_tracked {
+            setting_select(
+                ui,
+                "frame_report.metric",
+                &mut self.display,
+                &[
+                    (false, t!("frame_report.present")),
+                    (true, t!("frame_report.display")),
+                ],
+            );
+        } else {
+            ui.text(t!("frame_report.present_only")).muted();
+        }
+        if old != (self.target, self.display) {
+            self.span = 0;
+        }
+        let series = if self.display { &s.display } else { &s.present };
+        if series.spans.len() > 1 {
+            let options: Vec<_> = (1..=series.spans.len()).map(|n| (n - 1, n)).collect();
+            setting_select(ui, "frame_report.span", &mut self.span, &options);
+        }
+        if let Some(span) = series.spans.get(self.span) {
+            summary(ui, span, &mut self.budget);
+        } else {
+            ui.text(t!("frame_report.empty"));
+        }
+        ui.separator();
+        ui.text(t!(
+            "frame_report.continuity",
+            spans = series.spans.len(),
+            invalid = series.invalid,
+            resets = series.resets
+        ));
+        if self.report.display_tracked {
+            ui.text(t!(
+                "frame_report.missing_display",
+                count = s.missing_display
+            ));
+        }
+        if self.report.labeled {
+            ui.text(t!(
+                "frame_report.types",
+                generated = s.generated,
+                unknown = s.unknown
+            ));
+        } else {
+            ui.text(t!("frame_report.mixed"));
+        }
+        ui.text(t!("frame_report.limits")).text_sm().muted();
+    }
+}
+
+fn summary(ui: &mut Ui<'_>, s: &Span, budget: &mut usize) {
+    let num = |v: f64| format!("{v:.2}");
+    let low = |v: Option<f64>| v.map_or_else(|| "—".into(), num);
+    ui.text(t!(
+        "frame_report.window",
+        start = num(s.start_ms),
+        end = num(s.end_ms)
+    ))
+    .muted();
+    ui.text(t!(
+        "frame_report.mean",
+        fps = num(s.fps),
+        count = s.count,
+        elapsed = num(s.elapsed_ms)
+    ))
+    .font_semibold();
+    ui.text(t!(
+        "frame_report.times",
+        p50 = num(s.p50_ms),
+        p95 = num(s.p95_ms),
+        p99 = num(s.p99_ms)
+    ));
+    ui.text(t!(
+        "frame_report.low",
+        one = low(s.low_1),
+        tenth = low(s.low_01)
+    ));
+    if s.count < 1000 {
+        ui.text(t!("frame_report.short")).text_sm().muted();
+    }
+    let choices = std::array::from_fn::<_, { BUDGET_FPS.len() }, _>(|i| {
+        let fps = BUDGET_FPS[i];
+        (i, format!("{fps} FPS · {:.2} ms", 1000.0 / f64::from(fps)))
+    });
+    setting_select(ui, "frame_report.budget", budget, &choices);
+    let n = s.over_budget[*budget];
+    ui.text(t!(
+        "frame_report.long",
+        count = n,
+        percent = num(100.0 * n as f64 / s.count as f64)
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metric_values::frame_report::{Series, Stream};
+    use cpui::{accesskit::Role, App, FileDialogKind};
+    use cpui_test::Harness;
+    use std::sync::mpsc;
+
+    impl App for Editor {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.poll(ui);
+            self.view(ui);
+        }
+    }
+
+    fn loaded(file: &str, chains: u64) -> Loaded {
+        let streams = (1..=chains)
+            .map(|chain| Stream {
+                application: "game.exe".into(),
+                pid: 42,
+                chain,
+                runtime: "DXGI".into(),
+                generated: 0,
+                unknown: 0,
+                missing_display: 0,
+                present: Series {
+                    spans: vec![Span {
+                        start_ms: 0.0,
+                        end_ms: 1000.0,
+                        count: 100,
+                        elapsed_ms: 1000.0,
+                        fps: 100.0,
+                        p50_ms: 10.0,
+                        p95_ms: 10.0,
+                        p99_ms: 10.0,
+                        low_1: Some(100.0),
+                        low_01: None,
+                        over_budget: [0; BUDGET_FPS.len()],
+                    }],
+                    ..Default::default()
+                },
+                display: Series::default(),
+            })
+            .collect();
+        Loaded::new(
+            file.into(),
+            FrameReport {
+                streams,
+                unidentified: 0,
+                labeled: true,
+                display_tracked: true,
+            },
+        )
+    }
+
+    #[test]
+    fn file_picker_and_cancelled_completion_preserve_the_report_in_both_languages() {
+        crate::ui::test_both_languages(|language| {
+            let mut h = Harness::new(Editor::default());
+            h.ctx.set_locale(crate::ui::locale(language));
+            h.frame();
+            h.click(Role::Button, &t!("frame_report.open"));
+            let output = h.click(Role::Button, &t!("frame_report.import"));
+            let (id, picker) = output.file_dialog.expect("open CSV");
+            assert_eq!(picker.kind, FileDialogKind::OpenFile);
+            assert_eq!(picker.filters[0].extensions, ["csv"]);
+            h.ctx.input.file_dialog = Some((id, Vec::new()));
+            h.frame();
+            assert!(!h.app.job.pending());
+
+            let (sender, receiver) = mpsc::channel();
+            h.app.job = Job::from_receiver(receiver);
+            h.app.cancel = Some(Arc::new(AtomicBool::new(false)));
+            assert!(sender.send(Ok(Ok(loaded("a.csv", 1)))).is_ok());
+            h.frame();
+            let summary = t!(
+                "frame_report.mean",
+                fps = "100.00",
+                count = 100,
+                elapsed = "1000.00"
+            );
+            assert!(h
+                .ctx
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(summary.as_ref())
+                    || node.value() == Some(summary.as_ref())));
+
+            let (sender, receiver) = mpsc::channel();
+            h.app.job = Job::from_receiver(receiver);
+            let stop = Arc::new(AtomicBool::new(false));
+            h.app.cancel = Some(stop.clone());
+            h.frame();
+            h.click(Role::Button, &t!("common.cancel"));
+            assert!(stop.load(Ordering::Relaxed));
+            let next = loaded("b.csv", 2);
+            assert_eq!(next.target, None, "multiple swap chains require a choice");
+            assert!(sender.send(Ok(Ok(next))).is_ok());
+            h.frame();
+            assert_eq!(h.app.loaded.as_ref().unwrap().file, "a.csv");
+            assert!(!h.app.job.pending());
+        });
+    }
+}
