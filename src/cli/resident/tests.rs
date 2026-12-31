@@ -37,6 +37,14 @@ fn rejects_missing_or_misdirected_success_responses() {
     let runtime = RuntimeHandle::idle_for_report_test();
     let mut status = reply(&runtime, &Query::Status.encode().unwrap());
     assert!(valid_response(&Query::Status, &status));
+    for malformed in [
+        json!([false, 0, null]),
+        json!({"enabled":false, "adjusted_processes":0}),
+    ] {
+        let mut result = status.clone();
+        result["status"]["app_suspension"] = malformed;
+        assert!(!valid_response(&Query::Status, &result));
+    }
     status["status"]["app_suspension"]["path"] = json!("private.exe");
     assert!(!valid_response(&Query::Status, &status));
     status["status"] = json!({"generation":2, "automation_enabled":true, "observed_age_ms":null});
