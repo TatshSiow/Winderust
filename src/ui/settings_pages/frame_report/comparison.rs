@@ -14,7 +14,7 @@ pub(super) struct Editor {
 }
 
 impl Editor {
-    pub(super) fn baseline(&mut self, ui: &mut Ui<'_>) {
+    pub(super) fn baseline(&mut self, ui: &mut Ui<'_>, selected: Option<Selection>) {
         let Some(pin) = self.pinned.as_deref() else {
             return;
         };
@@ -26,6 +26,9 @@ impl Editor {
             })
         }) {
             *self = Self::default();
+            return;
+        }
+        if selected == Some(pin.source) {
             return;
         }
         ui.text(format_args!("#{} · {}", pin.source.import, pin.file))
@@ -44,8 +47,43 @@ impl Editor {
             pin.source.span + 1
         ));
         super::window(ui, &pin.span);
+        if pin.unidentified != 0 {
+            ui.text(t!("frame_report.unidentified", count = pin.unidentified))
+                .text_sm()
+                .w_fill()
+                .muted();
+        }
+        if pin.spans > 1 || pin.invalid != 0 || pin.resets != 0 {
+            ui.text(t!(
+                "frame_report.continuity",
+                spans = pin.spans,
+                invalid = pin.invalid,
+                resets = pin.resets
+            ))
+            .text_sm()
+            .w_fill()
+            .muted();
+        }
+        if pin.missing_display != 0 {
+            ui.text(t!(
+                "frame_report.missing_display",
+                count = pin.missing_display
+            ))
+            .text_sm()
+            .w_fill()
+            .muted();
+        }
         if !pin.labeled {
             ui.text(t!("frame_report.mixed")).text_sm().w_fill().muted();
+        } else if pin.generated != 0 || pin.unknown != 0 {
+            ui.text(t!(
+                "frame_report.types",
+                generated = pin.generated,
+                unknown = pin.unknown
+            ))
+            .text_sm()
+            .w_fill()
+            .muted();
         }
         ui.separator();
     }
