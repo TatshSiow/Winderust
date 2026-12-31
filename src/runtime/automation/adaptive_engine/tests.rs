@@ -442,22 +442,32 @@ fn game_profile_transitions_keep_a_verified_priority_only_hold_until_its_origina
         ..Default::default()
     };
     let foreground = observed_process(42);
-    let game = game_workload(
-        &settings,
-        &[AdaptiveGameProfile {
-            enabled: true,
-            name: "Game".into(),
-            executable_path: r"C:\Apps\42.exe".into(),
-            background_app_cpu_threshold_percent: 20,
-            cpu_recovery_threshold_percent: 5,
-        }],
-        || Some(&foreground),
-        1,
-        &crate::config::TestIdentity,
-        |row| row.image_path.clone(),
-    )
-    .unwrap();
+    let profile = AdaptiveGameProfile {
+        enabled: true,
+        name: "Game".into(),
+        executable_path: r"C:\Apps\42.exe".into(),
+        background_app_cpu_threshold_percent: 20,
+        cpu_recovery_threshold_percent: 5,
+    };
+    let matching_base = AdaptiveEngineProcessSettings {
+        background_app_cpu_threshold_percent: profile.background_app_cpu_threshold_percent,
+        cpu_recovery_threshold_percent: profile.cpu_recovery_threshold_percent,
+        ..settings.clone()
+    };
+    let resolve = |base: &AdaptiveEngineProcessSettings| {
+        game_workload(
+            base,
+            std::slice::from_ref(&profile),
+            || Some(&foreground),
+            1,
+            &crate::config::TestIdentity,
+            |row| row.image_path.clone(),
+        )
+        .unwrap()
+    };
+    let game = resolve(&settings);
     assert!(game.is_some());
+    assert_eq!(resolve(&matching_base), None);
 
     let mut manager = AdaptiveEngineProcessManager::default();
     let mut fixture = EfficiencyVerificationFixture::new(7, 0, false);
@@ -472,22 +482,25 @@ fn game_profile_transitions_keep_a_verified_priority_only_hold_until_its_origina
     let start = Instant::now();
     // Cold CPU on entry and exit must keep the minimum hold. Heat at the cap
     // cannot extend it, even if the workload changes on that very sample.
-    for (ms, cpu_time_100ns, active, expected) in [
-        (0, 0, None, None),
-        (500, 4_000_000, None, None),
-        (1_000, 8_000_000, None, Some(Applied)),
-        (1_500, 8_000_000, game, Some(Unchanged)),
-        (2_000, 8_000_000, None, Some(Unchanged)),
-        (2_999, 8_000_000, game, Some(Unchanged)),
-        (3_999, 17_000_000, None, Some(Unchanged)),
-        (4_000, 17_010_000, game, None),
+    for (ms, cpu_time_100ns, settings, active, expected) in [
+        (0, 0, &settings, None, None),
+        (500, 4_000_000, &settings, None, None),
+        (1_000, 8_000_000, &settings, None, Some(Applied)),
+        (1_500, 8_000_000, &settings, game, Some(Unchanged)),
+        // Another source already uses the Game pair. The same game stays focused.
+        (1_750, 8_000_000, &matching_base, None, Some(Unchanged)),
+        (1_900, 8_000_000, &settings, game, Some(Unchanged)),
+        (2_000, 8_000_000, &settings, None, Some(Unchanged)),
+        (2_999, 8_000_000, &settings, game, Some(Unchanged)),
+        (3_999, 17_000_000, &settings, None, Some(Unchanged)),
+        (4_000, 17_010_000, &settings, game, None),
     ] {
         let now = start + Duration::from_millis(ms);
-        let thresholds = active.map_or_else(|| (&settings).into(), |g| g.thresholds);
+        let thresholds = active.map_or_else(|| settings.into(), |g| g.thresholds);
         refresh_allocation_settings(
             &mut manager.allocation_settings,
             &mut manager.tracked_processes,
-            &settings,
+            settings,
             false,
             manager.previous_game,
             active,
@@ -496,7 +509,7 @@ fn game_profile_transitions_keep_a_verified_priority_only_hold_until_its_origina
         let _ = manager.update_adaptive_engine_process_sample(
             7,
             path,
-            &settings,
+            settings,
             thresholds,
             AdaptiveEngineProcessTier::Background,
             Some((
@@ -512,7 +525,7 @@ fn game_profile_transitions_keep_a_verified_priority_only_hold_until_its_origina
         let episode = &mut state.pressure_restraint;
         let qualified = state
             .last_usage_tenths
-            .is_some_and(|usage| episode.qualifies(&settings, thresholds, now, usage));
+            .is_some_and(|usage| episode.qualifies(settings, thresholds, now, usage));
         assert_eq!(qualified, expected.is_some(), "{ms} ms");
         if let Some(outcome) = expected {
             assert!(controller
