@@ -5,6 +5,7 @@ use crate::runtime::observations::ExecutableObservations;
 
 pub(super) struct CandidateRules<'a> {
     pub(super) settings: &'a AdaptiveEngineProcessSettings,
+    pub(super) thresholds: BackgroundThresholds,
     pub(super) process_guard: &'a ProcessGuardSettings,
     pub(super) explicit_cpu_allocation_rules: &'a [&'a [CpuAllocationRule]],
     pub(super) exact_paths_required: bool,
@@ -30,6 +31,7 @@ impl AdaptiveEngineProcessManager {
     ) -> CandidateSamples {
         let CandidateRules {
             settings,
+            thresholds,
             process_guard,
             explicit_cpu_allocation_rules,
             exact_paths_required,
@@ -71,6 +73,7 @@ impl AdaptiveEngineProcessManager {
                 *process_id,
                 executable_path,
                 settings,
+                thresholds,
                 tier,
                 sample,
             );
@@ -120,7 +123,7 @@ impl AdaptiveEngineProcessManager {
             }
             if state
                 .pressure_restraint
-                .qualifies(settings, sample.sampled_at, usage)
+                .qualifies(settings, thresholds, sample.sampled_at, usage)
             {
                 let selected = state.pressure_restraint.is_selected();
                 let score = candidate_score(usage, selected);

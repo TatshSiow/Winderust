@@ -31,6 +31,15 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
     let mut settings = Settings::default();
     settings.adaptive_engine.enabled = true;
     settings
+        .adaptive_game_profiles
+        .push(crate::config::AdaptiveGameProfile {
+            name: "Game".into(),
+            executable_path: r"C:\Games\game.exe".into(),
+            enabled: true,
+            background_app_cpu_threshold_percent: 15,
+            cpu_recovery_threshold_percent: 5,
+        });
+    settings
         .adaptive_engine_process
         .cpu_pressure_restraint_enabled = true;
     let row = AdaptiveRestraintProcess::for_test;
@@ -42,6 +51,8 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
         AdaptiveEngineProcessSnapshot {
             source: Some(PowerSourceProfile::PluggedIn),
             enabled: true,
+            game_match: Some((42, 15, 5)),
+            scanned_processes: 2,
             restraint_processes: Some(Arc::from([
                 row(1, "verified.exe", AdaptiveRestraintState::Verified),
                 row(2, "restore.exe", AdaptiveRestraintState::RestorationPending),
@@ -70,6 +81,52 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
     let mut disabled = settings.clone();
     disabled.adaptive_engine.enabled = false;
     let inactive = render(&disabled, &runtime, Some(PowerSourceProfile::PluggedIn));
+    let game = t!(
+        "adaptive_game.last_match",
+        pid = 42,
+        busy = 15,
+        recovery = 5
+    );
+    assert!(live.iter().any(|line| line == game.as_ref()));
+    let mut unchanged = settings.clone();
+    for enabled in [false, true] {
+        let profile = &mut unchanged.adaptive_game_profiles[0];
+        profile.enabled = enabled;
+        if enabled {
+            let base = &unchanged.adaptive_engine_process;
+            profile.background_app_cpu_threshold_percent =
+                base.background_app_cpu_threshold_percent;
+            profile.cpu_recovery_threshold_percent = base.cpu_recovery_threshold_percent;
+        }
+        let text = render(&unchanged, &runtime, Some(PowerSourceProfile::PluggedIn));
+        assert!(!text
+            .iter()
+            .any(|line| line == t!("adaptive_game.title").as_ref()));
+    }
+    let mut sample = runtime.clone();
+    for (scanned, key) in [
+        (0, "adaptive_game.not_evaluated"),
+        (2, "adaptive_game.no_override"),
+    ] {
+        let pass = &mut Arc::make_mut(&mut sample.feature_status).adaptive_engine_process;
+        pass.game_match = None;
+        pass.scanned_processes = scanned;
+        pass.last_error = (scanned > 0).then(|| "Audio unavailable".into());
+        let text = render(&settings, &sample, Some(PowerSourceProfile::PluggedIn));
+        assert_eq!(
+            text.iter().any(|line| line == "Audio unavailable"),
+            scanned > 0
+        );
+        assert!(text.iter().any(|line| line == t!(key).as_ref()));
+        assert!(!text.iter().any(|line| line == game.as_ref()));
+    }
+    Arc::make_mut(&mut sample.feature_status)
+        .adaptive_engine_process
+        .observation_paused = true;
+    let paused = render(&settings, &sample, Some(PowerSourceProfile::PluggedIn));
+    assert!(!paused
+        .iter()
+        .any(|line| line == t!("adaptive_game.title").as_ref()));
 
     let item_visible = |status: &[String], name: &str, key: &str| {
         status
@@ -99,6 +156,7 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
         ));
     }
     for status in [mismatched, inactive] {
+        assert!(!status.iter().any(|line| line == game.as_ref()));
         assert!(!status.iter().any(|line| line == "verified.exe (1)"));
         assert!(!status.iter().any(|line| line == "placement.exe (4)"));
     }

@@ -7,7 +7,7 @@ use crate::{
     features::watchdog::instance_limits::{
         enabled_selectors, ordered_counts, preview, project_counts, PathEvent,
     },
-    platform::windows::executable_identity::instance_limits_paths,
+    platform::windows::executable_identity::verified_executable_paths,
     process_values::instance_limits::{
         CountObservation, InstanceLimitsStatus, Notification, PathCounts, Preview, PreviewRequest,
         MAX_PREVIEW_MEMBERS, MAX_SAMPLE_AGE,
@@ -195,7 +195,7 @@ fn collect_selectors(
                     selector,
                     total,
                     members.map(|m| m.0),
-                    &instance_limits_paths(),
+                    &verified_executable_paths(),
                 );
             };
             preview_counts(
@@ -204,7 +204,7 @@ fn collect_selectors(
                 members,
                 &active.target.path,
                 &mut identities,
-                &instance_limits_paths(),
+                &verified_executable_paths(),
             )
         })
         .collect();
@@ -309,7 +309,7 @@ impl RuntimeCore {
             watcher_active,
             sampled_at,
             &counts,
-            &instance_limits_paths(),
+            &verified_executable_paths(),
         );
         if let (Some(view), Some((selection, start, observations))) = (&mut view, cycle) {
             let busy = preview::competing_automation(settings) || self.preview_owner_busy();
@@ -430,10 +430,9 @@ mod tests {
         let mut settings = Settings::default();
         settings.general.enabled = true;
         settings.instance_limits.enabled = true;
-        settings
-            .instance_limits
-            .rules
-            .push(InstanceLimitsRule::new(path.into()));
+        let mut rule = InstanceLimitsRule::new(path.into());
+        rule.preview_grace_seconds = 37;
+        settings.instance_limits.rules.push(rule);
         let mut shared = super::super::tests::shared_automation_state(settings);
         shared.lock_state().worker_accepting_work = true;
         shared.notify = |_, _, _| Ok(());
@@ -472,13 +471,15 @@ mod tests {
         runner.dispatch_instance_limits(&shared, &settings, events, view);
         let shown = snapshot();
         assert_eq!(shown.rows[0].incident, Incident::Excess);
+        assert_eq!(shown.rows[0].preview_grace_seconds, 37);
         let start = PreviewRequest::Start {
             row: 0,
-            grace_seconds: 1,
+            grace_seconds: shown.rows[0].preview_grace_seconds,
         };
         assert!(request_preview(&shared, &shown, start));
         assert!(!request_preview(&shared, &shown, PreviewRequest::Stop));
         let active = snapshot();
+        assert_eq!(active.preview.as_ref().unwrap().target.grace_seconds, 37);
         assert_eq!(shown.rows, active.rows);
         assert_eq!(shown.sampled_at, active.sampled_at);
         assert_eq!(shared.lock_state().change_generation, 0);
@@ -664,10 +665,10 @@ mod tests {
 
     #[test]
     fn two_failed_ascii_resolutions_cannot_create_an_excess_incident() {
-        use crate::platform::windows::executable_identity::InstanceLimitsPaths;
+        use crate::platform::windows::executable_identity::VerifiedExecutablePaths;
         use std::{cell::Cell, path::Path};
         let calls = Cell::new(0);
-        let identity = InstanceLimitsPaths(|_: &Path| {
+        let identity = VerifiedExecutablePaths(|_: &Path| {
             calls.set(calls.get() + 1);
             Err(std::io::ErrorKind::PermissionDenied.into())
         });
@@ -695,10 +696,10 @@ mod tests {
 
     #[test]
     fn two_failed_ascii_resolutions_preserve_independent_attempts() {
-        use crate::platform::windows::executable_identity::InstanceLimitsPaths;
+        use crate::platform::windows::executable_identity::VerifiedExecutablePaths;
         use std::path::Path;
-        let distinct = InstanceLimitsPaths(|path: &Path| Ok(path.to_owned()));
-        let missing = InstanceLimitsPaths(|_: &Path| Err(std::io::ErrorKind::NotFound.into()));
+        let distinct = VerifiedExecutablePaths(|path: &Path| Ok(path.to_owned()));
+        let missing = VerifiedExecutablePaths(|_: &Path| Err(std::io::ErrorKind::NotFound.into()));
         let mut policy = InstanceLimitsPolicy::default();
         let start = Instant::now();
         let a = r"C:\Apps\app.exe";
@@ -765,7 +766,7 @@ mod tests {
         let file = std::env::current_exe().unwrap();
         let a = file.join(r"Apps\app.exe");
         let b = file.join(r"APPS\app.exe");
-        assert_eq!(instance_limits_paths().try_same_path(&a, &b), None);
+        assert_eq!(verified_executable_paths().try_same_path(&a, &b), None);
         assert_eq!(ExecutableObservations.try_same_path(&a, &b), Some(true));
     }
 
@@ -934,6 +935,11 @@ mod tests {
             .push(crate::config::InstanceLimitsRule::new(
                 r"C:\Apps\app.exe".into(),
             ));
+        state.settings = Arc::new(settings.clone());
+        settings.instance_limits.rules[0].preview_grace_seconds = 37;
+        record_settings_changes(&mut state, &settings);
+        assert!(!state.pending_instance_limits_resets.all);
+        assert!(state.pending_instance_limits_resets.paths.is_empty());
         state.settings = Arc::new(settings.clone());
         settings.instance_limits.notify = !settings.instance_limits.notify;
         record_settings_changes(&mut state, &settings);

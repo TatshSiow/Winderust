@@ -125,6 +125,7 @@ mod priority_failures;
 mod priority_plan;
 mod priority_reconciliation;
 mod refresh_plan;
+pub(crate) mod reports;
 mod requirements;
 mod resource_thresholds;
 use crate::process_values::ResourceThresholdsSnapshot;
@@ -2022,7 +2023,8 @@ fn run_background_automation(
                 &mut observations,
             );
             if status.is_none() {
-                // The first catalog was gathered by Adaptive. Keep its deadline due.
+                // A new Game or lost winner needs reselection from this same
+                // catalog. Keep Adaptive due until the refresh below completes.
                 by_running_app_due = true;
             } else if !plan.adaptive_uses_running_app
                 || !runner.by_running_app_manager.selection().is_unknown()

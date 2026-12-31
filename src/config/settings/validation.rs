@@ -39,6 +39,7 @@ impl Settings {
                 .into_owned());
             }
             profile.adaptive_engine_process.validate_cpu_behaviour()?;
+            profile.validate_adaptive_game_profiles(identity)?;
             for preset in &profile.adaptive_engine_presets {
                 preset
                     .adaptive_engine_process

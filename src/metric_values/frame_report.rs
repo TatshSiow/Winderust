@@ -1,6 +1,7 @@
 //! PresentMon console 2.6.1 default v3 measurements. Times are milliseconds.
 
 pub(crate) const BUDGET_FPS: [u16; 6] = [30, 60, 90, 120, 144, 240];
+pub(crate) const TIMELINE_BARS: usize = 120;
 
 #[derive(Debug)]
 pub(crate) struct FrameReport {
@@ -32,6 +33,8 @@ pub(crate) struct Series {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Span {
+    /// Chronological maxima over consecutive groups of intervals.
+    pub(crate) peaks_ms: Box<[f64]>,
     pub(crate) start_ms: f64,
     pub(crate) end_ms: f64,
     pub(crate) count: usize,

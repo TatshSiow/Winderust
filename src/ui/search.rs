@@ -1,7 +1,7 @@
 use super::icons::page_icon;
 use super::widgets::visibility_progress;
 use crate::application::navigation::{
-    navigation_search_choices, search_selection, workspace_sections, Page, SearchScope,
+    navigation_search_choices, search_selection, workspace_sections, SearchDestination, SearchScope,
 };
 use cpui::{IconName, Key, Motion, Place, Response, Side, Ui};
 use rust_i18n::t;
@@ -85,7 +85,7 @@ impl Editor {
         title_height: f32,
         shown: f32,
         advanced: bool,
-    ) -> Option<Page> {
+    ) -> Option<SearchDestination> {
         if !self.open {
             return None;
         }
@@ -170,16 +170,24 @@ impl Editor {
                     .h(height.min(results.len() as f32 * RESULT_HEIGHT))
                     .show(|ui, row| {
                         let result = results[row];
-                        let label = if result == result.section_landing_page() {
-                            result.label()
-                        } else {
-                            format!("{} · {}", result.label(), result.section_label())
+                        let target = result.page();
+                        let label = match result {
+                            SearchDestination::GameProfiles => {
+                                format!("{} · {}", t!("adaptive_game.title"), target.label())
+                            }
+                            SearchDestination::Page(p) if p == p.section_landing_page() => {
+                                p.label()
+                            }
+                            SearchDestination::Page(p) => {
+                                format!("{} · {}", p.label(), p.section_label())
+                            }
                         };
                         let mut active = self.selected;
-                        let response = ui
-                            .sidebar_item(&mut active, row, label)
-                            .icon(page_icon(result))
-                            .response();
+                        let response = ui.key(result, |ui| {
+                            ui.sidebar_item(&mut active, row, label)
+                                .icon(page_icon(target))
+                                .response()
+                        });
                         if response.clicked()
                             || response.changed()
                             || ui.key_pressed_on(&response, Key::Enter)
@@ -216,7 +224,7 @@ mod tests {
     struct Search {
         editor: Editor,
         open: bool,
-        selected: Option<Page>,
+        selected: Option<SearchDestination>,
         body_clicks: usize,
     }
 

@@ -167,13 +167,14 @@ pub(crate) struct BackgroundPlacement {
 
 pub(crate) fn plan_background_placement(
     settings: &AdaptiveEngineProcessSettings,
+    thresholds: BackgroundThresholds,
     candidates: Vec<AdaptiveEngineProcessCandidate>,
     processes: &BTreeMap<u32, (&ProcessInfo, AdaptiveEngineProcessTier)>,
     tracked: &mut BTreeMap<u32, TrackedProcess>,
     limit: Option<&CpuSelection>,
     zone: Option<&CpuSelection>,
 ) -> BackgroundPlacement {
-    let threshold = settings.background_app_cpu_threshold_percent;
+    let threshold = thresholds.background;
     let selected = select_adaptive_engine_process_candidates(
         candidates,
         settings.maximum_restrained_apps,

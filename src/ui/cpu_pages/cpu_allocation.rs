@@ -491,7 +491,7 @@ pub(super) fn allocation_presets(
     }
     let finished = match dialog {
         Some(AllocationPresetDialog::Preview(preset, mapping)) => {
-            allocation_preset_preview(ui, preset, topology, hard, *mapping)
+            allocation_preset_preview(ui, preset, topology, hard, mapping.as_ref())
         }
         Some(AllocationPresetDialog::Edit { index, preset }) => {
             allocation_preset_editor(ui, *index, preset, settings, topology, hard)
@@ -503,12 +503,43 @@ pub(super) fn allocation_presets(
     }
 }
 
+fn soft_mapping_summary(ui: &mut Ui<'_>, mapping: &SoftMappingPreview) {
+    let SoftMappingPreview::Checked { missing, allocated } = mapping else {
+        ui.alert(t!("cpu_allocation.mapping_unavailable"))
+            .tone(Tone::Warning);
+        return;
+    };
+    if missing.count == 0 {
+        ui.text(t!(
+            "cpu_allocation.mapping_found",
+            allocated = allocated.count
+        ))
+        .w_fill()
+        .muted();
+    } else {
+        ui.alert(t!("cpu_allocation.mapping_missing", count = missing.count))
+            .tone(Tone::Warning);
+        ui.text(t!(
+            "cpu_allocation.mapping_missing_members",
+            processors = missing.processors.as_str()
+        ))
+        .w_fill();
+    }
+    if allocated.count != 0 {
+        ui.text(t!(
+            "cpu_allocation.mapping_allocated_members",
+            processors = allocated.processors.as_str()
+        ))
+        .w_fill();
+    }
+}
+
 fn allocation_preset_preview(
     ui: &mut Ui<'_>,
     preset: &CpuAllocationPreset,
     topology: &Result<CpuTopology, String>,
     hard: bool,
-    mapping: Option<SoftMappingPreview>,
+    mapping: Option<&SoftMappingPreview>,
 ) -> bool {
     let (close, finished) = stateful_dialog(ui, ALLOCATION_PRESET, &preset.name, |ui, _| {
         let height = cpu_dialog_body_height(ui);
@@ -516,21 +547,8 @@ fn allocation_preset_preview(
             match topology {
                 Ok(topology) => match verify_selection(&preset.selection, topology, hard) {
                     Ok(()) => {
-                        match mapping {
-                            Some(SoftMappingPreview::Mapped { allocated }) => {
-                                ui.text(t!("cpu_allocation.mapping_found", allocated = allocated))
-                                    .w_fill()
-                                    .muted();
-                            }
-                            Some(SoftMappingPreview::Missing { count }) => {
-                                ui.alert(t!("cpu_allocation.mapping_missing", count = count))
-                                    .tone(Tone::Warning);
-                            }
-                            Some(SoftMappingPreview::Unavailable) => {
-                                ui.alert(t!("cpu_allocation.mapping_unavailable"))
-                                    .tone(Tone::Warning);
-                            }
-                            None => {}
+                        if let Some(mapping) = mapping {
+                            soft_mapping_summary(ui, mapping);
                         }
                         let visible = processor_grid::visible_processors(topology, hard);
                         let mut members = preset.selection.processors().to_vec();
@@ -681,6 +699,7 @@ mod tests {
 
     #[test]
     fn processor_picker_keeps_missing_and_unsupported_members_distinct_in_both_languages() {
+        use crate::application::cpu_placement_presets::MappingMembers;
         use crate::cpu_topology::{LogicalProcessor, ProcessorGroup, ProcessorId};
 
         struct Picker {
@@ -827,7 +846,7 @@ mod tests {
             impl App for Preview {
                 fn ui(&mut self, ui: &mut Ui<'_>) {
                     ui.open_dialog(ALLOCATION_PRESET);
-                    allocation_preset_preview(ui, &self.0, &self.1, false, Some(self.2));
+                    allocation_preset_preview(ui, &self.0, &self.1, false, Some(&self.2));
                 }
             }
             let preset = CpuAllocationPreset {
@@ -835,18 +854,39 @@ mod tests {
                 selection,
             };
             let mut preview = Preview(preset, Ok(original), SoftMappingPreview::Unavailable);
+            let members = preview.0.selection.processors();
+            let allocated_text = t!(
+                "cpu_allocation.mapping_allocated_members",
+                processors = "G1:CPU 63"
+            );
             for (mapping, expected) in [
                 (
-                    SoftMappingPreview::Mapped { allocated: 1 },
-                    t!("cpu_allocation.mapping_found", allocated = 1),
+                    SoftMappingPreview::Checked {
+                        missing: MappingMembers::new(&[]),
+                        allocated: MappingMembers::new(&members[3..]),
+                    },
+                    vec![
+                        t!("cpu_allocation.mapping_found", allocated = 1),
+                        allocated_text.clone(),
+                    ],
                 ),
                 (
-                    SoftMappingPreview::Missing { count: 2 },
-                    t!("cpu_allocation.mapping_missing", count = 2),
+                    SoftMappingPreview::Checked {
+                        missing: MappingMembers::new(&members[1..3]),
+                        allocated: MappingMembers::new(&members[3..]),
+                    },
+                    vec![
+                        t!("cpu_allocation.mapping_missing", count = 2),
+                        t!(
+                            "cpu_allocation.mapping_missing_members",
+                            processors = "G0:CPU 63, G1:CPU 0"
+                        ),
+                        allocated_text,
+                    ],
                 ),
                 (
                     SoftMappingPreview::Unavailable,
-                    t!("cpu_allocation.mapping_unavailable"),
+                    vec![t!("cpu_allocation.mapping_unavailable")],
                 ),
             ] {
                 preview.2 = mapping;
@@ -855,13 +895,15 @@ mod tests {
                 let mut context = Context::new(theme);
                 context.set_locale(crate::ui::locale(language));
                 context.frame(&mut surface, &mut preview);
-                assert!(
-                    context.accessibility().nodes.iter().any(|(_, node)| {
-                        node.label() == Some(expected.as_ref())
-                            || node.value() == Some(expected.as_ref())
-                    }),
-                    "missing {expected}"
-                );
+                for label in expected {
+                    assert!(
+                        context.accessibility().nodes.iter().any(|(_, node)| {
+                            node.label() == Some(label.as_ref())
+                                || node.value() == Some(label.as_ref())
+                        }),
+                        "missing {label}"
+                    );
+                }
             }
         });
     }

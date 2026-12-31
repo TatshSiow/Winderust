@@ -142,6 +142,7 @@ fn accent_rgb(color: u32) -> [String; 3] {
 #[derive(Default)]
 pub(super) struct Editor {
     failure_threshold: Option<String>,
+    cli_preview_pid: String,
     shortcut_scope: shortcuts::ShortcutScope,
     shortcut_capture: Option<ShortcutDraft>,
     accent_expanded: Option<bool>,
@@ -371,6 +372,7 @@ impl Editor {
         {
             action = Some(Action::ReplaceSettings);
         }
+        cli_preview(ui, &mut self.cli_preview_pid);
         action
     }
 
@@ -814,6 +816,37 @@ impl Editor {
 }
 
 impl Editor {
+    pub(super) fn diagnostics(
+        &mut self,
+        ui: &mut Ui<'_>,
+        interrupt_timing: &mut super::interrupt_timing::Editor,
+    ) {
+        settings_section(ui, &t!("settings.diagnostics"), |ui| {
+            ui.text(t!("settings.diagnostics_help")).w_fill().muted();
+            self.diagnostic_tools(ui, interrupt_timing);
+            settings_card(ui).children(|ui| {
+                let title = t!("frame_report.live");
+                let help = t!("frame_report.live_help");
+                setting_row(ui, &title, Some(&help), |ui| {
+                    ui.button(t!("common.unavailable"))
+                        .outline()
+                        .aria_label(&title)
+                        .aria_description(&help)
+                        .disabled(true);
+                });
+            });
+        });
+    }
+
+    fn diagnostic_tools(
+        &mut self,
+        ui: &mut Ui<'_>,
+        interrupt_timing: &mut super::interrupt_timing::Editor,
+    ) {
+        interrupt_timing.view(ui);
+        self.frame_report.view(ui);
+    }
+
     pub(super) fn experimental(
         &mut self,
         ui: &mut Ui<'_>,
@@ -821,11 +854,51 @@ impl Editor {
         interrupt_timing: &mut super::interrupt_timing::Editor,
     ) {
         settings_section(ui, &t!("settings.diagnostics"), |ui| {
-            interrupt_timing.view(ui);
-            self.frame_report.view(ui);
+            self.diagnostic_tools(ui, interrupt_timing);
         });
         experimental_controls(ui, settings);
     }
+}
+
+fn cli_preview(ui: &mut Ui<'_>, input: &mut String) {
+    settings_card(ui).children(|ui| {
+        ui.collapsible(t!("settings.cli_preview")).children(|ui| {
+            ui.text(t!("settings.cli_preview_help")).w_fill().muted();
+            ui.text(t!("settings.cli_status")).font_medium();
+            ui.text(r"& .\winderust.exe cli status --json | Out-String")
+                .mono()
+                .w_fill()
+                .selectable();
+            ui.separator();
+            let label = t!("settings.cli_explain");
+            let help = t!("settings.cli_explain_help");
+            setting_row(ui, &label, Some(&help), |ui| {
+                // Keep one excess digit so a long paste cannot become a different valid PID.
+                ui.text_input(input)
+                    .aria_label(&label)
+                    .aria_description(&help)
+                    .placeholder("1234")
+                    .max_length(11)
+                    .w(132);
+            });
+            if input.is_empty() {
+                return;
+            }
+            match input.parse::<std::num::NonZeroU32>() {
+                Ok(pid) if input.len() <= 10 && input.bytes().all(|b| b.is_ascii_digit()) => {
+                    ui.text(format_args!(
+                        r"& .\winderust.exe cli explain --pid {pid} --json | Out-String"
+                    ))
+                    .mono()
+                    .w_fill()
+                    .selectable();
+                }
+                _ => {
+                    ui.alert(t!("settings.cli_invalid_pid")).danger();
+                }
+            }
+        });
+    });
 }
 
 fn experimental_controls(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
@@ -1334,6 +1407,66 @@ fn contrast_theme_keeps_the_unchecked_switch_thumb_visible() {
 }
 
 #[test]
+fn behaviour_previews_read_only_commands_without_editing_settings() {
+    use cpui_test::{Harness, Setup};
+
+    struct Fixture(Editor, SettingsEditor);
+
+    impl cpui::App for Fixture {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            assert!(self
+                .0
+                .view(ui, Page::WinderustBehaviour, &mut self.1)
+                .is_none());
+        }
+    }
+
+    crate::ui::test_both_languages(|language| {
+        let title = t!("settings.cli_preview");
+        for query in [title.as_ref(), "CLI status", "PowerShell", "explain --pid"] {
+            assert!(crate::application::navigation::search_pages(query, false)
+                .contains(&Page::WinderustBehaviour));
+        }
+        let mut page = Harness::with(
+            Setup::new().size(560, 1440).fonts(cpui::FontSet::default()),
+            Fixture(
+                Editor::default(),
+                SettingsEditor::with_settings(crate::config::Settings::default()),
+            ),
+        );
+        page.ctx.set_locale(crate::ui::locale(language));
+        page.frame();
+        let status = r"& .\winderust.exe cli status --json | Out-String";
+        let explain = r"& .\winderust.exe cli explain --pid 1234 --json | Out-String";
+        assert!(page.find(Role::Label, status).is_none());
+        page.click(Role::Button, &title);
+        assert!(page.find(Role::Label, status).is_some());
+        assert!(page.find(Role::Label, explain).is_none());
+        page.click(Role::TextInput, &t!("settings.cli_explain"));
+        page.type_text("1234");
+        assert!(page.find(Role::Label, explain).is_some());
+        for bad in ["0", "+7", "7|dir", "4294967296", "1234567890123"] {
+            page.shortcut(Shortcut::command('a'));
+            page.type_text(bad);
+            assert_eq!(
+                page.only(Role::Alert).node.value(),
+                Some(t!("settings.cli_invalid_pid").as_ref())
+            );
+            assert!(!page.all(Role::Label).iter().any(|entry| entry
+                .name()
+                .is_some_and(|text| text.contains("cli explain --pid"))));
+            assert!(!page.app.0.has_invalid_inputs());
+        }
+        page.shortcut(Shortcut::command('a'));
+        page.type_text("4294967295");
+        assert!(page
+            .find(Role::Label, &explain.replace("1234", "4294967295"))
+            .is_some());
+        assert!(!page.app.1.has_unsaved_changes());
+    });
+}
+
+#[test]
 fn notification_settings_stage_feature_choices_while_master_is_off() {
     use cpui::accesskit::{Action, ActionRequest, TreeId};
 
@@ -1444,6 +1577,30 @@ fn accent_card_header_and_source_select_handle_clicks_independently() {
         assert_eq!(card.app.1.source, expected_source);
         assert_eq!(card.app.0.accent_expanded, Some(after));
     }
+}
+
+#[test]
+fn diagnostics_explains_unavailable_live_capture_in_both_languages() {
+    #[derive(Default)]
+    struct Fixture(Editor, crate::ui::interrupt_timing::Editor);
+
+    impl cpui::App for Fixture {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.diagnostics(ui, &mut self.1);
+        }
+    }
+
+    crate::ui::test_both_languages(|language| {
+        let mut page = cpui_test::Harness::new(Fixture::default());
+        page.ctx.set_locale(crate::ui::locale(language));
+        assert!(page.frame().file_dialog.is_none());
+        let capture = page.get(Role::Button, &t!("frame_report.live"));
+        assert!(capture.node.is_disabled());
+        assert_eq!(
+            capture.node.description(),
+            Some(t!("frame_report.live_help").as_ref())
+        );
+    });
 }
 
 #[test]

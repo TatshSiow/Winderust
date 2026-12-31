@@ -921,12 +921,18 @@ impl RuntimeCore {
     pub(super) fn trace_adaptive_candidates(
         &mut self,
         settings: &Settings,
+        source: &SourcePolicy,
         observations: &mut CycleObservations,
     ) -> (Option<AdaptiveEngineProcessSnapshot>, Vec<u32>) {
         self.cpu_usage.percent = Some(100.0);
         self.cpu_usage_sampled_at = Some(Instant::now());
         self.adaptive_engine_process_manager.candidate_reads = Some(Vec::new());
-        let status = self.run_adaptive_engine_process_update(settings, false, None, observations);
+        let status = self.run_adaptive_engine_process_update(
+            settings,
+            source.adaptive_engine_process_waits_for_source,
+            None,
+            observations,
+        );
         let reads = self
             .adaptive_engine_process_manager
             .candidate_reads
@@ -969,6 +975,7 @@ impl RuntimeCore {
             AdaptiveEngineProcessUpdate {
                 process_guard: &settings.advanced.process_guard,
                 settings: policy,
+                game_profiles: &settings.adaptive_game_profiles,
                 automation_enabled,
                 allow_cross_session_process_control: settings
                     .general
@@ -976,11 +983,8 @@ impl RuntimeCore {
                 foreground_process_id,
                 total_cpu_usage_percent: self.cpu_usage.percent,
                 user_idle_for,
-                running_app: if by_running_app_required(settings) {
-                    self.by_running_app_manager.selection()
-                } else {
-                    &crate::rules::RunningAppSelection::NoMatch
-                },
+                running_app: by_running_app_required(settings)
+                    .then(|| self.by_running_app_manager.selection()),
                 explicit_cpu_allocation_rules: &explicit_cpu_allocation_rules,
                 observations,
             },

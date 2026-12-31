@@ -30,7 +30,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           . .\scripts\architecture\baseline.ps1
-          "WINDERUST_ARCHITECTURE_BASE=$(Get-ArchitectureBaseline)" >> $env:GITHUB_ENV
+          "WINDERUST_ARCHITECTURE_BASE=$(Get-ArchitectureBaseline),7a93c94828865d9054490a55d2d41ac83df93196" >> $env:GITHUB_ENV
 
       - name: Install Rust
         run: |
@@ -66,8 +66,39 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --locked
 
+      - name: Verify Instance Limits on disposable Windows processes
+        run: |
+          foreach ($case in @(
+            'control::instance_limits::tests::native_counts_only_the_selected_image_path',
+            'runtime::automation::tests::instance_limits_native::native_instance_limits_reports_excess_and_recovery_without_stopping_workers'
+          )) {
+            $report = "target/architecture/$($case.Split(':')[-1]).txt"
+            cargo test --locked --bin winderust $case -- --ignored --exact --show-output --test-threads=1 | Tee-Object -FilePath $report
+            if ($LASTEXITCODE -or !(Select-String -Path $report -SimpleMatch "test $case ... ok" -Quiet)) {
+              throw "Native verification failed or skipped for $case"
+            }
+          }
+
+      - name: Verify elevated workspace queries on CLI changes
+        run: |
+          $changed = git diff --name-only HEAD^ HEAD -- src/cli.rs src/cli src/main.rs src/backend/privilege.rs src/platform/windows/cli_identity.rs src/runtime/automation/reports.rs src/runtime/automation/reports scripts/check_cli_session.ps1
+          if ($LASTEXITCODE) { throw 'Cannot determine CLI changes.' }
+          if ($changed) { .\scripts\check_cli_session.ps1 }
+
       - name: Capture session and visibility diagnostics
         run: .\scripts\architecture\observations.ps1
+
+      - name: Verify Game profile priority restoration on a disposable child
+        run: |
+          $changed = git diff --name-only HEAD^ HEAD -- src/config/adaptive_game.rs src/features/cpu_control/adaptive_engine_process src/runtime/automation/adaptive_engine.rs src/runtime/automation/adaptive_engine
+          if ($LASTEXITCODE) { throw 'Cannot determine Game profile changes.' }
+          if ($changed) {
+            $case = 'runtime::automation::adaptive_engine::tests::native_game_profile_withdraws_and_restores_the_owned_worker'
+            cargo test --locked --bin winderust $case -- --ignored --exact --show-output | Tee-Object -FilePath target/architecture/game-profile.txt
+            if ($LASTEXITCODE -or !(Select-String -Path target/architecture/game-profile.txt -SimpleMatch "test $case ... ok" -Quiet)) {
+              throw 'The Game profile restoration test did not pass.'
+            }
+          }
 
       - name: Check the standalone benchmark feature
         run: cargo check --locked -p winderust --features runtime-benchmark

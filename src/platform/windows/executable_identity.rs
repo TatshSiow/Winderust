@@ -136,14 +136,14 @@ fn utf16_for_ordinal<'a>(text: &str, buffer: &'a mut [u16]) -> Cow<'a, [u16]> {
     Cow::Borrowed(&buffer[..len])
 }
 
-/// Name-based Instance Limits rules count only verified installations.
-pub(crate) struct InstanceLimitsPaths<F>(pub(crate) F);
+/// Case aliases require filesystem evidence when merging installations or applying a Game profile.
+pub(crate) struct VerifiedExecutablePaths<F>(pub(crate) F);
 
-pub(crate) fn instance_limits_paths() -> impl ExecutableIdentity {
-    InstanceLimitsPaths(|path: &Path| std::fs::canonicalize(path))
+pub(crate) fn verified_executable_paths() -> impl ExecutableIdentity {
+    VerifiedExecutablePaths(|path: &Path| std::fs::canonicalize(path))
 }
 
-impl<F: Fn(&Path) -> std::io::Result<PathBuf>> ExecutableIdentity for InstanceLimitsPaths<F> {
+impl<F: Fn(&Path) -> std::io::Result<PathBuf>> ExecutableIdentity for VerifiedExecutablePaths<F> {
     fn try_same_name(&self, left: &str, right: &str) -> Option<bool> {
         WindowsIdentity.try_same_name(left, right)
     }

@@ -1,4 +1,5 @@
 pub(crate) mod action_log_values;
+pub(crate) mod adaptive_game;
 pub(crate) mod adaptive_presets;
 pub(crate) mod adaptive_processor_power_presets;
 mod advanced_power_plan_tuning;

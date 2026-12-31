@@ -1,6 +1,9 @@
 use super::by_time::next_by_time_change_delay;
 use super::*;
 use crate::features::advanced_controls::timer_resolution as timer_policy;
+use crate::features::cpu_control::adaptive_engine_process::{
+    game_requires_foreground, same_game_profiles,
+};
 use crate::features::power_plan_control::by_running_app::same_exclusion_selectors;
 
 pub(super) fn automation_refresh_interval(
@@ -184,6 +187,7 @@ pub(super) fn adaptive_engine_process_waits_for_source(
     };
     !same_exclusion_selectors(&settings.by_running_app, &battery.by_running_app)
         || shared_policy(ac) != shared_policy(dc)
+        || !same_game_profiles(settings, battery)
         || (ac.background_processor_limit_enabled()
             && (ac.cpu_allocation_method != dc.cpu_allocation_method
                 || (ac.cpu_allocation_method.is_hard_affinity()
@@ -601,6 +605,7 @@ pub(super) fn memory_trim_needs_foreground(settings: &Settings) -> bool {
 
 fn foreground_process_work_required(settings: &Settings) -> bool {
     priority_foreground_domains(settings).next().is_some()
+        || (adaptive_engine_process_required(settings) && game_requires_foreground(settings))
         || timer_resolution_required(settings)
         || cpu_sets_soft_needs_foreground(settings)
         || processor_affinity_hard_needs_foreground(settings)

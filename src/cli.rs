@@ -1,4 +1,9 @@
-//! Host-only queries about this executable. Never enter workspace or helper startup.
+//! Read-only Host commands. Invoking the CLI never enters workspace or helper startup.
+mod pipe;
+mod resident;
+
+pub(super) use resident::Listener;
+use resident::Query;
 use std::{
     ffi::{OsStr, OsString},
     io::{self, Write},
@@ -6,7 +11,13 @@ use std::{
     process::ExitCode,
 };
 
-const COMMANDS: [&str; 3] = ["help", "version", "capabilities --json"];
+const COMMANDS: [&str; 5] = [
+    "help",
+    "version",
+    "capabilities --json",
+    "status --json",
+    "explain --pid <pid> --json",
+];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, PartialEq, Eq)]
@@ -14,6 +25,7 @@ enum Command {
     Help,
     Version,
     Capabilities,
+    Resident(Query),
     Invalid,
 }
 
@@ -29,6 +41,24 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Command> {
             (Some("version"), None) => Command::Version,
             (Some("capabilities"), Some(flag)) if flag == "--json" && args.next().is_none() => {
                 Command::Capabilities
+            }
+            (Some("status"), Some(flag)) if flag == "--json" && args.next().is_none() => {
+                Command::Resident(Query::Status)
+            }
+            (Some("explain"), Some(flag)) if flag == "--pid" => {
+                let pid = args.next().and_then(|value| {
+                    let raw = value.to_str()?;
+                    raw.bytes()
+                        .all(|b| b.is_ascii_digit())
+                        .then(|| raw.parse().ok())
+                        .flatten()
+                });
+                match (pid, args.next(), args.next()) {
+                    (Some(pid), Some(json), None) if json == "--json" => {
+                        Command::Resident(Query::Explain { pid })
+                    }
+                    _ => Command::Invalid,
+                }
             }
             _ => Command::Invalid,
         },
@@ -53,20 +83,27 @@ fn respond(command: Command, out: Option<impl Write>, mut err: impl Write) -> Ex
         let _ = writeln!(err, "invalid_input: use winderust.exe cli help");
         return ExitCode::from(2);
     }
-    if out.is_some_and(|mut out| write_reply(command, &mut out).is_ok()) {
-        return ExitCode::SUCCESS;
+    if let Some(mut out) = out {
+        match command {
+            Command::Resident(query) => {
+                return resident::query(query, &mut out, &mut err);
+            }
+            _ if write_reply(&command, &mut out).is_ok() => return ExitCode::SUCCESS,
+            _ => {}
+        }
     }
     let _ = writeln!(err, "output_failed: redirect stdout to a writable stream");
     ExitCode::from(7)
 }
 
-fn write_reply(command: Command, out: &mut impl Write) -> io::Result<()> {
+fn write_reply(command: &Command, out: &mut impl Write) -> io::Result<()> {
     match command {
         Command::Help => {
-            writeln!(out, "Winderust offline commands")?;
+            writeln!(out, "Winderust read-only commands")?;
             for usage in COMMANDS {
                 writeln!(out, "  winderust.exe cli {usage}")?;
             }
+            writeln!(out, "Status and explain require a running workspace started with --enable-read-only-cli at the same integrity level.")?;
         }
         Command::Version => writeln!(out, "Winderust {VERSION}")?,
         Command::Capabilities => {
@@ -76,12 +113,15 @@ fn write_reply(command: Command, out: &mut impl Write) -> io::Result<()> {
                 "version": VERSION,
                 "commands": COMMANDS,
                 "commands_per_invocation": 1,
-                "resident_queries": false,
+                "resident_queries": true,
+                "resident_opt_in": "--enable-read-only-cli",
+                "observed_claims": ["app_suspension", "adaptive_restraint"],
+                "max_restraint_rows": crate::runtime::automation::reports::MAX_RESTRAINT_ROWS,
                 "mutations": false,
             });
             writeln!(out, "{capabilities}")?;
         }
-        Command::Invalid => return Err(io::ErrorKind::InvalidInput.into()),
+        Command::Invalid | Command::Resident(_) => return Err(io::ErrorKind::InvalidInput.into()),
     }
     out.flush()
 }
@@ -97,6 +137,16 @@ mod tests {
 
     #[test]
     fn only_the_leading_cli_word_selects_offline_dispatch() {
+        assert_eq!(
+            request(&["cli", "status", "--json"]),
+            Some(Command::Resident(Query::Status))
+        );
+        assert_eq!(
+            request(&["cli", "explain", "--pid", "7", "--json"]),
+            Some(Command::Resident(Query::Explain {
+                pid: std::num::NonZeroU32::new(7).unwrap()
+            }))
+        );
         assert_eq!(request(&[]), None);
         assert_eq!(request(&["CLI"]), Some(Command::Invalid));
         assert_eq!(request(&["Cli", "version"]), Some(Command::Version));
@@ -121,7 +171,12 @@ mod tests {
         }
         for args in [
             &["cli"][..],
-            &["cli", "status", "--json"],
+            &["cli", "status"],
+            &["cli", "status", "--json", "extra"],
+            &["cli", "explain", "--pid", "0", "--json"],
+            &["cli", "explain", "--pid", "+7", "--json"],
+            &["cli", "explain", "--pid", "4294967296", "--json"],
+            &["cli", "explain", "--pid", "11", "--json", "extra"],
             &["cli", "capabilities"],
             &["cli", "capabilities", "--JSON"],
             &["cli", "version", ""],
@@ -137,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn replies_describe_only_the_available_offline_commands() {
+    fn offline_replies_describe_supported_commands_without_connecting() {
         let mut stderr = Vec::new();
         let mut reply = |args: &[&str]| {
             let mut out = Vec::new();
@@ -159,7 +214,8 @@ mod tests {
         assert_eq!(data["commands_per_invocation"], 1);
         assert_eq!(data["version"], VERSION);
         assert_eq!(data["commands"], serde_json::json!(COMMANDS));
-        assert_eq!(data["resident_queries"], false);
+        assert_eq!(data["resident_queries"], true);
+        assert_eq!(data["resident_opt_in"], "--enable-read-only-cli");
         assert_eq!(data["mutations"], false);
         assert!(stderr.is_empty());
     }

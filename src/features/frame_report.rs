@@ -1,6 +1,6 @@
 //! Each series owns one contiguous run. The display metric has a separate
 //! duration, but its continuity still depends on the present clock.
-use crate::metric_values::frame_report::{Series, Span, BUDGET_FPS};
+use crate::metric_values::frame_report::{Series, Span, BUDGET_FPS, TIMELINE_BARS};
 
 const MAX_SPANS: usize = 256;
 
@@ -74,6 +74,11 @@ impl Cadence {
 }
 
 fn summarize(start_ms: f64, end_ms: f64, ms: &mut [f64]) -> Span {
+    // Preserve isolated hitches before the percentile sort discards time order.
+    let peaks_ms = ms
+        .chunks(ms.len().div_ceil(TIMELINE_BARS))
+        .map(|group| group.iter().copied().fold(0.0, f64::max))
+        .collect();
     ms.sort_unstable_by(f64::total_cmp);
     let count = ms.len();
     let elapsed_ms = ms.iter().sum::<f64>();
@@ -85,6 +90,7 @@ fn summarize(start_ms: f64, end_ms: f64, ms: &mut [f64]) -> Span {
         })
     };
     Span {
+        peaks_ms,
         start_ms,
         end_ms,
         count,
