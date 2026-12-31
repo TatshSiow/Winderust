@@ -6,7 +6,7 @@ use rust_i18n::t;
 use crate::{
     process_values::instance_limits::{
         Incident, Installation, InstanceLimitsStatus, Notification, Preview, PreviewOutcome,
-        PreviewRequest, SampleCount, MAX_PREVIEW_SECONDS, MAX_SAMPLE_AGE,
+        PreviewRequest, SampleCount, DEFAULT_PREVIEW_SECONDS, MAX_PREVIEW_SECONDS, MAX_SAMPLE_AGE,
     },
     ui::widgets::table_settings_dialog,
 };
@@ -15,6 +15,7 @@ pub(super) const DIALOG: &str = "instance-limits-status";
 
 pub(super) struct PreviewEditor {
     fields: super::NumberFields,
+    override_grace: bool,
     seconds: u64,
     pub(super) rejected: bool,
 }
@@ -23,7 +24,8 @@ impl Default for PreviewEditor {
     fn default() -> Self {
         Self {
             fields: Default::default(),
-            seconds: 10,
+            override_grace: false,
+            seconds: DEFAULT_PREVIEW_SECONDS,
             rejected: false,
         }
     }
@@ -77,13 +79,19 @@ pub(super) fn dialog(
                 request = Some(PreviewRequest::Stop);
             }
         } else if allow_start {
-            editor.fields.uint(
-                ui,
-                ("instance_limits.preview_grace", None),
-                &mut editor.seconds,
-                1..=MAX_PREVIEW_SECONDS,
-                "s",
+            ui.checkbox(
+                &mut editor.override_grace,
+                t!("instance_limits.preview_override"),
             );
+            if editor.override_grace {
+                editor.fields.uint(
+                    ui,
+                    ("instance_limits.preview_grace", None),
+                    &mut editor.seconds,
+                    1..=MAX_PREVIEW_SECONDS,
+                    "s",
+                );
+            }
         }
         if editor.rejected {
             ui.text(t!("instance_limits.preview_rejected")).w_fill();
@@ -101,25 +109,12 @@ pub(super) fn dialog(
                 ui.column().w_fill().px(8).gap(2).children(|ui| {
                     row(ui, item);
                     if allow_start && can_select(item) {
-                        ui.key(("preview", &item.rule, &item.path, item.maximum), |ui| {
-                            let label = t!(
-                                "instance_limits.preview_path",
-                                path = item.path.as_deref().unwrap_or_default()
-                            );
-                            if ui
-                                .button(t!("instance_limits.start_preview"))
-                                .small()
-                                .outline()
-                                .aria_label(&label)
-                                .disabled(!editor.fields.0.is_empty())
-                                .clicked()
-                            {
-                                request = Some(PreviewRequest::Start {
-                                    row: index,
-                                    grace_seconds: editor.seconds,
-                                });
-                            }
-                        });
+                        if let Some(grace_seconds) = preview_button(ui, item, editor) {
+                            request = Some(PreviewRequest::Start {
+                                row: index,
+                                grace_seconds,
+                            });
+                        }
                     }
                 });
             });
@@ -141,6 +136,40 @@ pub(super) fn dialog(
 
 fn can_select(row: &Installation) -> bool {
     row.path.is_some() && matches!(row.count, SampleCount::Exact(1..))
+}
+
+fn preview_button(ui: &mut Ui<'_>, item: &Installation, editor: &PreviewEditor) -> Option<u64> {
+    let seconds = if editor.override_grace {
+        editor.fields.0.is_empty().then_some(editor.seconds)
+    } else {
+        Some(item.preview_grace_seconds)
+    }
+    .filter(|value| (1..=MAX_PREVIEW_SECONDS).contains(value));
+    let grace = match seconds {
+        Some(value) if editor.override_grace => {
+            t!("instance_limits.preview_custom_grace", seconds = value)
+        }
+        Some(value) => t!("instance_limits.preview_rule_grace", seconds = value),
+        None => t!("instance_limits.preview_invalid_grace"),
+    };
+    let identity = ("preview", &item.rule, &item.path, item.maximum, seconds);
+    ui.key(identity, |ui| {
+        ui.row().w_fill().items_center().gap(8).children(|ui| {
+            let clicked = ui
+                .button(t!("instance_limits.start_preview"))
+                .small()
+                .outline()
+                .aria_label(t!(
+                    "instance_limits.preview_path",
+                    path = item.path.as_deref().unwrap_or_default()
+                ))
+                .aria_description(&grace)
+                .disabled(seconds.is_none())
+                .clicked();
+            ui.text(&grace).text_sm().muted().truncate().tooltip(&grace);
+            seconds.filter(|_| clicked)
+        })
+    })
 }
 
 fn progress(ui: &mut Ui<'_>, preview: &Preview) {
@@ -246,6 +275,100 @@ mod tests {
     }
 
     #[test]
+    fn preview_uses_each_published_grace_unless_temporarily_overridden() {
+        use cpui::accesskit::{Action, ActionRequest, TreeId};
+
+        struct Dialog(PreviewEditor, InstanceLimitsStatus, Option<PreviewRequest>);
+        impl App for Dialog {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.open_dialog(DIALOG);
+                self.1.sampled_at = Some(Instant::now());
+                if let Some(request) = dialog(ui, Some(&self.1), &mut self.0) {
+                    assert!(self.2.replace(request).is_none());
+                }
+            }
+        }
+
+        crate::ui::test_both_languages(|language| {
+            let installation = |path: &str, preview_grace_seconds| Installation {
+                rule: path.into(),
+                path: Some(path.into()),
+                maximum: 1,
+                preview_grace_seconds,
+                count: SampleCount::Exact(2),
+                incident: Incident::Excess,
+                notification: Notification::Off,
+            };
+            let a = r"C:\Games\遊戲.exe";
+            let b = r"C:\Tools\worker.exe";
+            let status = InstanceLimitsStatus {
+                monitoring: true,
+                watcher_active: true,
+                rows: vec![
+                    installation(a, 25),
+                    installation(b, DEFAULT_PREVIEW_SECONDS),
+                ],
+                ..Default::default()
+            };
+            let mut test = Harness::with(
+                Setup::new().size(870, 800).fonts(cpui::FontSet::default()),
+                Dialog(PreviewEditor::default(), status, None),
+            );
+            test.ctx.set_locale(crate::ui::locale(language));
+            test.frame();
+            let select = |path: &str| t!("instance_limits.preview_path", path = path).into_owned();
+            let (first, second) = (select(a), select(b));
+            let queue = |test: &mut Harness<Dialog>, label: &str| {
+                let target_node = test.get(Role::Button, label).id;
+                assert!(test.ctx.accessibility_action(ActionRequest {
+                    action: Action::Click,
+                    target_tree: TreeId::ROOT,
+                    target_node,
+                    data: None,
+                }));
+            };
+            let start = |row, grace_seconds| Some(PreviewRequest::Start { row, grace_seconds });
+            for (row, label, seconds) in [(0, &first, 25), (1, &second, DEFAULT_PREVIEW_SECONDS)] {
+                let saved = t!("instance_limits.preview_rule_grace", seconds = seconds);
+                assert_eq!(
+                    test.get(Role::Button, label).node.description(),
+                    Some(saved.as_ref())
+                );
+                queue(&mut test, label);
+                test.frame();
+                assert_eq!(test.app.2.take(), start(row, seconds));
+            }
+
+            queue(&mut test, &first);
+            test.app.1.rows[0].preview_grace_seconds = 42;
+            test.frame();
+            assert_eq!(test.app.2, None, "queued action had a different grace");
+            let toggle = t!("instance_limits.preview_override");
+            test.click(Role::CheckBox, &toggle);
+            let field = format!("{} (s)", t!("instance_limits.preview_grace"));
+            test.click(Role::SpinButton, &field);
+            test.shortcut(cpui::Shortcut::command('a'));
+            test.type_text("7");
+            let custom = t!("instance_limits.preview_custom_grace", seconds = 7);
+            assert_eq!(
+                test.get(Role::Button, &second).node.description(),
+                Some(custom.as_ref())
+            );
+            queue(&mut test, &first);
+            test.frame();
+            assert_eq!(test.app.2.take(), start(0, 7));
+            test.click(Role::SpinButton, &field);
+            test.shortcut(cpui::Shortcut::command('a'));
+            test.key(cpui::Key::Backspace);
+            assert!(test.get(Role::Button, &first).node.is_disabled());
+            test.click(Role::CheckBox, &toggle);
+            queue(&mut test, &first);
+            test.frame();
+            assert_eq!(test.app.2.take(), start(0, 42));
+        });
+    }
+
+    #[test]
     fn instance_limits_status_is_read_only_and_loses_stale_rows_in_both_languages() {
         crate::ui::test_both_languages(|language| {
             let path = r"C:\Games\遊戲.exe";
@@ -257,6 +380,7 @@ mod tests {
                     rule: "*.exe".into(),
                     path: Some(path.into()),
                     maximum: 2,
+                    preview_grace_seconds: DEFAULT_PREVIEW_SECONDS,
                     count: SampleCount::AtLeast(3),
                     incident: Incident::Excess,
                     notification: Notification::Failed,
@@ -294,6 +418,8 @@ mod tests {
             test.app.2.sampled_at = Some(Instant::now());
             test.frame();
             test.get(Role::Button, &select);
+            test.click(Role::CheckBox, &t!("instance_limits.preview_override"));
+            assert!(test.app.0.limits_preview.override_grace);
             let result = t!("instance_limits.preview_pid", pid = 45);
             test.app.2.preview = Some(std::sync::Arc::new(Preview {
                 target: std::sync::Arc::new(
@@ -301,7 +427,7 @@ mod tests {
                         rule: "*.exe".into(),
                         path: path.into(),
                         maximum: 2,
-                        grace_seconds: 10,
+                        grace_seconds: DEFAULT_PREVIEW_SECONDS,
                     },
                 ),
                 history: None,
@@ -320,6 +446,7 @@ mod tests {
             test.click(Role::Button, &t!("common.close"));
             test.frame();
             assert!(!test.app.0.viewing_limits);
+            assert!(!test.app.0.limits_preview.override_grace);
             assert!(!test.app.1.has_unsaved_changes());
         });
     }

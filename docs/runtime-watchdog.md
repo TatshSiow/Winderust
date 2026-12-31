@@ -117,9 +117,12 @@
 
 ### Instance Limits preview
 
-- In Status, **Preview only** selects one installation of a saved rule for this dialog. Grace ranges from
-  1 to 3,600 seconds and starts with the next complete qualifying sample. Neither editing grace nor starting
-  or stopping the simulation saves settings, resets an incident, requests a scan or changes notification timing.
+- Each rule stores `preview_grace_seconds` from 1 through 3,600, defaulting to 10. Changing only the
+  duration does not reset an incident or change notification timing. The usual settings revision check
+  still ends an active simulation on Save.
+- In Status, **Preview only** selects one installation. The duration comes from the accepted sample
+  unless **Override saved grace for this dialog** is on. Grace starts at the next complete qualifying
+  sample. Starting, stopping and overriding in Status neither save settings nor request a scan.
 - The existing count pass supplies up to 128 exact PID and creation-time pairs for that path. Control releases
   handles as usual. [Preview policy](../src/features/watchdog/instance_limits/preview.rs) requires an exact count
   above the limit, identical membership and a unique newest member. Incomplete or ambiguous evidence, a path

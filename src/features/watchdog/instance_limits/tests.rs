@@ -46,6 +46,65 @@ fn manager() -> InstanceLimitsPolicy {
 }
 
 #[test]
+fn preview_grace_edits_follow_accepted_rows_without_restarting_incidents() {
+    use InstanceLimitsEvent::{Excess, Notify, Recovered};
+
+    let mut policy = manager();
+    let mut settings = Settings {
+        instance_limits: policy.settings.clone(),
+        ..Settings::default()
+    };
+    let start = Instant::now();
+    let mut transitions = Vec::new();
+    for (second, count, grace, incident) in [
+        (0, 2, 30, Incident::Qualifying),
+        (1, 2, 40, Incident::Excess),
+        (2, 2, 50, Incident::Excess),
+        (3, 1, 60, Incident::Recovering),
+        (4, 1, 70, Incident::Recovered),
+    ] {
+        let mut updated = settings.clone();
+        updated.instance_limits.rules[0].preview_grace_seconds = grace;
+        let mut resets = PendingResets::default();
+        resets.record(&settings, &updated, &TestIdentity);
+        assert!(!resets.invalidates_sample());
+        policy.apply_settings(&updated, &resets);
+        settings = updated;
+
+        let counts = [project_counts(
+            &settings.instance_limits.rules[0].selector,
+            CountObservation::Complete(count),
+            std::iter::empty(),
+            &TestIdentity,
+        )];
+        let mut status = InstanceLimitsStatus::default();
+        let resolved = policy.resolve_counts(&counts, &TestIdentity);
+        let events = policy.commit_counts(
+            resolved,
+            start + Duration::from_secs(second),
+            true,
+            Some(&mut status),
+        );
+        let row = &status.rows[0];
+        assert_eq!(row.preview_grace_seconds, grace);
+        assert_eq!(row.incident, incident);
+        if second > 1 {
+            assert_eq!(row.notification, Notification::Accepted);
+        }
+        for event in events {
+            if event.event == Notify(0) {
+                policy.record_delivery(0, &event.path, true);
+            }
+            transitions.push((second, event.event));
+        }
+    }
+    assert_eq!(
+        transitions,
+        [(1, Excess(0)), (1, Notify(0)), (4, Recovered(0))]
+    );
+}
+
+#[test]
 fn instance_limits_status_keeps_installations_and_qualification_independent() {
     let mut policy = InstanceLimitsPolicy::default();
     policy.sync(
