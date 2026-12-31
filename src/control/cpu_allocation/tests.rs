@@ -1,4 +1,4 @@
-use crate::cpu_topology::{test_selection, test_topology};
+use crate::cpu_topology::{test_multi_group_topology, test_selection, test_topology};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, VecDeque},
@@ -369,30 +369,9 @@ fn coordinator() -> CpuAllocationCoordinator<FakePlatform> {
     CpuAllocationCoordinator::with_platform(platform)
 }
 
-fn multi_group_topology() -> CpuTopology {
-    use crate::cpu_topology::{LogicalProcessor, ProcessorGroup};
-
-    let original = test_topology();
-    let mut processors = original.processors().to_vec();
-    for number in [0, 63] {
-        let id = ProcessorId { group: 1, number };
-        processors.push(LogicalProcessor {
-            id,
-            core: id,
-            efficiency_class: 0,
-        });
-    }
-    let mut groups = original.groups().to_vec();
-    groups.push(ProcessorGroup {
-        number: 1,
-        active_mask: 1 | (1_u64 << 63),
-    });
-    CpuTopology::new(processors, groups, Vec::new(), Vec::new()).unwrap()
-}
-
 #[test]
 fn multi_group_soft_selection_hands_off_and_restores_exact_baselines() {
-    let topology = multi_group_topology();
+    let topology = test_multi_group_topology();
     let members = vec![
         ProcessorId {
             group: 0,
@@ -427,17 +406,19 @@ fn multi_group_soft_selection_hands_off_and_restores_exact_baselines() {
         ]);
         state.reject_group_zero_affinity = true;
     }
+    let last = members[2];
+    let soft = claim(
+        ControlOwner::CpuSetsSoft,
+        CpuAllocationRequest::SoftCpuSets {
+            selection: CpuSelection::bind(&topology, members).unwrap(),
+        },
+        7,
+    );
     coordinator
         .apply_policy_claim(
             &mut CpuSetInventory::default(),
             Ok(&topology),
-            claim(
-                ControlOwner::CpuSetsSoft,
-                CpuAllocationRequest::SoftCpuSets {
-                    selection: CpuSelection::bind(&topology, members).unwrap(),
-                },
-                7,
-            ),
+            soft.clone(),
             true,
         )
         .unwrap();
@@ -447,6 +428,30 @@ fn multi_group_soft_selection_hands_off_and_restores_exact_baselines() {
         coordinator.policy_managed_process_count(ControlOwner::CpuSetsSoft),
         1
     );
+
+    // A new pass must resolve the same processors again, even with an unchanged topology.
+    {
+        let mut state = coordinator.platform.state.borrow_mut();
+        state.cpu_set_entries.as_mut().unwrap()[0] = CpuSetRecord::Allocated {
+            processor: last,
+            id: 1963,
+        };
+        state.events.clear();
+    }
+    coordinator
+        .apply_policy_claim(&mut CpuSetInventory::default(), Ok(&topology), soft, true)
+        .unwrap();
+    assert_eq!(process_state(&coordinator).cpu_sets, vec![100, 900, 1963]);
+    assert_eq!(
+        coordinator.platform.state.borrow().events,
+        [
+            "cpu-set-inventory",
+            "begin-cpu-sets:[100, 900, 963]->[100, 900, 1963]",
+            "apply-cpu-sets:[100, 900, 1963]",
+            "commit",
+        ]
+    );
+
     assert_eq!(
         coordinator
             .apply_policy_claim(
@@ -496,7 +501,7 @@ fn multi_group_soft_selection_hands_off_and_restores_exact_baselines() {
 
 #[test]
 fn missing_group_mapping_does_not_release_or_partially_apply_existing_allocation() {
-    let topology = multi_group_topology();
+    let topology = test_multi_group_topology();
     let mut coordinator = coordinator();
     coordinator
         .apply_policy_claim(
