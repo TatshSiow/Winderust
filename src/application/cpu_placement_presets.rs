@@ -129,7 +129,13 @@ pub(crate) fn cache_presets(
         .collect()
 }
 
-pub(crate) fn saved_selection_error(error: SavedSelectionError) -> String {
+/// Explain a rejected selection without replacing its signature or projecting away members.
+pub(crate) fn saved_selection_error(
+    error: SavedSelectionError,
+    selection: &CpuSelection,
+    topology: &CpuTopology,
+    group_zero_only: bool,
+) -> String {
     let key = match error {
         SavedSelectionError::MissingTopology => "cpu_allocation.selection_missing_topology",
         SavedSelectionError::TopologyChanged => "cpu_allocation.selection_topology_changed",
@@ -144,15 +150,42 @@ pub(crate) fn saved_selection_error(error: SavedSelectionError) -> String {
             SelectionError::Duplicate | SelectionError::InvalidNumber,
         ) => "cpu_allocation.selection_invalid",
     };
-    t!("cpu_allocation.selection_needs_review", reason = t!(key)).to_string()
+    let mut message = t!("cpu_allocation.selection_needs_review", reason = t!(key)).into_owned();
+    // Resolution stops at signature drift. Still identify each affected member for review.
+    let mut missing = Vec::new();
+    let mut unsupported = Vec::new();
+    for id in selection.processors() {
+        if topology
+            .processors()
+            .binary_search_by_key(id, |cpu| cpu.id)
+            .is_err()
+        {
+            missing.push(*id);
+        } else if group_zero_only && id.group != 0 {
+            unsupported.push(*id);
+        }
+    }
+    for (members, key) in [
+        (missing, "cpu_allocation.missing_members"),
+        (unsupported, "cpu_allocation.outside_group_zero"),
+    ] {
+        if !members.is_empty() {
+            message.push('\n');
+            message.push_str(&t!(key, processors = processor_list(&members)));
+        }
+    }
+    message
 }
 
 pub(crate) fn selection_text(selection: &CpuSelection) -> String {
     if selection.is_empty() {
         return t!("cpu_allocation.no_logical_cpus").to_string();
     }
-    selection
-        .processors()
+    processor_list(selection.processors())
+}
+
+fn processor_list(processors: &[ProcessorId]) -> String {
+    processors
         .iter()
         .map(|id| format!("G{}:CPU {}", id.group, id.number))
         .collect::<Vec<_>>()

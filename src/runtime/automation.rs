@@ -573,6 +573,8 @@ pub struct RuntimeStatusSnapshot {
     pub generation: u64,
     pub worker_error: Option<String>,
     pub feature_status: Arc<RuntimeFeatureStatus>,
+    pub(crate) instance_limits:
+        Option<Arc<crate::process_values::instance_limits::InstanceLimitsStatus>>,
     pub(crate) power_plan_status: Arc<PowerPlanStatus>,
     pub(crate) power_plan_rule_context: Option<PowerPlanRuleContext>,
     pub action_log_entries: Arc<[ActionLogEntry]>,
@@ -953,6 +955,7 @@ impl RuntimeHandle {
                         .record(&state.settings, &settings.value);
                 }
                 state.settings = Arc::clone(&settings.value);
+                instance_limits::invalidate_view(&self.shared, state);
                 state.runtime_revision = settings.runtime_revision;
                 state.pending_events.settings_changed = true;
                 state.change_generation = state.change_generation.wrapping_add(1);
@@ -1717,6 +1720,7 @@ impl Drop for AutomationWorkerExitGuard<'_> {
         }
         let exited_while_accepting_work = state.worker_accepting_work;
         state.worker_accepting_work = false;
+        instance_limits::invalidate_view(self.shared, &mut state);
         let balancing_cleared = instance_balancing::clear_rule_status(&mut state);
         let temporary_cleared = state
             .status

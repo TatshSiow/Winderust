@@ -329,20 +329,20 @@ fn processor_picker_view(
     layout: ProcessorPickerLayout,
 ) -> bool {
     let Some(topology) = topology else {
-        ui.text(t!(
-            "cpu_allocation.topology_unavailable",
-            error = t!("cpu_allocation.selection_unavailable")
-        ));
+        ui.text(t!("cpu_allocation.layout_unknown")).w_fill();
+        ui.text(selection_text(selection)).w_fill().muted();
         return false;
     };
     let preset_editor = matches!(layout, ProcessorPickerLayout::Preset);
     let validation = verify_selection(selection, topology, hard);
     if !preset_editor || validation.is_err() {
-        ui.text(selection_text(selection)).muted();
+        ui.text(selection_text(selection)).w_fill().muted();
     }
     let mut changed = false;
     if let Err(error) = validation {
-        ui.text(saved_selection_error(error)).w_fill().muted();
+        ui.text(saved_selection_error(error, selection, topology, hard))
+            .w_fill()
+            .muted();
         if let Some(reviewed) = selection
             .rebind(topology)
             .ok()
@@ -374,7 +374,7 @@ fn processor_picker_view(
                     ui.text(format!(
                         "{} · {}",
                         preset.name,
-                        saved_selection_error(error)
+                        saved_selection_error(error, &preset.selection, topology, hard)
                     ))
                     .w_fill()
                     .muted();
