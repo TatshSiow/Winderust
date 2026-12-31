@@ -45,6 +45,17 @@ cannot prove creation time, event loss or comparable workloads.
   1,000 by the mean of the slowest 1% or 0.1% of intervals, rounding the count
   up. These require 100 and 1,000 samples respectively. Long frames strictly
   exceed the selected budget of 1,000 divided by target FPS in milliseconds.
+- **Pin as baseline** keeps one span summary and its source in memory until cleared or exit.
+  Each successful import gets its own number, even for the same filename. Choose a
+  second span or import another CSV, then select **Compare selected spans**. Check
+  both PIDs, swap chains and workloads. Winderust cannot establish that separate
+  captures represent the same process lifetime or workload.
+- Use the same cadence, application name and presentation runtime. Two unlabeled
+  spans compare mixed cadence only. Different label coverage or unknown identity
+  permits side-by-side values only. Change is selected minus baseline. Relative
+  change divides that difference by the baseline and is unavailable at zero.
+  Compare the share above the same budget in percentage points. Missing lows
+  stay unavailable. No baseline or frame data goes into settings or Action Log.
 - Only an explicit file choice starts one read job. Cancel, close or a failed
   import preserves the previous report. The importer rejects files above 128 MiB,
   lines above 64 KiB, more than 250,001 data rows, 128 streams or 256 spans per
@@ -67,6 +78,9 @@ cannot prove creation time, event loss or comparable workloads.
 - Adaptive Engine pins enable and preset together above collapsible tuning unless height requires scrolling. Stage
   Balanced on first enable with factory tuning. Warn if enabled without policies. Exclusions contains service hosts
   and app rules.
+- [Game profiles](adaptive-engine-implementation.md#game-workload-profiles) keeps exact executable rules per
+  power source. Stage activation, path and both thresholds independently of presets. In the editor, show
+  base and conditional thresholds for the selected source and explain inactive overrides.
 - Use Presets for practical previews and Status for diagnostics. Add preset copies selected-source tuning into a
   separate draft. Focus the name and group options including Exclude service hosts under Adjust CPU tuning.
   Save/Discard applies to the selected source.
@@ -217,6 +231,8 @@ help beside navigation. Omit power selectors for shared settings.
   help inline. Status opens a read-only view of the last accepted sample. Show each rule and verified installation,
   user/session scope, limit, count or lower bound, age, watcher coverage, qualification and notification outcome.
   Label historical paths and stale samples. Keep incidents and notification outcomes in the Action Log.
+  Set a preview grace period in seconds and choose **Preview only** for one verified installation of a saved rule.
+  The simulation is off by default. Stop preview or close Status to discard it. It never edits the rule.
 
 ### Resource Thresholds
 

@@ -174,6 +174,14 @@ mod tests {
     #[test]
     fn process_presets_leave_live_processor_power_unchanged() {
         let mut settings = Settings::default();
+        let game = crate::config::AdaptiveGameProfile {
+            enabled: true,
+            name: "Game".into(),
+            executable_path: r"C:\Games\play.exe".into(),
+            background_app_cpu_threshold_percent: 25,
+            cpu_recovery_threshold_percent: 10,
+        };
+        settings.adaptive_game_profiles.push(game.clone());
         settings.adaptive_engine.enabled = true;
         settings.adaptive_engine.adaptive_processor_power_enabled = true;
         settings
@@ -192,6 +200,7 @@ mod tests {
         for built_in in BuiltInAdaptiveEnginePreset::ALL {
             apply_built_in_adaptive_engine_preset(&mut settings, built_in);
             assert_eq!(settings.adaptive_engine, before);
+            assert_eq!(settings.adaptive_game_profiles, std::slice::from_ref(&game));
         }
         let mut source = Settings::default();
         source.adaptive_engine.base_processor_policy.performance_min = 7;
@@ -200,6 +209,7 @@ mod tests {
             capture_adaptive_engine_preset(&source.adaptive_engine_process, "Saved".into());
         apply_adaptive_engine_preset(&mut settings, &custom);
         assert_eq!(settings.adaptive_engine, before);
+        assert_eq!(settings.adaptive_game_profiles, [game]);
         assert_eq!(settings.adaptive_engine_process.reaction_time_ms, 1700);
     }
 

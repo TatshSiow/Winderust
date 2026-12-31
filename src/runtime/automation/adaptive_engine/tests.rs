@@ -193,7 +193,12 @@ fn missing_placement_selection_cancels_the_hold_before_preflight() {
         .get_mut(&42)
         .unwrap()
         .pressure_restraint;
-    assert!(!episode.qualifies(&samples.settings, samples.started_at, 1000));
+    assert!(!episode.qualifies(
+        &samples.settings,
+        (&samples.settings).into(),
+        samples.started_at,
+        1000
+    ));
     episode.mark_selected(samples.started_at);
     let candidate = ProcessControlTarget::automatic(
         42,
@@ -223,6 +228,315 @@ fn missing_placement_selection_cancels_the_hold_before_preflight() {
     assert_eq!(failures.count, 0);
     let episode = &samples.manager.tracked_processes[&42].pressure_restraint;
     assert_eq!(episode, &PressureRestraintEpisode::default());
+}
+
+fn game_pressure_replay(
+    profiles: &[AdaptiveGameProfile],
+) -> impl FnMut(u64, CycleObservations) -> (bool, bool, Option<u16>, bool) + '_ {
+    let settings = AdaptiveEngineProcessSettings {
+        cpu_pressure_restraint_enabled: true,
+        pressure_source: AdaptivePressureSource::System,
+        // Inspect qualification without ever admitting a restraint.
+        restraint_trigger_time_ms: 60_000,
+        ..Default::default()
+    };
+    let mut manager = AdaptiveEngineProcessManager::default();
+    let mut allocation = CpuAllocationCoordinator::default();
+    let mut priority = PriorityEfficiencyController::default();
+    let mut log = ActionLog::default();
+    let start = Instant::now();
+    move |second, mut observations: CycleObservations| {
+        let mut sampled = false;
+        let status = manager
+            .update_with_activity(
+                AdaptiveEngineProcessUpdate {
+                    settings: &settings,
+                    game_profiles: profiles,
+                    process_guard: &Default::default(),
+                    automation_enabled: true,
+                    allow_cross_session_process_control: true,
+                    foreground_process_id: observations.foreground_process_id(),
+                    total_cpu_usage_percent: Some(90.0),
+                    user_idle_for: None,
+                    running_app: None,
+                    explicit_cpu_allocation_rules: &[],
+                    observations: &mut observations,
+                },
+                &mut allocation,
+                &mut priority,
+                &mut log,
+                |pid| {
+                    assert_eq!(pid, 43);
+                    sampled = true;
+                    Some((
+                        ProcessCpuSample {
+                            cpu_time_100ns: second * 2_000_000,
+                            sampled_at: start + Duration::from_secs(second),
+                        },
+                        43,
+                    ))
+                },
+                || Ok(BTreeSet::new()),
+            )
+            .unwrap();
+        assert_eq!((status.adjusted_processes, status.failed_processes), (0, 0));
+        assert_eq!(sampled, !status.observation_paused);
+        assert_eq!(settings.background_app_cpu_threshold_percent, 30);
+        assert_eq!(
+            status.game_match,
+            manager.previous_game.map(GameWorkload::status)
+        );
+        if let Some((pid, _, _)) = status.game_match {
+            assert_eq!(Some(pid), observations.foreground_process_id());
+        }
+        let worker = manager.tracked_processes.get(&43);
+        (
+            status.observation_paused,
+            manager.previous_game.is_some(),
+            worker.and_then(|p| p.last_usage_tenths),
+            worker.is_some_and(|p| p.active_since.is_some()),
+        )
+    }
+}
+
+#[test]
+fn game_profile_checks_the_live_windows_image_and_generation_before_sampling() {
+    use crate::foreground::{active_window::process_from_id, process_list::process_cpu_times};
+
+    // Only identity is native. Supply focus, session and pressure so this runs in
+    // session-zero CI without touching the desktop or qualifying a real target.
+    let pid = std::process::id();
+    let image = process_from_id(pid).unwrap();
+    let (created, _) = process_cpu_times(pid).unwrap();
+    let profiles = [AdaptiveGameProfile {
+        name: "Replay".into(),
+        enabled: true,
+        executable_path: image.executable_path.to_str().unwrap().into(),
+        background_app_cpu_threshold_percent: 15,
+        cpu_recovery_threshold_percent: 5,
+    }];
+    let mut replay = game_pressure_replay(&profiles);
+    let mut pass = |second, generation, cached: &Path| {
+        let foreground = ProcessInfo {
+            name: image.name.clone(),
+            creation_time: Some(generation),
+            image_path: Some(cached.to_owned()),
+            ..observed_process(pid)
+        };
+        let observations =
+            CycleObservations::with_processes(vec![foreground, observed_process(43)])
+                .with_foreground_source(|| Some(std::process::id()))
+                .with_session_source(|| Some(1))
+                .with_visible_windows(BTreeSet::new());
+        replay(second, observations)
+    };
+    let other = image
+        .executable_path
+        .with_file_name("other")
+        .join(&image.name);
+    let fresh = (false, true, None, false);
+    let hot = (false, true, Some(200), true);
+    // The live image wins over a different installation with the same name.
+    assert_eq!(pass(0, created, &other), fresh);
+    assert_eq!(pass(1, created, &other), hot);
+    // A matching cached path must never rescue a stale generation.
+    assert_eq!(
+        pass(2, created + 1, &image.executable_path),
+        (true, false, None, false)
+    );
+    assert_eq!(pass(3, created, &other), fresh);
+    assert_eq!(pass(4, created, &other), hot);
+}
+
+#[test]
+fn game_profile_rechecks_the_foreground_generation_and_restarts_background_sampling() {
+    fn catalog() -> Result<Vec<ProcessInfo>, String> {
+        Ok(vec![observed_process(42), observed_process(43)])
+    }
+    let game = AdaptiveGameProfile {
+        name: "Game".into(),
+        enabled: true,
+        executable_path: r"C:\Apps\42.exe".into(),
+        background_app_cpu_threshold_percent: 15,
+        cpu_recovery_threshold_percent: 5,
+    };
+    let profiles = [
+        AdaptiveGameProfile {
+            name: "Other".into(),
+            executable_path: r"C:\Games\42.exe".into(),
+            background_app_cpu_threshold_percent: 25,
+            ..game.clone()
+        },
+        game,
+    ];
+    let mut replay = game_pressure_replay(&profiles);
+    let mut pass = |second,
+                    rows: fn() -> Result<Vec<ProcessInfo>, String>,
+                    path: fn(&ProcessInfo) -> Option<PathBuf>| {
+        let observations = CycleObservations::with_sources(ObservationSources {
+            process_entries: rows,
+            process_metadata: |_, _| {},
+            observed_process_executable_path: path,
+            current_session_id: || Some(1),
+            foreground_process_id: || Some(42),
+            visible_window_process_ids: || Some(BTreeSet::new()),
+            ..Default::default()
+        });
+        replay(second, observations)
+    };
+    let matched = |p: &ProcessInfo| p.image_path.clone();
+    let other = |_: &ProcessInfo| Some(PathBuf::from(r"C:\Games\42.exe"));
+    let mismatch = |_: &ProcessInfo| Some(PathBuf::from(r"C:\Other\42.exe"));
+    let replaced = || {
+        Ok(vec![
+            ProcessInfo {
+                creation_time: Some(142),
+                ..observed_process(42)
+            },
+            observed_process(43),
+        ])
+    };
+    let unavailable = (true, false, None, false);
+    let new_game = (false, true, None, false);
+    let hot_game = (false, true, Some(200), true);
+    assert_eq!(pass(0, catalog, matched), new_game);
+    assert_eq!(pass(1, catalog, matched), hot_game);
+    assert_eq!(pass(2, catalog, |_| None), unavailable);
+    assert_eq!(pass(3, catalog, matched), new_game);
+    assert_eq!(pass(4, catalog, matched), hot_game);
+    assert_eq!(pass(5, replaced, matched), new_game);
+    assert_eq!(pass(6, replaced, matched), hot_game);
+    let other_catalog = || {
+        Ok(vec![
+            ProcessInfo {
+                creation_time: Some(242),
+                image_path: Some(PathBuf::from(r"C:\Games\42.exe")),
+                ..observed_process(42)
+            },
+            observed_process(43),
+        ])
+    };
+    assert_eq!(pass(7, other_catalog, other), new_game);
+    assert_eq!(
+        pass(8, other_catalog, other),
+        (false, true, Some(200), false)
+    );
+    assert_eq!(pass(9, replaced, mismatch), (false, false, None, false));
+    assert_eq!(
+        pass(10, replaced, mismatch),
+        (false, false, Some(200), false)
+    );
+}
+
+#[test]
+fn game_profile_transitions_keep_a_verified_priority_only_hold_until_its_original_cap() {
+    use crate::control::priority_efficiency::EfficiencyVerificationFixture;
+    use ProcessPropertyApplyOutcome::{Applied, Unchanged};
+
+    let settings = AdaptiveEngineProcessSettings {
+        cpu_pressure_restraint_enabled: true,
+        restraint_trigger_time_ms: 500,
+        minimum_restraint_time_ms: 2_000,
+        maximum_restraint_time_ms: 3_000,
+        cpu_recovery_time_seconds: 0,
+        ..Default::default()
+    };
+    let foreground = observed_process(42);
+    let game = game_workload(
+        &settings,
+        &[AdaptiveGameProfile {
+            enabled: true,
+            name: "Game".into(),
+            executable_path: r"C:\Apps\42.exe".into(),
+            background_app_cpu_threshold_percent: 20,
+            cpu_recovery_threshold_percent: 5,
+        }],
+        || Some(&foreground),
+        1,
+        &crate::config::TestIdentity,
+        |row| row.image_path.clone(),
+    )
+    .unwrap();
+    assert!(game.is_some());
+
+    let mut manager = AdaptiveEngineProcessManager::default();
+    let mut fixture = EfficiencyVerificationFixture::new(7, 0, false);
+    let controller = fixture.controller();
+    let path = r"C:\Apps\app7.exe";
+    let claim = PriorityClassClaim {
+        target: ProcessControlTarget::automatic(7, "app7.exe".into(), path.into(), 1),
+        owner: ControlOwner::AdaptiveEngine,
+        priority: PriorityClassValue::BelowNormal,
+        preservation: PriorityClassPreservation::OnlyNormal,
+    };
+    let start = Instant::now();
+    // Cold CPU on entry and exit must keep the minimum hold. Heat at the cap
+    // cannot extend it, even if the workload changes on that very sample.
+    for (ms, cpu_time_100ns, active, expected) in [
+        (0, 0, None, None),
+        (500, 4_000_000, None, None),
+        (1_000, 8_000_000, None, Some(Applied)),
+        (1_500, 8_000_000, game, Some(Unchanged)),
+        (2_000, 8_000_000, None, Some(Unchanged)),
+        (2_999, 8_000_000, game, Some(Unchanged)),
+        (3_999, 17_000_000, None, Some(Unchanged)),
+        (4_000, 17_010_000, game, None),
+    ] {
+        let now = start + Duration::from_millis(ms);
+        let thresholds = active.map_or_else(|| (&settings).into(), |g| g.thresholds);
+        refresh_allocation_settings(
+            &mut manager.allocation_settings,
+            &mut manager.tracked_processes,
+            &settings,
+            false,
+            manager.previous_game,
+            active,
+        );
+        manager.previous_game = active;
+        let _ = manager.update_adaptive_engine_process_sample(
+            7,
+            path,
+            &settings,
+            thresholds,
+            AdaptiveEngineProcessTier::Background,
+            Some((
+                ProcessCpuSample {
+                    sampled_at: now,
+                    cpu_time_100ns,
+                },
+                1,
+            )),
+        );
+        let state = manager.tracked_processes.get_mut(&7).unwrap();
+        assert!(!state.selected, "no independent placement");
+        let episode = &mut state.pressure_restraint;
+        let qualified = state
+            .last_usage_tenths
+            .is_some_and(|usage| episode.qualifies(&settings, thresholds, now, usage));
+        assert_eq!(qualified, expected.is_some(), "{ms} ms");
+        if let Some(outcome) = expected {
+            assert!(controller
+                .can_apply_adaptive_restraint(&claim.target, true, Some(claim.priority), true)
+                .unwrap());
+            assert_eq!(
+                controller
+                    .apply_priority_claim(claim.clone(), true)
+                    .unwrap(),
+                outcome
+            );
+            episode.mark_selected(now);
+            assert!(controller
+                .adaptive_restraint_processes()
+                .any(|(process, state)| {
+                    process.key() == claim.target.key() && state == AdaptiveRestraintState::Verified
+                }));
+        } else {
+            let released = controller.release_all_priority_policy(ControlOwner::AdaptiveEngine);
+            assert_eq!(released.restored_processes, usize::from(ms == 4_000));
+            assert!(released.failures.is_empty());
+        }
+    }
+    assert!(!controller.has_adaptive_restraint_claims());
 }
 
 #[test]
@@ -282,6 +596,7 @@ fn sampling_forgets_excluded_visible_and_reused_processes() {
         manager.sample_candidates(
             CandidateRules {
                 settings,
+                thresholds: settings.into(),
                 process_guard: &ProcessGuardSettings::default(),
                 explicit_cpu_allocation_rules: &[],
                 exact_paths_required: !settings.custom_rules.is_empty(),
@@ -697,6 +1012,7 @@ fn background_placement_uses_current_sample_identity_and_preserves_cooldown() {
     let plan = |process: &ProcessInfo, tracked: &mut BTreeMap<_, _>, candidate| {
         plan_background_placement(
             &samples.settings,
+            (&samples.settings).into(),
             vec![candidate],
             &BTreeMap::from([(process.id, (process, samples.tier))]),
             tracked,
@@ -753,6 +1069,7 @@ fn zone_competition_needs_fresh_samples_under_the_active_power_profile() {
         process.creation_time = Some(samples.creation_time);
         let placement = plan_background_placement(
             &samples.settings,
+            (&samples.settings).into(),
             vec![candidate],
             &BTreeMap::from([(42, (&process, samples.tier))]),
             &mut samples.manager.tracked_processes,
@@ -966,6 +1283,7 @@ impl AdaptiveCpuObservations {
             42,
             self.path,
             &self.settings,
+            (&self.settings).into(),
             self.tier,
             sample,
         )?;
@@ -1015,6 +1333,7 @@ fn reset_pressure_observations_requires_fresh_cpu_intervals() {
 
     let paused = observations.manager.update(
         AdaptiveEngineProcessUpdate {
+            game_profiles: &[],
             settings: &observations.settings,
             process_guard: &Default::default(),
             automation_enabled: true,
@@ -1022,7 +1341,7 @@ fn reset_pressure_observations_requires_fresh_cpu_intervals() {
             foreground_process_id: Some(21),
             total_cpu_usage_percent: Some(100.0),
             user_idle_for: None,
-            running_app: &RunningAppSelection::Unknown,
+            running_app: Some(&RunningAppSelection::Unknown),
             explicit_cpu_allocation_rules: &[],
             observations: &mut CycleObservations::default()
                 .with_session_source(|| panic!("selection is still unknown")),
@@ -1320,8 +1639,13 @@ fn adaptive_engine_source_wait_clears_qualification_and_rearms_after_update() {
     };
     let now = Instant::now();
     let mut episode = PressureRestraintEpisode::default();
-    assert!(!episode.qualifies(&settings, now, 950));
-    assert!(episode.qualifies(&settings, now + Duration::from_millis(250), 950));
+    assert!(!episode.qualifies(&settings, (&settings).into(), now, 950));
+    assert!(episode.qualifies(
+        &settings,
+        (&settings).into(),
+        now + Duration::from_millis(250),
+        950
+    ));
     manager.tracked_processes.insert(
         42,
         TrackedProcess {
@@ -1348,6 +1672,7 @@ fn adaptive_engine_source_wait_clears_qualification_and_rearms_after_update() {
     );
     let confirmed = manager.update(
         AdaptiveEngineProcessUpdate {
+            game_profiles: &[],
             process_guard: &Default::default(),
             settings: &settings,
             automation_enabled: false,
@@ -1355,7 +1680,7 @@ fn adaptive_engine_source_wait_clears_qualification_and_rearms_after_update() {
             foreground_process_id: None,
             total_cpu_usage_percent: None,
             user_idle_for: None,
-            running_app: &RunningAppSelection::NoMatch,
+            running_app: None,
             explicit_cpu_allocation_rules: &[],
             observations: &mut CycleObservations::default(),
         },
@@ -1368,6 +1693,7 @@ fn adaptive_engine_source_wait_clears_qualification_and_rearms_after_update() {
     assert!(manager.source_release.is_none());
     assert!(!PressureRestraintEpisode::default().qualifies(
         &settings,
+        (&settings).into(),
         now + Duration::from_secs(1),
         950,
     ));
@@ -1523,6 +1849,7 @@ fn native_pressure_restraint_idle_restores_priority() -> Result<(), String> {
         let mut manager = AdaptiveEngineProcessManager::default();
         let snapshot = manager.update(
             AdaptiveEngineProcessUpdate {
+                game_profiles: &[],
                 process_guard: &Default::default(),
                 settings: &settings,
                 automation_enabled: true,
@@ -1530,7 +1857,7 @@ fn native_pressure_restraint_idle_restores_priority() -> Result<(), String> {
                 foreground_process_id: foreground_id,
                 total_cpu_usage_percent: Some(100.0),
                 user_idle_for: Some(Duration::from_secs(if idle { 30 } else { 0 })),
-                running_app: &running_app,
+                running_app: Some(&running_app),
                 explicit_cpu_allocation_rules: &[],
                 observations: &mut observations,
             },
@@ -1617,6 +1944,7 @@ fn native_pressure_restraint_focus_protections_are_independent() -> Result<(), S
             .with_visible_windows(BTreeSet::from([target.id]));
             let status = manager.update_with_activity(
                 AdaptiveEngineProcessUpdate {
+                    game_profiles: &[],
                     process_guard: &Default::default(),
                     settings: &settings,
                     automation_enabled: true,
@@ -1624,7 +1952,7 @@ fn native_pressure_restraint_focus_protections_are_independent() -> Result<(), S
                     foreground_process_id: Some(foreground_id),
                     total_cpu_usage_percent: Some(100.0),
                     user_idle_for: Some(Duration::ZERO),
-                    running_app: &RunningAppSelection::NoMatch,
+                    running_app: None,
                     explicit_cpu_allocation_rules: &[],
                     observations: &mut observations,
                 },
@@ -1736,6 +2064,7 @@ fn native_restraint_placement_lifecycle(placement_only: bool) -> Result<(), Stri
     ] {
         let status = manager.update_with_activity(
             AdaptiveEngineProcessUpdate {
+                game_profiles: &[],
                 process_guard: &Default::default(),
                 settings: &settings,
                 automation_enabled: true,
@@ -1743,7 +2072,7 @@ fn native_restraint_placement_lifecycle(placement_only: bool) -> Result<(), Stri
                 foreground_process_id: Some(std::process::id()),
                 total_cpu_usage_percent: Some(100.0),
                 user_idle_for: Some(Duration::from_secs(if idle { 30 } else { 0 })),
-                running_app: &RunningAppSelection::NoMatch,
+                running_app: None,
                 explicit_cpu_allocation_rules: &[],
                 observations: &mut restraint_target_observations(&target),
             },

@@ -44,6 +44,8 @@ Download and extract the release ZIP, then run `winderust.exe`. Settings are sav
 
 Use the [offline CLI](docs/development.md#offline-cli) to check the executable version
 and supported commands without opening the workspace.
+For [read-only runtime queries](docs/development.md#read-only-runtime-queries),
+start the workspace with `winderust.exe --enable-read-only-cli`.
 
 Check the [changelog](CHANGELOG.md) before upgrading; settings formats might still changeing between alpha phases.
 

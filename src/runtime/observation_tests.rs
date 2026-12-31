@@ -137,6 +137,7 @@ fn adaptive_engine_requests_the_process_list_only_after_foreground_pressure() {
         );
         let status = manager.update(
             AdaptiveEngineProcessUpdate {
+                game_profiles: &[],
                 process_guard: &Default::default(),
                 settings: &settings,
                 automation_enabled: true,
@@ -144,7 +145,7 @@ fn adaptive_engine_requests_the_process_list_only_after_foreground_pressure() {
                 foreground_process_id: Some(42),
                 total_cpu_usage_percent: Some(0.0),
                 user_idle_for: None,
-                running_app: &Default::default(),
+                running_app: None,
                 explicit_cpu_allocation_rules: &[],
                 observations: &mut observations,
             },
@@ -213,6 +214,7 @@ fn adaptive_engine_skips_foreground_reads_only_during_known_quiet_system_pressur
         .with_ancestry(Err(ancestry_error));
         let status = manager.update(
             AdaptiveEngineProcessUpdate {
+                game_profiles: &[],
                 process_guard: &Default::default(),
                 settings: &settings,
                 automation_enabled: true,
@@ -220,7 +222,7 @@ fn adaptive_engine_skips_foreground_reads_only_during_known_quiet_system_pressur
                 foreground_process_id: Some(42),
                 total_cpu_usage_percent: system_cpu,
                 user_idle_for: None,
-                running_app: &Default::default(),
+                running_app: None,
                 explicit_cpu_allocation_rules: &[],
                 observations: &mut observations,
             },
@@ -317,6 +319,7 @@ fn adaptive_engine_reuses_the_catalogue_only_for_known_system_pressure() {
         .with_foreground_sample(42, None);
         let status = manager.update(
             AdaptiveEngineProcessUpdate {
+                game_profiles: &[],
                 process_guard: &Default::default(),
                 settings: &settings,
                 automation_enabled: true,
@@ -324,7 +327,7 @@ fn adaptive_engine_reuses_the_catalogue_only_for_known_system_pressure() {
                 foreground_process_id: Some(42),
                 total_cpu_usage_percent: system_cpu,
                 user_idle_for: None,
-                running_app: &Default::default(),
+                running_app: None,
                 explicit_cpu_allocation_rules: &[],
                 observations: &mut observations,
             },
@@ -388,6 +391,7 @@ fn adaptive_engine_only_enriches_catalogue_for_an_enabled_path_exclusion() {
         let mut observations = CycleObservations::with_placement_catalog(processes().unwrap(), 42);
         let status = AdaptiveEngineProcessManager::default().update(
             AdaptiveEngineProcessUpdate {
+                game_profiles: &[],
                 process_guard: &Default::default(),
                 settings: &settings,
                 automation_enabled: true,
@@ -395,7 +399,7 @@ fn adaptive_engine_only_enriches_catalogue_for_an_enabled_path_exclusion() {
                 foreground_process_id: Some(42),
                 total_cpu_usage_percent: Some(90.0),
                 user_idle_for: None,
-                running_app: &Default::default(),
+                running_app: None,
                 explicit_cpu_allocation_rules: &[],
                 observations: &mut observations,
             },
@@ -441,6 +445,7 @@ fn adaptive_service_protection_reads_only_during_pressure_and_pauses_on_failure(
         });
         let status = AdaptiveEngineProcessManager::default().update(
             AdaptiveEngineProcessUpdate {
+                game_profiles: &[],
                 process_guard: &Default::default(),
                 settings: &settings,
                 automation_enabled: true,
@@ -448,7 +453,7 @@ fn adaptive_service_protection_reads_only_during_pressure_and_pauses_on_failure(
                 foreground_process_id: Some(42),
                 total_cpu_usage_percent: Some(system_cpu),
                 user_idle_for: None,
-                running_app: &Default::default(),
+                running_app: None,
                 explicit_cpu_allocation_rules: &[],
                 observations: &mut observations,
             },
@@ -491,6 +496,7 @@ fn idle_restraint_still_scans_for_independently_enabled_placement() {
         });
         let snapshot = AdaptiveEngineProcessManager::default().update(
             AdaptiveEngineProcessUpdate {
+                game_profiles: &[],
                 process_guard: &Default::default(),
                 settings: &settings,
                 automation_enabled: true,
@@ -498,7 +504,7 @@ fn idle_restraint_still_scans_for_independently_enabled_placement() {
                 foreground_process_id: Some(42),
                 total_cpu_usage_percent: Some(100.0),
                 user_idle_for: Some(Duration::from_secs(settings.restraint_idle_timeout_seconds)),
-                running_app: &Default::default(),
+                running_app: None,
                 explicit_cpu_allocation_rules: &[],
                 observations: &mut observations,
             },

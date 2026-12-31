@@ -7,7 +7,8 @@ use crate::{
     features::watchdog::keep_running::{KeepRunningSnapshot, KeepRunningState},
     memory_trim_values::MemoryTrimSnapshot,
     process_values::{
-        app_suspension::AppSuspensionSnapshot, instance_limits::InstanceLimitsStatus,
+        app_suspension::AppSuspensionSnapshot,
+        instance_limits::{InstanceLimitsStatus, PreviewRequest},
         sleep_prevention::SleepPreventionSnapshot,
     },
     runtime::automation::{RuntimeFeatureStatus, RuntimeHandle},
@@ -26,6 +27,14 @@ impl<'a> WatchdogCommands<'a> {
 
     pub(crate) fn view_instance_limits(&self, visible: bool) {
         self.0.view_instance_limits(visible);
+    }
+
+    pub(crate) fn preview_instance_limit(
+        &self,
+        shown: &InstanceLimitsStatus,
+        request: PreviewRequest,
+    ) -> bool {
+        self.0.preview_instance_limit(shown, request)
     }
 
     pub(crate) fn trim_now(&self) -> Result<CommandReply<MemoryTrimSnapshot>, String> {

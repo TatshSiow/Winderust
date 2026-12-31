@@ -2311,6 +2311,13 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
             .contains_key(&ControlOwner::AdaptiveEngine)
     }
 
+    pub(crate) fn has_policy_claims(&self) -> bool {
+        self.priority_claims
+            .values()
+            .any(|claims| !claims.is_empty())
+            || self.power_claims.values().any(|claims| !claims.is_empty())
+    }
+
     pub(crate) fn adaptive_restraint_processes(
         &self,
     ) -> impl Iterator<Item = (&ProcessIdentity, AdaptiveRestraintState)> + Clone {

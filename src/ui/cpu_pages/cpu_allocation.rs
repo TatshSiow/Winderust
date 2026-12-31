@@ -4,7 +4,9 @@ use rust_i18n::t;
 
 use crate::{
     application::{
-        cpu_placement_presets::{core_presets, saved_selection_error, selection_text},
+        cpu_placement_presets::{
+            core_presets, saved_selection_error, selection_text, SoftMappingPreview,
+        },
         process_rules::can_add_process_target,
         SettingsEditor,
     },
@@ -41,7 +43,7 @@ const ALLOCATION_TIERS: [&str; 3] = [
 ];
 
 pub(super) enum AllocationPresetDialog {
-    Preview(CpuAllocationPreset),
+    Preview(CpuAllocationPreset, Option<SoftMappingPreview>),
     Edit {
         index: Option<usize>,
         preset: CpuAllocationPreset,
@@ -441,14 +443,15 @@ pub(super) fn allocation_presets(
     let mut opened = match action {
         Some(PresetAction::PreviewBuiltIn(index)) => {
             let (selection, name) = built_in[index].clone();
-            Some(AllocationPresetDialog::Preview(CpuAllocationPreset {
-                name,
-                selection,
-            }))
+            Some(AllocationPresetDialog::Preview(
+                CpuAllocationPreset { name, selection },
+                None,
+            ))
         }
-        Some(PresetAction::PreviewCustom(index)) => {
-            Some(AllocationPresetDialog::Preview(presets[index].clone()))
-        }
+        Some(PresetAction::PreviewCustom(index)) => Some(AllocationPresetDialog::Preview(
+            presets[index].clone(),
+            None,
+        )),
         Some(PresetAction::Edit(index)) => Some(AllocationPresetDialog::Edit {
             index: Some(index),
             preset: presets[index].clone(),
@@ -474,14 +477,21 @@ pub(super) fn allocation_presets(
                     },
                 });
         }
+        if let Some(AllocationPresetDialog::Preview(preset, mapping)) = opened.as_mut() {
+            *mapping = topology
+                .as_ref()
+                .ok()
+                .filter(|_| !hard)
+                .and_then(|layout| SoftMappingPreview::read(&preset.selection, layout));
+        }
         if let Some(opened) = opened {
             *dialog = Some(opened);
             ui.open_dialog(ALLOCATION_PRESET);
         }
     }
     let finished = match dialog {
-        Some(AllocationPresetDialog::Preview(preset)) => {
-            allocation_preset_preview(ui, preset, topology, hard)
+        Some(AllocationPresetDialog::Preview(preset, mapping)) => {
+            allocation_preset_preview(ui, preset, topology, hard, *mapping)
         }
         Some(AllocationPresetDialog::Edit { index, preset }) => {
             allocation_preset_editor(ui, *index, preset, settings, topology, hard)
@@ -498,6 +508,7 @@ fn allocation_preset_preview(
     preset: &CpuAllocationPreset,
     topology: &Result<CpuTopology, String>,
     hard: bool,
+    mapping: Option<SoftMappingPreview>,
 ) -> bool {
     let (close, finished) = stateful_dialog(ui, ALLOCATION_PRESET, &preset.name, |ui, _| {
         let height = cpu_dialog_body_height(ui);
@@ -505,6 +516,22 @@ fn allocation_preset_preview(
             match topology {
                 Ok(topology) => match verify_selection(&preset.selection, topology, hard) {
                     Ok(()) => {
+                        match mapping {
+                            Some(SoftMappingPreview::Mapped { allocated }) => {
+                                ui.text(t!("cpu_allocation.mapping_found", allocated = allocated))
+                                    .w_fill()
+                                    .muted();
+                            }
+                            Some(SoftMappingPreview::Missing { count }) => {
+                                ui.alert(t!("cpu_allocation.mapping_missing", count = count))
+                                    .tone(Tone::Warning);
+                            }
+                            Some(SoftMappingPreview::Unavailable) => {
+                                ui.alert(t!("cpu_allocation.mapping_unavailable"))
+                                    .tone(Tone::Warning);
+                            }
+                            None => {}
+                        }
                         let visible = processor_grid::visible_processors(topology, hard);
                         let mut members = preset.selection.processors().to_vec();
                         let theme = Theme {
@@ -789,6 +816,52 @@ mod tests {
                 for (_, tile) in tiles {
                     assert_eq!(tile.is_disabled(), hard || drift);
                 }
+            }
+
+            // Render supplied results on the same sparse layout, independent of the host.
+            struct Preview(
+                CpuAllocationPreset,
+                Result<CpuTopology, String>,
+                SoftMappingPreview,
+            );
+            impl App for Preview {
+                fn ui(&mut self, ui: &mut Ui<'_>) {
+                    ui.open_dialog(ALLOCATION_PRESET);
+                    allocation_preset_preview(ui, &self.0, &self.1, false, Some(self.2));
+                }
+            }
+            let preset = CpuAllocationPreset {
+                name: "G0 + G1".into(),
+                selection,
+            };
+            let mut preview = Preview(preset, Ok(original), SoftMappingPreview::Unavailable);
+            for (mapping, expected) in [
+                (
+                    SoftMappingPreview::Mapped { allocated: 1 },
+                    t!("cpu_allocation.mapping_found", allocated = 1),
+                ),
+                (
+                    SoftMappingPreview::Missing { count: 2 },
+                    t!("cpu_allocation.mapping_missing", count = 2),
+                ),
+                (
+                    SoftMappingPreview::Unavailable,
+                    t!("cpu_allocation.mapping_unavailable"),
+                ),
+            ] {
+                preview.2 = mapping;
+                let mut theme = Theme::light();
+                theme.motion = 0.0;
+                let mut context = Context::new(theme);
+                context.set_locale(crate::ui::locale(language));
+                context.frame(&mut surface, &mut preview);
+                assert!(
+                    context.accessibility().nodes.iter().any(|(_, node)| {
+                        node.label() == Some(expected.as_ref())
+                            || node.value() == Some(expected.as_ref())
+                    }),
+                    "missing {expected}"
+                );
             }
         });
     }
@@ -1132,7 +1205,7 @@ mod tests {
         ] {
             click(&mut context, &mut surface, &mut fixture, name);
             let editor = fixture.0.allocation_preset.as_ref().expect("preview open");
-            let AllocationPresetDialog::Preview(preset) = editor else {
+            let AllocationPresetDialog::Preview(preset, _) = editor else {
                 panic!("opened a writable preset editor");
             };
             assert_eq!(&preset.selection, selection);

@@ -2237,7 +2237,7 @@ fn cpu_sets_recovery_restores_a_disposable_process() -> Result<(), String> {
     };
     original_ids.sort_unstable();
     original_ids.dedup();
-    let inventory = crate::platform::windows::cpu_allocation::cpu_set_inventory()
+    let inventory = crate::platform::windows::cpu_set_inventory::query()
         .map_err(|error| format!("Recovery fixture CPU Set inventory failed: {error:?}."))?;
     let expected_ids = inventory
         .iter()

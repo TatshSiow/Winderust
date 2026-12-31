@@ -10,7 +10,11 @@ use crate::{
         recovery_helper_has_exited, ProcessValue, RecoveryIntent,
     },
     cpu_topology::{CpuSelection, CpuTopology, ProcessorId, SelectionError},
-    platform::windows::{cpu_allocation as windows_cpu_allocation, ProcessOperationError},
+    platform::windows::{
+        cpu_allocation as windows_cpu_allocation,
+        cpu_set_inventory::{self, CpuSetRecord},
+        ProcessOperationError,
+    },
     win_util::WinHandle,
 };
 
@@ -19,7 +23,6 @@ use super::process::{
     ProcessControlError, ProcessControlTarget, ProcessIdentity, ProcessRecoveryIntent,
     ProcessTargetKey, ShutdownFailures, TransitionFailure,
 };
-use windows_cpu_allocation::CpuSetRecord;
 
 mod child_affinity;
 mod eligibility;
@@ -81,22 +84,12 @@ impl CpuSetInventory {
         platform: &mut P,
     ) -> Result<&BTreeMap<ProcessorId, CpuSetRecord>, ProcessControlError> {
         match self.result.get_or_insert_with(|| {
-            let entries = platform.cpu_set_inventory()?;
-            let mut processors = BTreeMap::new();
-            let mut ids = BTreeSet::new();
-            for entry in entries {
-                let processor = entry.processor();
-                if processor.number >= 64
-                    || processors.insert(processor, entry).is_some()
-                    || !ids.insert(entry.id())
-                {
-                    return Err(ProcessControlError::Failed(
-                        "CPU Set discovery returned duplicate or invalid processor mappings."
-                            .to_owned(),
-                    ));
-                }
-            }
-            Ok(processors)
+            cpu_set_inventory::index(platform.cpu_set_inventory()?).ok_or_else(|| {
+                ProcessControlError::Failed(
+                    "CPU Set discovery returned duplicate or invalid processor mappings."
+                        .to_owned(),
+                )
+            })
         }) {
             Ok(entries) => Ok(entries),
             Err(error) => Err(error.clone()),
@@ -296,7 +289,7 @@ impl CpuAllocationPlatform for WindowsCpuAllocationPlatform {
     }
 
     fn cpu_set_inventory(&mut self) -> Result<Vec<CpuSetRecord>, ProcessControlError> {
-        windows_cpu_allocation::cpu_set_inventory().map_err(map_cpu_allocation_error)
+        cpu_set_inventory::query().map_err(map_cpu_allocation_error)
     }
 
     fn begin_affinity_change(

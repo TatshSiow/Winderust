@@ -125,6 +125,7 @@ mod priority_failures;
 mod priority_plan;
 mod priority_reconciliation;
 mod refresh_plan;
+pub(crate) mod reports;
 mod requirements;
 mod resource_thresholds;
 use crate::process_values::ResourceThresholdsSnapshot;
@@ -905,6 +906,7 @@ impl RuntimeHandle {
             }
             if state.persisted_revision != settings.persisted_revision {
                 state.persisted_revision = settings.persisted_revision;
+                instance_limits::cancel_preview(&self.shared, &mut state);
                 if state.pending_auto_exclusions_revision.is_some() {
                     state.pending_auto_exclusions_revision = Some(settings.persisted_revision);
                     state.pending_auto_exclusions.base_revision = settings.persisted_revision;
@@ -2021,7 +2023,8 @@ fn run_background_automation(
                 &mut observations,
             );
             if status.is_none() {
-                // The first catalog was gathered by Adaptive. Keep its deadline due.
+                // A new Game or lost winner needs reselection from this same
+                // catalog. Keep Adaptive due until the refresh below completes.
                 by_running_app_due = true;
             } else if !plan.adaptive_uses_running_app
                 || !runner.by_running_app_manager.selection().is_unknown()
@@ -2307,6 +2310,10 @@ fn run_background_automation(
                 &shared,
                 &configured_settings,
                 windows_event_watcher_active,
+                snapshot
+                    .instance_limits_preview
+                    .as_ref()
+                    .map(|preview| (preview, event_now, &mut observations)),
             );
             schedule.schedule_next(
                 &mut scheduler,

@@ -110,14 +110,54 @@ $reply | ConvertFrom-Json
 
 The first argument must be `cli` (case insensitive). All remaining arguments are
 exact. Use `cli help` for syntax or `cli version` for the product version. These
-commands return plain text. Only `cli capabilities --json` returns JSON.
-Protocol 1 reports the supported commands and product version. Each process
-accepts one request with ID 1. Live queries and changes are unavailable.
-These commands work without a running workspace, elevation or settings.
+commands return plain text. `cli capabilities --json` reports supported syntax
+and limits without probing for a listener. These three commands work without a
+running workspace, elevation or settings. Protocol 1 accepts one request with
+ID 1 per invocation.
 
 Exit 0 means success. Invalid input returns 2 with `invalid_input` on stderr.
 Missing or unwritable stdout returns 7 with `output_failed` when stderr is
 available. Discard partial output on failure.
+
+### Read-only runtime queries
+
+Start the workspace with `winderust.exe --enable-read-only-cli` to allow queries
+for that run. A second launch cannot enable the listener on an existing instance.
+Use the same executable from the same Windows account, logon, session and
+integrity level. The normal workspace is elevated. A query never requests
+elevation or starts the workspace.
+
+```powershell
+& .\winderust.exe cli status --json | Out-String
+& .\winderust.exe cli explain --pid 1234 --json | Out-String
+```
+
+- `status` returns selected automation counts, pause reasons and cleanup flags.
+  Pending worker errors stay available to the workspace.
+- `explain` checks published App Suspension claims and Adaptive Engine restraint
+  evidence. The creation time is a decimal string in 100 ns units. Conflicting
+  generations are ambiguous. An absent PID or more than 256 restraint rows
+  leaves the result unknown. Other controllers and rule names are outside this view.
+- `generation` identifies the published snapshot. `observed_age_ms: null` means its
+  source observations have no common timestamp. The process may already have
+  exited. Neither query samples Windows process state or authorizes an action.
+
+Inspect the exit code before using a result. Codes 3, 4, 5 and 6 mean unavailable,
+denied, conflicting evidence and busy or timed out respectively. Errors before
+the server replies can leave stdout empty. No command changes settings or
+Windows state.
+
+Run `cargo test --locked local_reader_connects_across_processes -- --nocapture`
+to check the bound pipe's logon ACL, both image checks, lower-integrity denial,
+same-image reads and cancellation. Only a disposable child lowers its own
+integrity. The `cli-native` line records actual token elevation. An unelevated
+run leaves elevated coverage open. The fixture uses a test pipe and an idle
+runtime. The [hosted session check](../scripts/check_cli_session.ps1) also
+queries the default application binary in a fresh directory on a disposable,
+already elevated Windows runner. It verifies redirected output, denial from
+another image path, an unknown PID explanation, a second status read and
+helper exit after parent loss. It never runs against an existing workspace.
+It does not exercise interactive UAC, another Windows logon or a clean GUI exit.
 
 ## Running the UI
 

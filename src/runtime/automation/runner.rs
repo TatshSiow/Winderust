@@ -969,6 +969,7 @@ impl RuntimeCore {
             AdaptiveEngineProcessUpdate {
                 process_guard: &settings.advanced.process_guard,
                 settings: policy,
+                game_profiles: &settings.adaptive_game_profiles,
                 automation_enabled,
                 allow_cross_session_process_control: settings
                     .general
@@ -976,11 +977,8 @@ impl RuntimeCore {
                 foreground_process_id,
                 total_cpu_usage_percent: self.cpu_usage.percent,
                 user_idle_for,
-                running_app: if by_running_app_required(settings) {
-                    self.by_running_app_manager.selection()
-                } else {
-                    &crate::rules::RunningAppSelection::NoMatch
-                },
+                running_app: by_running_app_required(settings)
+                    .then(|| self.by_running_app_manager.selection()),
                 explicit_cpu_allocation_rules: &explicit_cpu_allocation_rules,
                 observations,
             },
@@ -1927,18 +1925,41 @@ impl RuntimeCore {
             || self.power_plan_controller.has_temporary_plan()
             || self.cpu_allocation_coordinator.has_managed_state()
             || self.cpu_allocation_coordinator.has_pending_reconciliation()
-            || self.dynamic_priority_boost_controller.has_managed_state()
-            || self.thread_priority_controller.has_managed_state()
-            || self.io_priority_controller.has_managed_state()
-            || self.gpu_priority_controller.has_managed_state()
-            || self.memory_priority_controller.has_managed_state()
-            || self.priority_efficiency_controller.has_managed_state()
+            || self.priority_control_managed()
             || self
                 .cpu_limiter_controller
                 .as_ref()
                 .is_some_and(CpuLimiterController::has_managed_state)
             || app_suspension_active
             || self.keep_running.has_pending()
+    }
+
+    fn priority_control_managed(&self) -> bool {
+        self.dynamic_priority_boost_controller.has_managed_state()
+            || self.thread_priority_controller.has_managed_state()
+            || self.io_priority_controller.has_managed_state()
+            || self.gpu_priority_controller.has_managed_state()
+            || self.memory_priority_controller.has_managed_state()
+            || self.priority_efficiency_controller.has_managed_state()
+    }
+
+    /// A preview must never wait for the shared suspension or CPU Limiter worker.
+    pub(super) fn preview_owner_busy(&self) -> bool {
+        self.recovery_blocked()
+            || self.cpu_limiter_release_pending()
+            || self
+                .cpu_limiter_controller
+                .as_ref()
+                .is_some_and(CpuLimiterController::targets_busy_or_unknown)
+            || self.cpu_allocation_coordinator.needs_topology_observation()
+            || self.priority_control_managed()
+            || self.priority_efficiency_controller.has_policy_claims()
+            || self.instance_balancing.active()
+            || self.keep_running.has_pending()
+            || self
+                .app_suspension_controller
+                .try_lock()
+                .map_or(true, |controller| controller.has_managed_state())
     }
 
     pub(super) fn cpu_limiter_release_pending(&self) -> bool {
@@ -2232,6 +2253,17 @@ impl Drop for RuntimeCore {
 #[cfg(test)]
 mod settings_tests {
     use super::*;
+
+    #[test]
+    fn retained_idle_cpu_limiter_does_not_block_instance_limits_preview() {
+        let mut runner = RuntimeCore::default();
+        runner.cpu_limiter_controller = Some(CpuLimiterController::idle_without_worker(
+            Arc::clone(&runner.app_suspension_controller),
+        ));
+        assert!(!runner.preview_owner_busy());
+        let _suspension = runner.app_suspension_controller.lock().unwrap();
+        assert!(runner.preview_owner_busy());
+    }
 
     #[test]
     fn timer_resolution_retries_the_owned_period_before_shutdown_after_observation_loss() {

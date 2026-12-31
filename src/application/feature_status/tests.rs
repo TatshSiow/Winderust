@@ -42,6 +42,7 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
         AdaptiveEngineProcessSnapshot {
             source: Some(PowerSourceProfile::PluggedIn),
             enabled: true,
+            game_match: Some((42, 15, 5)),
             restraint_processes: Some(Arc::from([
                 row(1, "verified.exe", AdaptiveRestraintState::Verified),
                 row(2, "restore.exe", AdaptiveRestraintState::RestorationPending),
@@ -70,6 +71,13 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
     let mut disabled = settings.clone();
     disabled.adaptive_engine.enabled = false;
     let inactive = render(&disabled, &runtime, Some(PowerSourceProfile::PluggedIn));
+    let game = t!(
+        "adaptive_game.last_match",
+        pid = 42,
+        busy = 15,
+        recovery = 5
+    );
+    assert!(live.iter().any(|line| line == game.as_ref()));
 
     let item_visible = |status: &[String], name: &str, key: &str| {
         status
@@ -99,6 +107,7 @@ fn adaptive_engine_restraint_status_keeps_pending_rows_across_sources_and_pauses
         ));
     }
     for status in [mismatched, inactive] {
+        assert!(!status.iter().any(|line| line == game.as_ref()));
         assert!(!status.iter().any(|line| line == "verified.exe (1)"));
         assert!(!status.iter().any(|line| line == "placement.exe (4)"));
     }

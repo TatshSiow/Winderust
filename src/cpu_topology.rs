@@ -551,6 +551,26 @@ pub(crate) fn test_topology() -> CpuTopology {
 }
 
 #[cfg(test)]
+pub(crate) fn test_multi_group_topology() -> CpuTopology {
+    let original = test_topology();
+    let mut processors = original.processors().to_vec();
+    for number in [0, 63] {
+        let id = ProcessorId { group: 1, number };
+        processors.push(LogicalProcessor {
+            id,
+            core: id,
+            efficiency_class: 0,
+        });
+    }
+    let mut groups = original.groups().to_vec();
+    groups.push(ProcessorGroup {
+        number: 1,
+        active_mask: 1 | (1_u64 << 63),
+    });
+    CpuTopology::new(processors, groups, Vec::new(), Vec::new()).unwrap()
+}
+
+#[cfg(test)]
 pub(crate) fn test_selection(mask: u64) -> CpuSelection {
     CpuSelection::from_group_zero_mask(&test_topology(), mask).unwrap()
 }

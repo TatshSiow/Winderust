@@ -137,6 +137,18 @@ pub(crate) fn adaptive_engine_status(
         overview.push(detail_row("feature_status.current_error", error.to_owned()));
     }
     let observed = observed.filter(|_| available);
+    if let Some((pid, busy, recovery)) = observed.filter(|_| enabled).and_then(|s| s.game_match) {
+        overview.push(detail_row(
+            "adaptive_game.title",
+            t!(
+                "adaptive_game.last_match",
+                pid = pid,
+                busy = busy,
+                recovery = recovery
+            )
+            .into_owned(),
+        ));
+    }
     let mut panel = FeatureStatus {
         overview,
         sections: vec![section(

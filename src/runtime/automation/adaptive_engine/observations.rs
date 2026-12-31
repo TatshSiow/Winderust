@@ -53,7 +53,7 @@ pub(super) struct PressureObservation {
     pub(super) foreground_processes: Arc<[ProcessInfo]>,
     pub(super) foreground_group: BTreeSet<u32>,
     pub(super) foreground_cpu_usage_percent: Option<f32>,
-    pub(super) foreground_changed: bool,
+    pub(super) foreground_workload: AdaptiveWorkload,
     pub(super) background_catalog: Option<Arc<[ProcessInfo]>>,
     pub(super) visible_window_process_group_ids: BTreeSet<u32>,
     pub(super) executable_paths: BTreeMap<u32, String>,
@@ -165,21 +165,11 @@ impl AdaptiveEngineProcessManager {
                 )
             })
             .unwrap_or_default();
-        let foreground_changed = self.allocation_foreground.as_ref() != Some(&foreground_workload);
-        if refresh_allocation_settings(
-            &mut self.allocation_settings,
-            &mut self.tracked_processes,
-            settings,
-            foreground_changed,
-        ) {
-            self.invalidate_allocation_selection();
-            self.allocation_foreground = Some(foreground_workload);
-        }
         Ok(PressureObservation {
             foreground_processes,
             foreground_group,
             foreground_cpu_usage_percent,
-            foreground_changed,
+            foreground_workload,
             background_catalog: background_observations.map(|(processes, _)| processes),
             visible_window_process_group_ids,
             executable_paths,
