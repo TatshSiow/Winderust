@@ -50,11 +50,31 @@ fn rejects_missing_or_misdirected_success_responses() {
 fn local_reader_connects_across_processes_and_shutdown_cancels_idle_input() {
     const PARENT: &str = "WINDERUST_TEST_REPORT_SERVER_PID";
     const CASE: &str = "WINDERUST_TEST_REPORT_PEER";
+    const CREATED: u64 = 134_123_456_789_012_345;
     if let Some(pid) = std::env::var_os(PARENT) {
         let pid = pid.to_str().unwrap().parse().unwrap();
         match std::env::var(CASE).unwrap().as_str() {
             "other-image" => security::verify_server_refusal(pid),
             "lower-integrity" => security::lower_child_integrity(),
+            "observed" => {
+                let query = Query::Explain {
+                    pid: NonZeroU32::new(42).unwrap(),
+                };
+                let response = exchange(&Endpoint::test(pid), query).unwrap();
+                assert_eq!(response["outcome"], "ok");
+                assert_eq!(response["process"]["pid"], 42);
+                assert_eq!(
+                    response["process"]["evidence"],
+                    json!({
+                        "state": "observed",
+                        "creation_time_100ns": CREATED.to_string(),
+                        "app_suspension_claim": true,
+                        "adaptive_restraint": null
+                    })
+                );
+                println!("generation confirmed");
+                return;
+            }
             "same" => {
                 let server = Endpoint::test(pid);
                 let status = exchange(&server, Query::Status).unwrap();
@@ -99,12 +119,17 @@ fn local_reader_connects_across_processes_and_shutdown_cancels_idle_input() {
             "{denied:?}"
         );
     }
-    let result = peer(&exe, "same");
-    assert!(
-        result.status.success()
-            && String::from_utf8_lossy(&result.stdout).contains("status received"),
-        "{result:?}"
-    );
+    runtime.publish_suspension_for_report_test(42, CREATED);
+    for (case, marker) in [
+        ("same", "status received"),
+        ("observed", "generation confirmed"),
+    ] {
+        let result = peer(&exe, case);
+        assert!(
+            result.status.success() && String::from_utf8_lossy(&result.stdout).contains(marker),
+            "{result:?}"
+        );
+    }
     let connect = || {
         let deadline = Instant::now() + DEADLINE;
         loop {
@@ -169,5 +194,5 @@ fn local_reader_connects_across_processes_and_shutdown_cancels_idle_input() {
     drop(idle);
     let waiting = Listener::bind(endpoint(), Arc::downgrade(&runtime)).unwrap();
     waiting.finish().unwrap();
-    writeln!(io::stdout().lock(), "cli-native elevated={} dacl=verified image=denied lower-integrity=denied same=accepted idle=expired shutdown=confirmed", security::elevated()).unwrap();
+    writeln!(io::stdout().lock(), "cli-native elevated={} dacl=verified image=denied lower-integrity=denied same=accepted idle=expired shutdown=confirmed generation=exact", security::elevated()).unwrap();
 }

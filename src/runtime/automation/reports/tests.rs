@@ -9,6 +9,13 @@ use crate::{
 use std::sync::Arc;
 
 impl RuntimeHandle {
+    pub(crate) fn publish_suspension_for_report_test(&self, pid: u32, created: u64) {
+        let mut state = self.shared.lock_state();
+        let features = Arc::make_mut(&mut state.status.feature_status);
+        features.app_suspension.suspended_process_instances = vec![(pid, created)];
+        bump_status_generation(&self.shared, &mut state);
+    }
+
     /// Detached test intake without the worker, visibility callbacks or self-power watcher.
     pub(crate) fn idle_for_report_test() -> Self {
         Self {
