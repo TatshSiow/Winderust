@@ -379,6 +379,59 @@ impl PlacementHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_load_requires_every_selected_processor_before_hysteresis() {
+        use CpuAllocationPolicy::{BackgroundLimit, ResourceZones, ScopedRestraint};
+        use LogicalProcessorKind::{Efficiency, Performance};
+
+        let processors = [0, 63].map(|index| LogicalProcessorInfo {
+            index,
+            core_index: index,
+            kind: if index == 0 { Performance } else { Efficiency },
+            efficiency_class: u8::from(index == 0),
+        });
+        // Two readings do not establish the load of processor 63. A P-only
+        // selection still has complete evidence for its own pool.
+        let short = [5.0, 90.0];
+        assert_eq!(
+            load_aware_limited_core_mask(&processors, &short, 100, Some(Performance)),
+            Some(1)
+        );
+        let mut loads = [f32::NAN; 64];
+        loads[0] = 90.0;
+        loads[63] = 5.0;
+        let start = Instant::now();
+        for policy in [BackgroundLimit, ScopedRestraint, ResourceZones] {
+            let mut history = PlacementHistory::default();
+            let mut select = |percent, values: &[f32], ms| {
+                history.load_aware_cpu_allocation_mask(
+                    percent,
+                    None,
+                    policy,
+                    &processors,
+                    values,
+                    start + Duration::from_millis(ms),
+                )
+            };
+            assert_eq!(select(100, &short, 0), None);
+            assert_eq!(select(50, &loads, 0), Some(1 << 63));
+            assert_eq!(select(50, &short, 1_000), None);
+            let mut changed = loads;
+            changed[0] = 5.0;
+            changed[63] = f32::NAN;
+            assert_eq!(select(50, &changed, 2_000), None);
+            changed[63] = 90.0;
+            let held = if matches!(policy, ScopedRestraint) {
+                1 << 63
+            } else {
+                1
+            };
+            assert_eq!(select(50, &changed, 2_999), Some(held));
+            assert_eq!(select(50, &changed, 3_000), Some(1));
+        }
+    }
+
     #[test]
     fn scoped_placement_waits_for_a_meaningful_load_improvement() {
         let processors: [_; 4] = std::array::from_fn(|index| LogicalProcessorInfo {
