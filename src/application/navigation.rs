@@ -763,10 +763,13 @@ fn page_search_text(page: Page) -> String {
             t!("cpu_allocation.rule_scope"),
         ),
         Page::WinderustBehaviour => format!(
-            "{label} {section} {} {} {} winderust behaviour startup tray automation toggle fail failure suppression export import",
+            "{label} {section} {} {} {} {} {} {} winderust behaviour startup tray automation toggle fail failure suppression export import read-only CLI PowerShell status explain --pid --json --enable-read-only-cli",
             t!("settings.intro_1"),
             t!("settings.intro_2"),
             t!("settings.failure_suppression_threshold_help"),
+            t!("settings.cli_preview"),
+            t!("settings.cli_status"),
+            t!("settings.cli_explain"),
         ),
         Page::LanguageAndAppearance => format!(
             "{label} {section} {} language appearance theme dark light amoled oled pure black system accent color palette localization display ui enabled feature counts status cards pills",

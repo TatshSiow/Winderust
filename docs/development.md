@@ -121,6 +121,11 @@ available. Discard partial output on failure.
 
 ### Read-only runtime queries
 
+In **Settings → Winderust Behaviour → Read-only CLI commands**, select
+the PowerShell text to copy it. Enter a PID from 1 to 4294967295 using
+up to ten ASCII digits to preview `explain`. The preview never runs a
+command, checks the listener or saves the PID.
+
 Start the workspace with `winderust.exe --enable-read-only-cli` to allow queries
 for that run. A second launch cannot enable the listener on an existing instance.
 Use the same executable from the same Windows account, logon, session and
