@@ -149,8 +149,9 @@ Windows state.
 
 Run `cargo test --locked local_reader_connects_across_processes -- --nocapture`
 to check the bound pipe's logon ACL, both image checks, lower-integrity denial,
-same-image reads and cancellation. Only a disposable child lowers its own
-integrity. The `cli-native` line records actual token elevation. An unelevated
+same-image reads and cancellation. A disposable child lowers its own integrity
+after connecting but before requesting status. The server must withhold the reply.
+A fresh connection must also be denied. The `cli-native` line records actual token elevation. An unelevated
 run leaves elevated coverage open. The fixture uses a test pipe and an idle
 runtime. The [hosted session check](../scripts/check_cli_session.ps1) also
 queries the default application binary in a fresh directory on a disposable,

@@ -147,14 +147,18 @@ pub(super) fn verify_server_refusal(pid: u32) {
         .open(format!(r"\\.\pipe\Winderust.test.{pid}"))
         .unwrap()
         .into();
+    assert_status_refused(&pipe);
+}
+
+pub(super) fn assert_status_refused(pipe: &OwnedHandle) {
     let deadline = Some(Instant::now() + DEADLINE);
     let request = Query::Status.encode().unwrap();
     assert_eq!(
-        pipe::transfer(&pipe, None, deadline, Operation::Write(&request)).unwrap(),
+        pipe::transfer(pipe, None, deadline, Operation::Write(&request)).unwrap(),
         request.len()
     );
     let mut buffer = [0; MAX_REPLY];
-    let error = pipe::transfer(&pipe, None, deadline, Operation::Read(&mut buffer)).unwrap_err();
+    let error = pipe::transfer(pipe, None, deadline, Operation::Read(&mut buffer)).unwrap_err();
     assert!(
         error.kind() == io::ErrorKind::BrokenPipe
             || error.raw_os_error() == Some(ERROR_PIPE_NOT_CONNECTED as i32),

@@ -55,7 +55,13 @@ fn local_reader_connects_across_processes_and_shutdown_cancels_idle_input() {
         let pid = pid.to_str().unwrap().parse().unwrap();
         match std::env::var(CASE).unwrap().as_str() {
             "other-image" => security::verify_server_refusal(pid),
-            "lower-integrity" => security::lower_child_integrity(),
+            "lower-integrity" => {
+                // Connect as an authorized peer. The server reads the request before
+                // checking the client's current token, so no timing race is needed.
+                let pipe = Endpoint::test(pid).open().unwrap();
+                security::lower_child_integrity();
+                security::assert_status_refused(&pipe);
+            }
             "observed" => {
                 let query = Query::Explain {
                     pid: NonZeroU32::new(42).unwrap(),
@@ -194,5 +200,5 @@ fn local_reader_connects_across_processes_and_shutdown_cancels_idle_input() {
     drop(idle);
     let waiting = Listener::bind(endpoint(), Arc::downgrade(&runtime)).unwrap();
     waiting.finish().unwrap();
-    writeln!(io::stdout().lock(), "cli-native elevated={} dacl=verified image=denied lower-integrity=denied same=accepted idle=expired shutdown=confirmed generation=exact", security::elevated()).unwrap();
+    writeln!(io::stdout().lock(), "cli-native elevated={} dacl=verified image=denied lower-integrity=denied same=accepted idle=expired shutdown=confirmed generation=exact changed-integrity=denied", security::elevated()).unwrap();
 }
