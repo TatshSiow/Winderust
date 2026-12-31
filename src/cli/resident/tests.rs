@@ -143,6 +143,22 @@ fn local_reader_connects_across_processes_and_shutdown_cancels_idle_input() {
     assert_eq!(report["outcome"], "unavailable");
     assert_eq!(report["process"]["pid"], 1);
     drop(client);
+    // A silent client cannot reserve the only slot indefinitely.
+    let silent = connect();
+    let error = pipe::transfer(
+        &silent,
+        None,
+        Some(Instant::now() + DEADLINE * 2),
+        Operation::Read(&mut data),
+    )
+    .unwrap_err();
+    assert!(
+        error.kind() == io::ErrorKind::BrokenPipe
+            || error.raw_os_error()
+                == Some(windows_sys::Win32::Foundation::ERROR_PIPE_NOT_CONNECTED as i32),
+        "{error}"
+    );
+    drop(silent);
     let idle = connect();
     assert_eq!(
         endpoint().open().unwrap_err().raw_os_error(),
@@ -153,5 +169,5 @@ fn local_reader_connects_across_processes_and_shutdown_cancels_idle_input() {
     drop(idle);
     let waiting = Listener::bind(endpoint(), Arc::downgrade(&runtime)).unwrap();
     waiting.finish().unwrap();
-    writeln!(io::stdout().lock(), "cli-native elevated={} dacl=verified image=denied lower-integrity=denied same=accepted shutdown=confirmed", security::elevated()).unwrap();
+    writeln!(io::stdout().lock(), "cli-native elevated={} dacl=verified image=denied lower-integrity=denied same=accepted idle=expired shutdown=confirmed", security::elevated()).unwrap();
 }

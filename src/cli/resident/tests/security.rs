@@ -62,11 +62,12 @@ pub(super) fn verify_descriptor(pipe: &OwnedHandle) {
         assert!(present != 0 && !acl.is_null());
         assert_eq!((*acl).AceCount, 1);
         assert_ne!(GetAce(acl, 0, &mut ace), 0);
-        let allow = &*ace.cast::<ACCESS_ALLOWED_ACE>();
-        assert_eq!(u32::from(allow.Header.AceType), ACCESS_ALLOWED_ACE_TYPE);
-        assert_eq!(allow.Mask, CLIENT_RIGHTS);
+        // The trustee SID extends past the fixed-size ACE header.
+        let allow = ace.cast::<ACCESS_ALLOWED_ACE>();
+        assert_eq!(u32::from((*allow).Header.AceType), ACCESS_ALLOWED_ACE_TYPE);
+        assert_eq!((*allow).Mask, CLIENT_RIGHTS);
         assert_ne!(ConvertStringSidToSidW(logon.as_ptr(), &mut sid), 0);
-        let matches = EqualSid(sid, (&raw const allow.SidStart).cast_mut().cast());
+        let matches = EqualSid(sid, (&raw mut (*allow).SidStart).cast());
         LocalFree(sid);
         assert_ne!(matches, 0);
     }
