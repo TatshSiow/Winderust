@@ -808,6 +808,37 @@ impl Editor {
 }
 
 impl Editor {
+    pub(super) fn diagnostics(
+        &mut self,
+        ui: &mut Ui<'_>,
+        interrupt_timing: &mut super::interrupt_timing::Editor,
+    ) {
+        settings_section(ui, &t!("settings.diagnostics"), |ui| {
+            ui.text(t!("settings.diagnostics_help")).w_fill().muted();
+            self.diagnostic_tools(ui, interrupt_timing);
+            settings_card(ui).children(|ui| {
+                let title = t!("frame_report.live");
+                let help = t!("frame_report.live_help");
+                setting_row(ui, &title, Some(&help), |ui| {
+                    ui.button(t!("common.unavailable"))
+                        .outline()
+                        .aria_label(&title)
+                        .aria_description(&help)
+                        .disabled(true);
+                });
+            });
+        });
+    }
+
+    fn diagnostic_tools(
+        &mut self,
+        ui: &mut Ui<'_>,
+        interrupt_timing: &mut super::interrupt_timing::Editor,
+    ) {
+        interrupt_timing.view(ui);
+        self.frame_report.view(ui);
+    }
+
     pub(super) fn experimental(
         &mut self,
         ui: &mut Ui<'_>,
@@ -815,8 +846,7 @@ impl Editor {
         interrupt_timing: &mut super::interrupt_timing::Editor,
     ) {
         settings_section(ui, &t!("settings.diagnostics"), |ui| {
-            interrupt_timing.view(ui);
-            self.frame_report.view(ui);
+            self.diagnostic_tools(ui, interrupt_timing);
         });
         experimental_controls(ui, settings);
     }
@@ -1438,6 +1468,30 @@ fn accent_card_header_and_source_select_handle_clicks_independently() {
         assert_eq!(card.app.1.source, expected_source);
         assert_eq!(card.app.0.accent_expanded, Some(after));
     }
+}
+
+#[test]
+fn diagnostics_explains_unavailable_live_capture_in_both_languages() {
+    #[derive(Default)]
+    struct Fixture(Editor, crate::ui::interrupt_timing::Editor);
+
+    impl cpui::App for Fixture {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.diagnostics(ui, &mut self.1);
+        }
+    }
+
+    crate::ui::test_both_languages(|language| {
+        let mut page = cpui_test::Harness::new(Fixture::default());
+        page.ctx.set_locale(crate::ui::locale(language));
+        assert!(page.frame().file_dialog.is_none());
+        let capture = page.get(Role::Button, &t!("frame_report.live"));
+        assert!(capture.node.is_disabled());
+        assert_eq!(
+            capture.node.description(),
+            Some(t!("frame_report.live_help").as_ref())
+        );
+    });
 }
 
 #[test]

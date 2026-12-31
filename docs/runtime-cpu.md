@@ -76,9 +76,14 @@ rechecks the request against current Windows state before a handoff.
 | [Instance Balancing](#instance-balancing-eligibility-and-pools) | Single group 0, whole eligible cores across the cohort. | No partial shares or fallback pool. |
 | [Interrupt Timing](#interrupt-timing) per-CPU breakdown | Verified single group with contiguous processor numbers at both ends of capture. | Omit per-CPU attribution rather than guessing group identity. |
 
+**CPU Control → Processor Groups** reads a layout on entry or Refresh. Expand **Check custom presets**
+to compare the current settings draft with that layout. The preview cannot rebind a selection,
+verify per-app access or change placement. Leaving the page discards the layout. Ideal Processor
+remains disabled pending thread-level verification and restoration.
+
 The picker identifies processors by group and number. On multi-group systems, opening a valid
 CPU Sets (Soft) preset preview reads the [system mappings](windows-cpu.md#cpu-sets-soft-and-processor-affinity-hard)
-once. It reports missing or ambiguous mappings and counts allocated Sets when every member maps.
+once. It lists missing and allocated members separately. An ambiguous mapping makes the result unavailable.
 The preview cannot establish target access. The coordinator resolves IDs independently at handoff.
 
 The CPU load reader supplies an indexed
@@ -212,7 +217,7 @@ filename. [Control](../src/platform/windows/interrupt_timing.rs) reserves the ca
 the helper and owns native trace cleanup. Host receives failures when the result receiver is gone.
 [Model](../src/metric_values/interrupt_timing.rs) holds the report, errors and shared timeout values.
 
-- Run diagnostic in the Diagnostics section of Settings → Experimental starts a five-second, in-memory trace even
+- Run diagnostic in Settings → Diagnostics starts a five-second, in-memory trace even
   when Adaptive Engine is off. It changes no settings or scheduling rules. The result shows up to five rows by
   routine module and interrupt type, ranked by inclusive time. Event loss, buffer loss, and invalid timings are
   shown above the results with an incomplete capture warning. An affected capture without reportable rows shows

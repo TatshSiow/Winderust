@@ -28,13 +28,14 @@ The command examples are selectable text. Viewing them never starts a listener o
 - Experimental starts Process Guard collapsed. Sort by switch, executable or description. Search both text fields.
   Place Reset to defaults beside search. Explain that after Save, disabling protection allows all applicable
   features, including immediate action by existing rules.
-- Diagnostics opens Interrupt Timing capture, results and export in a modal.
+- Settings → Diagnostics opens the existing Interrupt Timing and Frame Report dialogs. The same
+  tools remain accessible under Experimental. Opening either page starts no capture or import.
 - Explain file operations before opening pickers. Export includes drafts. Import requires a clean draft and
   immediately replaces active settings on success.
 
 ### Frame Report
 
-In **Settings → Experimental → Diagnostics**, choose **View FPS and frame times** and
+In **Settings → Diagnostics**, choose **View FPS and frame times** and
 **Import CSV**. Use a UTF-8 [PresentMon 2.6.1 console CSV](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/README-ConsoleApplication.md#csv-columns)
 with default v3 metrics and one record per line. Keep dropped rows and enable
 `--track_frame_type` where possible. Choose one process lifetime per file. The CSV
