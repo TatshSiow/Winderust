@@ -141,6 +141,9 @@ headers/bodies. Require explicit enablement and conservative defaults for Window
   labeled by group and size. Never infer cache data, shrink unsupported selections or replace signatures during
   load, edit or copy. Topology changes block Save until explicit full review or replacement. Discovery failures
   disable confirmation.
+- Show saved group and processor numbers even if discovery fails. On a verified layout distinguish missing
+  members from present members outside group 0. Explain [group restrictions](runtime-cpu.md#processor-group-support)
+  in the picker without treating editor eligibility as a live Windows assignment.
 - Instance Balancing shares path rules across sources. Keep activation, editing and deletion available while off.
   Show latest results with hover details and log each rule. Prioritize capacity shortages over unstable cohorts and
   missing instances.

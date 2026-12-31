@@ -83,6 +83,16 @@ fn processor_grid(
     .peekable();
 
     ui.column().w_fill().gap(8).children(|ui| {
+        if topology.groups().len() > 1 {
+            ui.text(t!(if multiple_groups {
+                "cpu_allocation.cross_group_hint"
+            } else {
+                "cpu_allocation.group_zero_hint"
+            }))
+            .text_sm()
+            .muted()
+            .w_fill();
+        }
         if legend.peek().is_some() {
             ui.flow().w_fill().gap(12).children(|ui| {
                 for kind in legend {

@@ -61,6 +61,25 @@
   system affinity and single group 0 for new claims only. See
   [native validation](windows-cpu.md#cpu-allocation-apis).
 
+#### Processor group support
+
+Processor numbers are local to their group. G0:CPU 63 and G1:CPU 63 identify different processors.
+The editor checks a layout snapshot. The [placement controller](windows-cpu.md#cpu-sets-soft-and-processor-affinity-hard)
+rechecks the request against current Windows state before a handoff.
+
+| Operation | Supported scope | When the scope cannot be verified |
+| --- | --- | --- |
+| Explicit CPU Sets (Soft) | Selections and presets can span groups. Resolve every selected processor to a current CPU Set ID. | Reject partial or ambiguous mappings. Windows may still restrict effective scheduling. |
+| Processor Affinity (Hard) and CPU Limiter load-triggered affinity | Group 0 mask only. Verify the target belongs to group 0 alone and the mask fits the system. | Decline the new claim. Never reinterpret another group’s bits or substitute Soft. |
+| Adaptive Engine fixed and load-based placement | Group 0 processors, including for Soft. Hard also requires the target group check. | An unresolved selection cannot authorize placement. |
+| Reduce affinity and Dynamic Resource Zones | A single group 0 with at least two logical processors. | No reduction or partition on multi-group layouts. |
+| [Instance Balancing](#instance-balancing-eligibility-and-pools) | Single group 0, whole eligible cores across the cohort. | No partial shares or fallback pool. |
+| [Interrupt Timing](#interrupt-timing) per-CPU breakdown | Verified single group with contiguous processor numbers at both ends of capture. | Omit per-CPU attribution rather than guessing group identity. |
+
+The picker identifies processors by group and number. The CPU load reader supplies an indexed
+vector without group labels. Load attribution on sparse and multi-group layouts still needs
+independent verification, as do ID changes, handoff and restoration on physical multi-group hardware.
+
 ### Instance Balancing eligibility and pools
 
 - Instance Balancing has a guarded backend claim, below explicit CPU Sets (Soft) and Processor Affinity (Hard) and
