@@ -18,6 +18,11 @@ compatibility-sensitive boundaries; routine window rendering and infrastructure 
 
 ## Maintenance contract
 
+For the [CPU Sets (Soft) preview and control checks](windows-cpu.md#cpu-sets-soft-and-processor-affinity-hard),
+[`cpu_set_inventory.rs`](../src/platform/windows/cpu_set_inventory.rs) calls
+[GetSystemCpuSetInformation](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getsystemcpusetinformation)
+without a target handle. Keep the allocation flag separate from target eligibility.
+
 The [executable identity reader](../src/platform/windows/executable_identity.rs) uses
 [CompareStringOrdinal](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-comparestringordinal)
 for Unicode casing. Preserve the [distinction between name and path checks](windows-priority.md#priority-control)

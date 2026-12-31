@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     cpu_topology::{CpuTopology, ProcessorId},
-    platform::windows::cpu_allocation::CpuSetRecord,
+    platform::windows::cpu_set_inventory::CpuSetRecord,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

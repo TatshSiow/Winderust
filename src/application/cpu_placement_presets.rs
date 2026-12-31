@@ -6,11 +6,54 @@ use crate::{
         ProcessorGroup, ProcessorId, SavedSelectionError, SelectionError,
     },
     memory_units::capacity_label,
+    platform::windows::cpu_set_inventory::{self, CpuSetRecord},
 };
 
 /// Read the active layout for the CPU Allocation and Process List editors.
 pub(crate) fn processor_topology() -> Result<CpuTopology, String> {
     crate::platform::windows::cpu_allocation::topology::processor_topology()
+}
+
+/// Point-in-time facts only. Never expose native IDs or infer a target's access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SoftMappingPreview {
+    Mapped { allocated: usize },
+    Missing { count: usize },
+    Unavailable,
+}
+
+impl SoftMappingPreview {
+    pub(crate) fn read(selection: &CpuSelection, topology: &CpuTopology) -> Option<Self> {
+        Self::read_with(selection, topology, || cpu_set_inventory::query().ok())
+    }
+
+    fn read_with(
+        selection: &CpuSelection,
+        topology: &CpuTopology,
+        read: impl FnOnce() -> Option<Vec<CpuSetRecord>>,
+    ) -> Option<Self> {
+        if topology.groups().len() < 2 || selection.is_empty() {
+            return None;
+        }
+        let members = selection.resolve_processors(topology).ok()?;
+        let Some(inventory) = read().and_then(cpu_set_inventory::index) else {
+            return Some(Self::Unavailable);
+        };
+        let mut allocated = 0;
+        let mut missing = 0;
+        for member in members {
+            match inventory.get(member) {
+                Some(CpuSetRecord::Allocated { .. }) => allocated += 1,
+                Some(CpuSetRecord::Unallocated { .. }) => {}
+                None => missing += 1,
+            }
+        }
+        Some(if missing == 0 {
+            Self::Mapped { allocated }
+        } else {
+            Self::Missing { count: missing }
+        })
+    }
 }
 
 /// The grid caches even a failed sample for this group. Read only on a cache miss.
@@ -199,4 +242,68 @@ pub(crate) fn processor_kind_label(kind: LogicalProcessorKind) -> String {
         LogicalProcessorKind::Standard => "cpu_allocation.core",
     })
     .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cpu_topology::{test_multi_group_topology, test_selection, test_topology};
+
+    #[test]
+    fn soft_preview_requires_current_group_qualified_mappings() {
+        let single = test_selection(1);
+        let topology = test_multi_group_topology();
+        for layout in [&test_topology(), &topology] {
+            assert_eq!(
+                SoftMappingPreview::read_with(&single, layout, || panic!("unexpected query")),
+                None,
+                "single-group or stale selections skip discovery",
+            );
+        }
+        let first = ProcessorId {
+            group: 0,
+            number: 63,
+        };
+        let second = ProcessorId {
+            group: 1,
+            number: 63,
+        };
+        let selection = CpuSelection::bind(&topology, vec![first, second]).unwrap();
+        let preview = |records| SoftMappingPreview::read_with(&selection, &topology, || records);
+        let a = CpuSetRecord::Unallocated {
+            processor: first,
+            id: 42,
+        };
+        let b = CpuSetRecord::Allocated {
+            processor: second,
+            id: 900,
+        };
+        assert_eq!(
+            preview(Some(vec![b, a])),
+            Some(SoftMappingPreview::Mapped { allocated: 1 })
+        );
+        assert_eq!(
+            preview(Some(vec![a])),
+            Some(SoftMappingPreview::Missing { count: 1 })
+        );
+        for conflict in [
+            CpuSetRecord::Unallocated {
+                processor: first,
+                id: 901,
+            },
+            CpuSetRecord::Unallocated {
+                processor: ProcessorId {
+                    group: 0,
+                    number: 0,
+                },
+                id: 42,
+            },
+        ] {
+            assert_eq!(
+                preview(Some(vec![a, b, conflict])),
+                Some(SoftMappingPreview::Unavailable)
+            );
+        }
+        assert_eq!(preview(None), Some(SoftMappingPreview::Unavailable));
+    }
 }

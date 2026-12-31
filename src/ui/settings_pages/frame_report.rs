@@ -1,3 +1,5 @@
+mod comparison;
+
 use std::{
     path::PathBuf,
     sync::{
@@ -11,7 +13,7 @@ use rust_i18n::t;
 
 use super::{setting_row, setting_select, settings_card, stateful_dialog};
 use crate::{
-    application::frame_report::{import, ImportError},
+    application::frame_report::{import, target_label, ImportError, Selection},
     metric_values::frame_report::{FrameReport, Span, BUDGET_FPS},
     ui::{job::Job, widgets::dialog_footer},
 };
@@ -25,6 +27,8 @@ pub(super) struct Editor {
     cancel: Option<Arc<AtomicBool>>,
     loaded: Option<Loaded>,
     error: Option<ImportError>,
+    import_number: u64,
+    comparison: comparison::Editor,
 }
 
 impl Drop for Editor {
@@ -75,7 +79,13 @@ impl Editor {
             // Cancellation wins even when a successful result is already queued.
             if self.cancel.take().is_some() {
                 match done.unwrap_or(Err(ImportError::Read)) {
-                    Ok(report) => self.loaded = Some(report),
+                    Ok(mut report) => {
+                        if let Some(previous) = &self.loaded {
+                            report.budget = previous.budget;
+                        }
+                        self.import_number += 1;
+                        self.loaded = Some(report);
+                    }
                     Err(ImportError::Cancelled) => {}
                     Err(error) => self.error = Some(error),
                 }
@@ -137,7 +147,13 @@ impl Editor {
                         if self.error.is_some() || self.job.pending() {
                             ui.text(t!("frame_report.previous")).muted();
                         }
-                        loaded.view(ui);
+                        self.comparison.baseline(ui);
+                        loaded.view(
+                            ui,
+                            self.import_number,
+                            &mut self.comparison,
+                            !self.job.pending(),
+                        );
                     } else {
                         ui.text(t!("frame_report.instructions"));
                     }
@@ -166,13 +182,7 @@ impl Loaded {
         let target = (report.streams.len() == 1).then_some(0);
         let mut targets = vec![(None, "—".into())];
         for (i, s) in report.streams.iter().enumerate() {
-            targets.push((
-                Some(i),
-                format!(
-                    "{} · PID {} · 0x{:X} {}",
-                    s.application, s.pid, s.chain, s.runtime
-                ),
-            ));
+            targets.push((Some(i), target_label(s)));
         }
         Self {
             file,
@@ -185,8 +195,14 @@ impl Loaded {
         }
     }
 
-    fn view(&mut self, ui: &mut Ui<'_>) {
-        ui.text(&self.file)
+    fn view(
+        &mut self,
+        ui: &mut Ui<'_>,
+        import: u64,
+        comparison: &mut comparison::Editor,
+        ready: bool,
+    ) {
+        ui.text(format_args!("#{import} · {}", self.file))
             .font_semibold()
             .truncate()
             .tooltip(&self.file);
@@ -234,7 +250,23 @@ impl Loaded {
             setting_select(ui, "frame_report.span", &mut self.span, &options);
         }
         if let Some(span) = series.spans.get(self.span) {
-            summary(ui, span, &mut self.budget);
+            let selection = Selection {
+                import,
+                stream: i,
+                display: self.display,
+                span: self.span,
+            };
+            if ready {
+                comparison.controls(ui, self, selection);
+            }
+            window(ui, span);
+            budget_picker(ui, &mut self.budget);
+            if !comparison.table(ui, selection, span, self.budget) {
+                summary(ui, span, self.budget);
+            }
+            if span.count < 1000 {
+                ui.text(t!("frame_report.short")).text_sm().muted();
+            }
         } else {
             ui.text(t!("frame_report.empty"));
         }
@@ -264,9 +296,8 @@ impl Loaded {
     }
 }
 
-fn summary(ui: &mut Ui<'_>, s: &Span, budget: &mut usize) {
+fn window(ui: &mut Ui<'_>, s: &Span) {
     let num = |v: f64| format!("{v:.2}");
-    let low = |v: Option<f64>| v.map_or_else(|| "—".into(), num);
     ui.text(t!(
         "frame_report.window",
         start = num(s.start_ms),
@@ -280,6 +311,19 @@ fn summary(ui: &mut Ui<'_>, s: &Span, budget: &mut usize) {
         elapsed = num(s.elapsed_ms)
     ))
     .font_semibold();
+}
+
+fn budget_picker(ui: &mut Ui<'_>, budget: &mut usize) {
+    let choices = std::array::from_fn::<_, { BUDGET_FPS.len() }, _>(|i| {
+        let fps = BUDGET_FPS[i];
+        (i, format!("{fps} FPS · {:.2} ms", 1000.0 / f64::from(fps)))
+    });
+    setting_select(ui, "frame_report.budget", budget, &choices);
+}
+
+fn summary(ui: &mut Ui<'_>, s: &Span, budget: usize) {
+    let num = |v: f64| format!("{v:.2}");
+    let low = |v: Option<f64>| v.map_or_else(|| "—".into(), num);
     ui.text(t!(
         "frame_report.times",
         p50 = num(s.p50_ms),
@@ -291,15 +335,7 @@ fn summary(ui: &mut Ui<'_>, s: &Span, budget: &mut usize) {
         one = low(s.low_1),
         tenth = low(s.low_01)
     ));
-    if s.count < 1000 {
-        ui.text(t!("frame_report.short")).text_sm().muted();
-    }
-    let choices = std::array::from_fn::<_, { BUDGET_FPS.len() }, _>(|i| {
-        let fps = BUDGET_FPS[i];
-        (i, format!("{fps} FPS · {:.2} ms", 1000.0 / f64::from(fps)))
-    });
-    setting_select(ui, "frame_report.budget", budget, &choices);
-    let n = s.over_budget[*budget];
+    let n = s.over_budget[budget];
     ui.text(t!(
         "frame_report.long",
         count = n,
@@ -396,6 +432,11 @@ mod tests {
                 .any(|(_, node)| node.label() == Some(summary.as_ref())
                     || node.value() == Some(summary.as_ref())));
 
+            h.resize(760, 920);
+            h.click(Role::Button, &t!("frame_report.pin"));
+            h.frame();
+            let clear = t!("frame_report.clear");
+            assert!(h.find(Role::Button, &clear).is_some());
             let (sender, receiver) = mpsc::channel();
             h.app.job = Job::from_receiver(receiver);
             let stop = Arc::new(AtomicBool::new(false));
@@ -409,6 +450,46 @@ mod tests {
             h.frame();
             assert_eq!(h.app.loaded.as_ref().unwrap().file, "a.csv");
             assert!(!h.app.job.pending());
+            assert_eq!(h.app.import_number, 1);
+            assert!(h.find(Role::Button, &clear).is_some());
+            let compare = t!("frame_report.compare");
+            assert!(h.find(Role::Button, &compare).is_none());
+
+            // A second import can have the same filename and stream IDs. Do not auto-compare.
+            let mut next = loaded("a.csv", 1);
+            let span = &mut next.report.streams[0].present.spans[0];
+            span.fps = 80.0;
+            span.elapsed_ms = 1250.0;
+            span.end_ms = 1250.0;
+            let (sender, receiver) = mpsc::channel();
+            h.app.job = Job::from_receiver(receiver);
+            h.app.cancel = Some(Arc::new(AtomicBool::new(false)));
+            assert!(sender.send(Ok(Ok(next))).is_ok());
+            h.frame();
+            assert_eq!(h.app.import_number, 2);
+            assert!(h.find(Role::Button, &compare).is_some());
+            assert!(h
+                .find(Role::Label, &t!("frame_report.difference"))
+                .is_none());
+            h.click(Role::Button, &compare);
+            h.frame();
+            let tree = h.ctx.accessibility();
+            for text in [
+                "#1 · a.csv",
+                "#2 · a.csv",
+                t!("frame_report.difference").as_ref(),
+                "-20.00",
+            ] {
+                assert!(
+                    tree.nodes
+                        .iter()
+                        .any(|(_, node)| node.label() == Some(text) || node.value() == Some(text)),
+                    "missing {text}"
+                );
+            }
+            h.click(Role::Button, &clear);
+            h.frame();
+            assert!(h.find(Role::Button, &t!("frame_report.pin")).is_some());
         });
     }
 }
