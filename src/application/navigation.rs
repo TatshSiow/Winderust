@@ -177,6 +177,7 @@ pub enum Page {
     ResourceThresholds,
     ProcessorAffinityHard,
     InstanceBalancing,
+    ProcessorGroups,
     ByFocus,
     ByTime,
     ActionLog,
@@ -184,6 +185,7 @@ pub enum Page {
     LanguageAndAppearance,
     KeyboardShortcuts,
     Notifications,
+    Diagnostics,
     ExperimentalFeatures,
     TimerResolution,
     Win32PrioritySeparation,
@@ -206,12 +208,13 @@ const POWER_PLAN_CONTROL_PAGES: [Page; 7] = [
     Page::AdaptiveProcessorPower,
     Page::AdvancedPowerPlanTuning,
 ];
-const CPU_CONTROL_PAGES: [Page; 5] = [
+const CPU_CONTROL_PAGES: [Page; 6] = [
     Page::AdaptiveEngine,
     Page::CpuLimiter,
     Page::CpuSetsSoft,
     Page::ProcessorAffinityHard,
     Page::InstanceBalancing,
+    Page::ProcessorGroups,
 ];
 const PRIORITY_CONTROL_PAGES: [Page; 7] = [
     Page::ProcessPriority,
@@ -231,11 +234,12 @@ const WATCHDOG_PAGES: [Page; 6] = [
     Page::AppSuspension,
 ];
 const ACTION_LOG_PAGES: [Page; 1] = [Page::ActionLog];
-const SETTINGS_PAGES: [Page; 5] = [
+const SETTINGS_PAGES: [Page; 6] = [
     Page::WinderustBehaviour,
     Page::LanguageAndAppearance,
     Page::KeyboardShortcuts,
     Page::Notifications,
+    Page::Diagnostics,
     Page::ExperimentalFeatures,
 ];
 const ABOUT_PAGES: [Page; 1] = [Page::About];
@@ -345,6 +349,7 @@ impl Page {
             Self::ResourceThresholds => t!("nav.resource_thresholds"),
             Self::ProcessorAffinityHard => t!("nav.processor_affinity_hard"),
             Self::InstanceBalancing => t!("nav.instance_balancing"),
+            Self::ProcessorGroups => t!("nav.processor_groups"),
             Self::ByFocus => t!("nav.by_focus"),
             Self::ByTime => t!("nav.by_time"),
             Self::ActionLog => t!("nav.action_log"),
@@ -352,6 +357,7 @@ impl Page {
             Self::LanguageAndAppearance => t!("settings.language_and_appearance"),
             Self::KeyboardShortcuts => t!("settings.keyboard_shortcuts"),
             Self::Notifications => t!("settings.notifications"),
+            Self::Diagnostics => t!("settings.diagnostics"),
             Self::ExperimentalFeatures => t!("settings.experimental_features"),
             Self::TimerResolution => t!("nav.timer_resolution"),
             Self::Win32PrioritySeparation => t!("nav.win32_priority_separation"),
@@ -387,6 +393,7 @@ impl Page {
             | Self::CpuLimiter
             | Self::CpuSetsSoft
             | Self::InstanceBalancing
+            | Self::ProcessorGroups
             | Self::ProcessorAffinityHard => Self::CpuControl,
             Self::PriorityControl
             | Self::ProcessPriority
@@ -402,6 +409,7 @@ impl Page {
             | Self::LanguageAndAppearance
             | Self::KeyboardShortcuts
             | Self::Notifications
+            | Self::Diagnostics
             | Self::ExperimentalFeatures => Self::SettingsHome,
             Self::About => Self::About,
             Self::AdvancedControls | Self::TimerResolution | Self::Win32PrioritySeparation => {
@@ -821,12 +829,21 @@ fn page_search_text(page: Page) -> String {
             "{label} {section} {} windows notifications alerts",
             t!("settings.windows_notifications"),
         ),
+        Page::ProcessorGroups => format!(
+            "{label} {section} {} {} processor groups cpu topology multi-group ideal processor",
+            t!("processor_groups.layout"),
+            t!("processor_groups.ideal"),
+        ),
+        Page::Diagnostics => format!(
+            "{label} {section} {} {} {} interrupt timing dpc isr etw diagnostics latency trace frame report fps frametime frame time presentmon csv",
+            t!("interrupt_timing.title"),
+            t!("frame_report.title"),
+            t!("frame_report.open"),
+        ),
         Page::ExperimentalFeatures => format!(
-            "{label} {section} {} {} {} {} experimental features process priority realtime advanced priority values interrupt timing dpc isr etw diagnostics latency trace",
+            "{label} {section} {} {} experimental features process priority realtime advanced priority values",
             t!("settings.expose_all_priority_values_help"),
             t!("settings.process_guard"),
-            t!("settings.diagnostics"),
-            t!("interrupt_timing.title"),
         ),
         Page::TimerResolution => format!(
             "{label} {section} {} {} timer resolution ntsettimerresolution scheduler latency wakeups battery high resolution timer foreground process rule",
@@ -992,7 +1009,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupt_timing_search_opens_experimental() {
+    fn diagnostic_and_layout_queries_open_the_read_only_pages() {
         let title = t!("interrupt_timing.title");
         let diagnostics = t!("settings.diagnostics");
         for query in [
@@ -1001,14 +1018,23 @@ mod tests {
             "DPC latency",
             "ISR",
             "ETW trace",
+            "PresentMon",
+            "FPS",
+            "frame time",
         ] {
             assert_eq!(
                 search_pages(query, false),
-                vec![Page::ExperimentalFeatures],
+                vec![Page::Diagnostics],
                 "{query}"
             );
         }
-        assert!(search_pages("ETW", false).contains(&Page::ExperimentalFeatures));
+        for query in ["CPU topology", "multi-group", "Ideal Processor"] {
+            assert_eq!(search_pages(query, false), vec![Page::ProcessorGroups]);
+        }
+        for page in [Page::ProcessorGroups, Page::Diagnostics] {
+            assert!(!page.supports_power_source_profiles());
+            assert!(feature_toggle(page).is_none());
+        }
     }
 
     #[test]

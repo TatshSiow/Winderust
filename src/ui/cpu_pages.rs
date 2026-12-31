@@ -4,6 +4,7 @@ mod cpu_allocation;
 mod cpu_limiter;
 mod instance_balancing;
 mod processor_grid;
+mod processor_groups;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -75,6 +76,7 @@ pub(super) struct Editor {
     tabs: HashMap<Page, Tab>,
     path: PathField,
     topology: Option<Result<CpuTopology, String>>,
+    group_preview: Option<Result<Box<processor_groups::Layout>, String>>,
     allocation_preset: Option<AllocationPresetDialog>,
     allocation_edit: Option<AllocationEdit>,
     adaptive_expanded: [[bool; 4]; 2],
@@ -194,6 +196,9 @@ impl Editor {
             }
             Page::InstanceBalancing => {
                 self.instance_balancing(ui, settings, status);
+            }
+            Page::ProcessorGroups => {
+                self.processor_groups(ui, &settings.global().cpu_allocation_presets);
             }
             _ => {}
         }

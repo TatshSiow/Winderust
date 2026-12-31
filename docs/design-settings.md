@@ -19,13 +19,14 @@ Use the [design spec](design.md) for shared controls, layout, and verification.
 - Experimental starts Process Guard collapsed. Sort by switch, executable or description. Search both text fields.
   Place Reset to defaults beside search. Explain that after Save, disabling protection allows all applicable
   features, including immediate action by existing rules.
-- Diagnostics opens Interrupt Timing capture, results and export in a modal.
+- Settings → Diagnostics opens the existing Interrupt Timing and Frame Report dialogs. The same
+  tools remain accessible under Experimental. Opening either page starts no capture or import.
 - Explain file operations before opening pickers. Export includes drafts. Import requires a clean draft and
   immediately replaces active settings on success.
 
 ### Frame Report
 
-In **Settings → Experimental → Diagnostics**, choose **View FPS and frame times** and
+In **Settings → Diagnostics**, choose **View FPS and frame times** and
 **Import CSV**. Use a UTF-8 [PresentMon 2.6.1 console CSV](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/README-ConsoleApplication.md#csv-columns)
 with default v3 metrics and one record per line. Keep dropped rows and enable
 `--track_frame_type` where possible. Choose one process lifetime per file. The CSV
@@ -45,6 +46,11 @@ cannot prove creation time, event loss or comparable workloads.
   1,000 by the mean of the slowest 1% or 0.1% of intervals, rounding the count
   up. These require 100 and 1,000 samples respectively. Long frames strictly
   exceed the selected budget of 1,000 divided by target FPS in milliseconds.
+- The timeline shows the selected span in interval order, from left to right.
+  Each bar shows the longest frame time in a consecutive group. Up to 120 bars
+  are shown. The last group can be shorter. The dashed line marks the selected
+  frame budget. Counts and percentiles use every valid interval, including those
+  below the peak in each group.
 - **Pin as baseline** keeps one span summary and its source in memory until cleared or exit.
   Each successful import gets its own number, even for the same filename. Choose a
   second span or import another CSV, then select **Compare selected spans**. Check
@@ -59,7 +65,7 @@ cannot prove creation time, event loss or comparable workloads.
 - Only an explicit file choice starts one read job. Cancel, close or a failed
   import preserves the previous report. The importer rejects files above 128 MiB,
   lines above 64 KiB, more than 250,001 data rows, 128 streams or 256 spans per
-  cadence. Only summaries stay in memory after import.
+  cadence. Only summaries and bounded chart peaks stay in memory after import.
 
 ### Feature tabs and navigation
 
@@ -231,8 +237,10 @@ help beside navigation. Omit power selectors for shared settings.
   help inline. Status opens a read-only view of the last accepted sample. Show each rule and verified installation,
   user/session scope, limit, count or lower bound, age, watcher coverage, qualification and notification outcome.
   Label historical paths and stale samples. Keep incidents and notification outcomes in the Action Log.
-  Set a preview grace period in seconds and choose **Preview only** for one verified installation of a saved rule.
-  The simulation is off by default. Stop preview or close Status to discard it. It never edits the rule.
+  Set the preview grace period in the rule editor. Save the rule, then choose **Preview only** for one
+  verified installation in Status. Status shows the saved duration beside each eligible installation.
+  Override it for the current dialog to try a different value without editing the rule. Close Status to
+  discard the override and stop the simulation.
 
 ### Resource Thresholds
 

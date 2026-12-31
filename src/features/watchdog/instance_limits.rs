@@ -653,6 +653,7 @@ impl RuleState {
             rule: rule.selector.value().to_owned(),
             path: path.map(str::to_owned),
             maximum: rule.max_instances,
+            preview_grace_seconds: rule.preview_grace_seconds,
             count,
             incident,
             notification,

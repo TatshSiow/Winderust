@@ -2,6 +2,8 @@ _version: 1
 
 frame_report:
   title: "畫格報告"
+  live: "即時畫格擷取"
+  live_help: "Winderust 可讀取已儲存的畫格資料，目前無法直接錄製。"
   open: "查看 FPS 與畫格時間"
   schema: "PresentMon 2.6.1 · TimeInMs"
   import: "匯入 CSV"
@@ -27,6 +29,11 @@ frame_report:
   low: "低幀率（最慢的間隔）   1%  %{one}    0.1%  %{tenth}"
   short: "樣本較短。1% 與 0.1% 低幀率分別需要 100 與 1,000 個間隔。"
   budget: "畫格時間預算"
+  timeline: "所選區段的畫格時間"
+  scale: "刻度 0–%{top} 毫秒 · 虛線表示 %{budget} 毫秒的時間預算"
+  ordinal: "間隔編號"
+  peak: "每根長條代表一個間隔。第 %{index} 個間隔最長，為 %{peak} 毫秒。"
+  grouped_peak: "每根長條顯示一組中最長的間隔，每組最多 %{size} 個。峰值為 %{peak} 毫秒，位於 %{range}。"
   long: "超出預算的間隔共 %{count} 個（%{percent}%）"
   continuity: "此類型共 %{spans} 個區段、%{invalid} 個無效間隔，時鐘重設 %{resets} 次。"
   missing_display: "有 %{count} 筆資料缺少顯示畫格間隔。"
@@ -90,6 +97,11 @@ window:
 
 instance_limits:
   preview_grace: "預覽寬限時間"
+  preview_grace_help: "在「狀態」中顯示候選執行個體前，等待 1 至 3,600 秒。此設定僅影響預覽。"
+  preview_override: "在此對話方塊中覆寫已儲存的寬限時間"
+  preview_rule_grace: "已儲存的寬限時間 · %{seconds} 秒"
+  preview_custom_grace: "暫時寬限時間 · %{seconds} 秒"
+  preview_invalid_grace: "請輸入有效的寬限時間"
   start_preview: "僅預覽"
   preview_path: "預覽 %{path}"
   stop_preview: "停止預覽"
@@ -180,6 +192,7 @@ nav:
   feature_view: "功能檢視"
   feature_page: "功能頁面"
   instance_balancing: "執行個體平衡"
+  processor_groups: "處理器群組"
   instance_limits: "執行個體限制"
   keep_running: "持續執行"
   watchdog: Watchdog
@@ -512,6 +525,7 @@ settings:
   language_and_appearance: "語言與外觀"
   experimental_features: "實驗性功能"
   diagnostics: "診斷"
+  diagnostics_help: "執行五秒的中斷計時擷取，或匯入 PresentMon CSV 檔來查看畫格時間。"
   advanced: "進階"
   apply: "套用"
   refresh: "重新整理"
@@ -1247,6 +1261,19 @@ processor_affinity_hard:
   enable: "處理器親和性（硬性）"
   enable_help: "將只使用處理器群組 0 的應用程式限制在所選的邏輯處理器上。"
 
+processor_groups:
+  layout: "處理器配置"
+  summary: "群組數 %{groups} · 邏輯處理器數 %{processors}"
+  snapshot: "開啟此頁面時讀取配置。硬體變更後請重新整理。預覽不會變更 CPU 配置。"
+  limits: "配置限制"
+  hard: "處理器親和性（硬性）與自適應引擎僅使用群組 0。任何變更前，Windows 必須先確認目標及其可用的處理器。"
+  balancing: "執行個體平衡僅支援只有群組 0 的配置。每個應用程式都必須能使用分配到的所有核心。"
+  review: "檢查自訂預設"
+  soft_only: "此配置僅適用於 CPU 集合（軟性）。"
+  both: "此配置適用於 CPU 集合（軟性）與處理器親和性（硬性）。"
+  ideal: "理想處理器"
+  ideal_help: "Winderust 目前無法驗證並還原執行緒原本的偏好處理器。"
+
 cpu_allocation:
   reported_clock: "Windows 回報的時脈 · %{frequency}"
   processor_cache: "處理器快取\n%{cache}"
@@ -1267,7 +1294,9 @@ cpu_allocation:
   core_presets: "核心預設"
   processor_group_preset: "處理器群組 %{group}"
   cross_group_hint: "CPU 集合（軟性）可跨群組選取處理器。Windows 可能會限制應用程式實際可用的處理器。"
-  mapping_found: "開啟預覽時，每個選取的處理器都有對應的 CPU 集合。Windows 已將其中 %{allocated} 個標示為已配置。實際可用的集合因應用程式而異。"
+  mapping_found: "開啟預覽時，每個選取的處理器都有對應的 CPU 集合。Windows 已將其中 %{allocated} 個標示為已配置。"
+  mapping_missing_members: "以下處理器沒有對應的 CPU 集合：%{processors}"
+  mapping_allocated_members: "Windows 將以下處理器的 CPU 集合標示為已配置：%{processors}。實際可用的集合因應用程式而異。"
   mapping_missing: "Windows 未提供 %{count} 個選取的處理器所對應的 CPU 集合。Winderust 需要完整的對應關係。"
   mapping_unavailable: "Winderust 無法確認每個選取的處理器是否都有唯一對應的 Windows CPU 集合。"
   group_zero_hint: "此處僅能選取群組 0 的處理器。如需跨群組選取，請使用 CPU 集合（軟性）規則。"

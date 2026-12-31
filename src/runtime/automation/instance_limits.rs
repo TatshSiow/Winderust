@@ -430,10 +430,9 @@ mod tests {
         let mut settings = Settings::default();
         settings.general.enabled = true;
         settings.instance_limits.enabled = true;
-        settings
-            .instance_limits
-            .rules
-            .push(InstanceLimitsRule::new(path.into()));
+        let mut rule = InstanceLimitsRule::new(path.into());
+        rule.preview_grace_seconds = 37;
+        settings.instance_limits.rules.push(rule);
         let mut shared = super::super::tests::shared_automation_state(settings);
         shared.lock_state().worker_accepting_work = true;
         shared.notify = |_, _, _| Ok(());
@@ -472,13 +471,15 @@ mod tests {
         runner.dispatch_instance_limits(&shared, &settings, events, view);
         let shown = snapshot();
         assert_eq!(shown.rows[0].incident, Incident::Excess);
+        assert_eq!(shown.rows[0].preview_grace_seconds, 37);
         let start = PreviewRequest::Start {
             row: 0,
-            grace_seconds: 1,
+            grace_seconds: shown.rows[0].preview_grace_seconds,
         };
         assert!(request_preview(&shared, &shown, start));
         assert!(!request_preview(&shared, &shown, PreviewRequest::Stop));
         let active = snapshot();
+        assert_eq!(active.preview.as_ref().unwrap().target.grace_seconds, 37);
         assert_eq!(shown.rows, active.rows);
         assert_eq!(shown.sampled_at, active.sampled_at);
         assert_eq!(shared.lock_state().change_generation, 0);
@@ -934,6 +935,11 @@ mod tests {
             .push(crate::config::InstanceLimitsRule::new(
                 r"C:\Apps\app.exe".into(),
             ));
+        state.settings = Arc::new(settings.clone());
+        settings.instance_limits.rules[0].preview_grace_seconds = 37;
+        record_settings_changes(&mut state, &settings);
+        assert!(!state.pending_instance_limits_resets.all);
+        assert!(state.pending_instance_limits_resets.paths.is_empty());
         state.settings = Arc::new(settings.clone());
         settings.instance_limits.notify = !settings.instance_limits.notify;
         record_settings_changes(&mut state, &settings);

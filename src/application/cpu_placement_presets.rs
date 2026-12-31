@@ -15,11 +15,28 @@ pub(crate) fn processor_topology() -> Result<CpuTopology, String> {
 }
 
 /// Point-in-time facts only. Never expose native IDs or infer a target's access.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SoftMappingPreview {
-    Mapped { allocated: usize },
-    Missing { count: usize },
+    Checked {
+        missing: MappingMembers,
+        allocated: MappingMembers,
+    },
     Unavailable,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct MappingMembers {
+    pub(crate) count: usize,
+    pub(crate) processors: String,
+}
+
+impl MappingMembers {
+    pub(crate) fn new(members: &[ProcessorId]) -> Self {
+        Self {
+            count: members.len(),
+            processors: processor_list(members),
+        }
+    }
 }
 
 impl SoftMappingPreview {
@@ -39,19 +56,19 @@ impl SoftMappingPreview {
         let Some(inventory) = read().and_then(cpu_set_inventory::index) else {
             return Some(Self::Unavailable);
         };
-        let mut allocated = 0;
-        let mut missing = 0;
+        // Only retain exceptions for the verified selection, formatted once on open.
+        let mut allocated = Vec::new();
+        let mut missing = Vec::new();
         for member in members {
             match inventory.get(member) {
-                Some(CpuSetRecord::Allocated { .. }) => allocated += 1,
+                Some(CpuSetRecord::Allocated { .. }) => allocated.push(*member),
                 Some(CpuSetRecord::Unallocated { .. }) => {}
-                None => missing += 1,
+                None => missing.push(*member),
             }
         }
-        Some(if missing == 0 {
-            Self::Mapped { allocated }
-        } else {
-            Self::Missing { count: missing }
+        Some(Self::Checked {
+            missing: MappingMembers::new(&missing),
+            allocated: MappingMembers::new(&allocated),
         })
     }
 }
@@ -253,6 +270,12 @@ mod tests {
     fn soft_preview_requires_current_group_qualified_mappings() {
         let single = test_selection(1);
         let topology = test_multi_group_topology();
+        assert_eq!(
+            SoftMappingPreview::read_with(&CpuSelection::default(), &topology, || panic!(
+                "unexpected query"
+            )),
+            None
+        );
         for layout in [&test_topology(), &topology] {
             assert_eq!(
                 SoftMappingPreview::read_with(&single, layout, || panic!("unexpected query")),
@@ -278,14 +301,27 @@ mod tests {
             processor: second,
             id: 900,
         };
-        assert_eq!(
-            preview(Some(vec![b, a])),
-            Some(SoftMappingPreview::Mapped { allocated: 1 })
-        );
-        assert_eq!(
-            preview(Some(vec![a])),
-            Some(SoftMappingPreview::Missing { count: 1 })
-        );
+        let unselected = CpuSetRecord::Allocated {
+            processor: ProcessorId {
+                group: 0,
+                number: 0,
+            },
+            id: 308,
+        };
+        for (records, missing, allocated) in [
+            (vec![b, unselected, a], vec![], vec![second]),
+            (vec![a, unselected], vec![second], vec![]),
+            (vec![unselected, b], vec![first], vec![second]),
+            (vec![], vec![first, second], vec![]),
+        ] {
+            assert_eq!(
+                preview(Some(records)),
+                Some(SoftMappingPreview::Checked {
+                    missing: MappingMembers::new(&missing),
+                    allocated: MappingMembers::new(&allocated),
+                })
+            );
+        }
         for conflict in [
             CpuSetRecord::Unallocated {
                 processor: first,
