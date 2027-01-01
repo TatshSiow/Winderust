@@ -58,6 +58,7 @@ frame_report:
   fps: "Mean FPS"
   low_label: "%{percent}% low FPS"
   over: "Over budget %"
+  over_counts: "Intervals over budget · Baseline %{baseline}/%{baseline_total} · Selected %{selected}/%{selected_total}"
 
 instance_balancing:
   enable: "Instance Balancing"

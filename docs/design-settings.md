@@ -71,7 +71,8 @@ cannot prove creation time, event loss or comparable workloads.
   spans compare mixed cadence only. Different label coverage or unknown identity
   permits side-by-side values only. Change is selected minus baseline. Relative
   change divides that difference by the baseline and is unavailable at zero.
-  Compare the share above the same budget in percentage points. Missing lows
+  Each span shows intervals over budget out of its total. Changing the budget
+  updates both counts. Compare the shares in percentage points. Missing lows
   stay unavailable. No baseline or frame data goes into settings or Action Log.
 - Only an explicit file choice starts one read job. Cancel, close or a failed
   import preserves the previous report. The importer rejects files above 128 MiB,

@@ -505,6 +505,7 @@ mod tests {
             let mut first = loaded("a.csv", 1);
             first.report.unidentified = 2;
             first.report.streams[0].present.invalid = 3;
+            first.report.streams[0].present.spans[0].over_budget[1] = 1;
             assert!(sender.send(Ok(Ok(first))).is_ok());
             h.frame();
             let summary = t!(
@@ -549,6 +550,7 @@ mod tests {
             let span = &mut next.report.streams[0].present.spans[0];
             span.fps = 80.0;
             span.count = 1_000;
+            span.over_budget[1] = 10;
             span.elapsed_ms = 12_500.0;
             span.end_ms = span.elapsed_ms;
             span.low_1 = Some(80.0);
@@ -579,6 +581,16 @@ mod tests {
                 .is_none());
             h.click(Role::Button, &compare);
             h.frame();
+            let counts = |baseline: usize, selected: usize| {
+                t!(
+                    "frame_report.over_counts",
+                    baseline = baseline,
+                    baseline_total = 100,
+                    selected = selected,
+                    selected_total = 1000
+                )
+            };
+            h.get(Role::Label, &counts(1, 10));
             let tree = h.ctx.accessibility();
             let title = t!("frame_report.timeline");
             let mut plots = tree.nodes.iter().filter(|(_, node)| {
@@ -603,8 +615,13 @@ mod tests {
                     "missing {text}"
                 );
             }
+            h.click(Role::ComboBox, &t!("frame_report.budget"));
+            h.click(Role::ListBoxOption, "30 FPS · 33.33 ms");
+            h.frame();
+            h.get(Role::Label, &counts(0, 0));
             h.click(Role::Button, &clear);
             h.frame();
+            assert!(h.find(Role::Label, &counts(0, 0)).is_none());
             for warning in &warnings {
                 assert!(h.find(Role::Label, warning).is_none());
             }
