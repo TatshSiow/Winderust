@@ -142,6 +142,18 @@ impl Editor {
             return false;
         }
         let show_change = matches!(scope, Comparison::Application | Comparison::Mixed);
+        let (before, baseline_over) = values(&pin.span, budget);
+        let (after, selected_over) = values(current, budget);
+        if let (Some(baseline), Some(selected)) = (baseline_over, selected_over) {
+            ui.text(t!(
+                "frame_report.over_counts",
+                baseline = baseline,
+                baseline_total = pin.span.count,
+                selected = selected,
+                selected_total = current.count
+            ))
+            .w_fill();
+        }
         ui.text(t!("frame_report.difference"))
             .text_sm()
             .w_fill()
@@ -171,8 +183,6 @@ impl Editor {
             t!("frame_report.low_label", percent = "0.1"),
             t!("frame_report.over"),
         ];
-        let before = values(&pin.span, budget);
-        let after = values(current, budget);
         fitted_table(ui, &columns, TableRows::all(labels.len()), 30, |row, i| {
             row.text(&labels[i]);
             for value in [before[i], after[i]] {
@@ -200,21 +210,26 @@ impl Editor {
     }
 }
 
-fn values(span: &Span, budget: usize) -> [Option<f64>; 7] {
+fn values(span: &Span, budget: usize) -> ([Option<f64>; 7], Option<usize>) {
     if span.count == 0 || !span.elapsed_ms.is_finite() || span.elapsed_ms <= 0.0 {
-        return [None; 7];
+        return ([None; 7], None);
     }
     let valid = |value: &f64| value.is_finite() && *value > 0.0;
-    let over = span.over_budget[budget];
-    [
+    let over = span
+        .over_budget
+        .get(budget)
+        .copied()
+        .filter(|&n| n <= span.count);
+    let metrics = [
         Some(span.fps).filter(valid),
         Some(span.p50_ms).filter(valid),
         Some(span.p95_ms).filter(valid),
         Some(span.p99_ms).filter(valid),
         span.low_1.filter(valid),
         span.low_01.filter(valid),
-        (over <= span.count).then_some(100.0 * over as f64 / span.count as f64),
-    ]
+        over.map(|n| 100.0 * n as f64 / span.count as f64),
+    ];
+    (metrics, over)
 }
 
 fn changes(before: Option<f64>, after: Option<f64>) -> (Option<f64>, Option<f64>) {

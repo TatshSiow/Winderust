@@ -58,6 +58,7 @@ frame_report:
   fps: "平均 FPS"
   low_label: "%{percent}% 低幀率"
   over: "超出預算 %"
+  over_counts: "超出預算的間隔數 · 基準 %{baseline}/%{baseline_total} · 所選區段 %{selected}/%{selected_total}"
 
 instance_balancing:
   enable: "執行個體平衡"
