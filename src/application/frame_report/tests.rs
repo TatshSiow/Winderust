@@ -22,6 +22,9 @@ fn a_pin_selects_one_span_and_never_combines_different_cadences_or_frame_populat
         span: 0,
     };
     let second = Selection { span: 1, ..first };
+    let summary = second.summary(&report, 1).unwrap();
+    assert_eq!(summary["span"], 2);
+    assert_eq!(summary["mean_fps"], 50.0);
     let pin = Baseline::pin("same.csv", &report, second).unwrap();
     assert_eq!(pin.span.fps, 50.0);
     assert_eq!(pin.comparison(&report, second), None);
@@ -84,6 +87,26 @@ fn a_single_hitch_changes_elapsed_fps_and_low_without_moving_p99() {
         assert_eq!(span.fps, 100_000.0 / total as f64);
         assert_eq!((span.p50_ms, span.p95_ms, span.p99_ms), (10.0, 10.0, 10.0));
         assert_eq!((span.low_1, span.low_01), (Some(low), None));
+        let source = Selection {
+            import: 2,
+            stream: 0,
+            display: false,
+            span: 0,
+        };
+        let summary = source.summary(&report, 1).unwrap();
+        assert_eq!(summary["frame_types"], "mixed");
+        assert_eq!(summary["mean_fps"], span.fps);
+        assert_eq!(summary["low_1_percent_fps"], low);
+        assert_eq!(summary["over_budget"], long);
+        assert_eq!(summary["over_budget_percent"], long as f64);
+        for key in [
+            "stream_missing_display",
+            "stream_generated",
+            "low_0_1_percent_fps",
+        ] {
+            assert_eq!(summary.get(key), Some(&serde_json::Value::Null));
+        }
+        assert!(source.summary(&report, BUDGET_FPS.len()).is_none());
     }
 }
 
@@ -158,6 +181,14 @@ fn stream_identity_and_display_gaps_never_mix_cadences() {
             span: 0,
         };
         let pin = Baseline::pin("a.csv", &report, source).unwrap();
+        let summary = source.summary(&report, 1).unwrap();
+        assert_eq!(
+            summary["cadence"],
+            if display { "display" } else { "present" }
+        );
+        assert_eq!(summary["cadence_invalid_intervals"], invalid);
+        assert_eq!(summary["stream_missing_display"], 1);
+        assert_eq!(summary["capture_unidentified_rows"], 1);
         assert_eq!(
             (pin.unidentified, pin.missing_display, pin.invalid),
             (1, 1, invalid)

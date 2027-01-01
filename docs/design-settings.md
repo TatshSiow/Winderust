@@ -74,6 +74,11 @@ cannot prove creation time, event loss or comparable workloads.
   Each span shows intervals over budget out of its total. Changing the budget
   updates both counts. Compare the shares in percentage points. Missing lows
   stay unavailable. No baseline or frame data goes into settings or Action Log.
+- **Copy span as JSON** copies only the selected span, even during a comparison.
+  It includes the current FPS budget, counts, timings and quality counters.
+  Unavailable lows and unrecorded counters are null. Import, stream and span
+  numbers are local to the session. Filenames, executable names, process IDs,
+  swap-chain addresses and individual frames stay out of the clipboard.
 - Only an explicit file choice starts one read job. Cancel, close or a failed
   import preserves the previous report. The importer rejects files above 128 MiB,
   lines above 64 KiB, more than 250,001 data rows, 128 streams or 256 spans per

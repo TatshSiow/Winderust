@@ -7,6 +7,7 @@ frame_report:
   open: "View FPS and frame times"
   schema: "PresentMon 2.6.1 · TimeInMs"
   import: "Import CSV"
+  copy: "Copy span as JSON"
   loading: "Reading frame intervals…"
   instructions: "Choose a UTF-8 console CSV from one process lifetime. Keep dropped rows and use the default v3 metrics. Winderust reads the file locally and starts no capture."
   read: "Couldn’t read the file. Check access and UTF-8 encoding."
