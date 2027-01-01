@@ -245,6 +245,12 @@ fn clock_and_type_breaks_need_fresh_anchors() {
 
 #[test]
 fn malformed_oversized_and_cancelled_imports_do_not_publish_prefixes() {
+    let quoted = read(&format!(
+        "{HEADER}\r\n\"a,\"\"b\"\"\",1,2,0,NA\r\n\"a,\"\"b\"\"\",1,2,\"10\",\"10\"\r\n"
+    ))
+    .unwrap();
+    assert_eq!(quoted.streams[0].application, "a,\"b\"");
+    assert_eq!(quoted.streams[0].present.spans[0].elapsed_ms, 10.0);
     for header in [
         HEADER.replace("TimeInMs", "TimeInSeconds"),
         format!("{HEADER},TimeInQPC"),
@@ -254,10 +260,18 @@ fn malformed_oversized_and_cancelled_imports_do_not_publish_prefixes() {
         assert_eq!(read(&header).unwrap_err(), ImportError::Header);
     }
     let rows = format!("{HEADER}\na,1,2,0,NA\na,1,2,10,10\n");
-    assert_eq!(
-        read(&format!("{rows}too,few")).unwrap_err(),
-        ImportError::Record(4)
-    );
+    for bad in [
+        "too,few",
+        "a,1,2,20,\"1\"0",
+        "a,1,2,20,1\"0\"",
+        "a,1,2,20,\"10",
+    ] {
+        assert_eq!(
+            read(&format!("{rows}{bad}")).unwrap_err(),
+            ImportError::Record(4),
+            "{bad}"
+        );
+    }
     assert_eq!(
         read(&format!("{rows}\"{}", "x".repeat(MAX_LINE as usize))).unwrap_err(),
         ImportError::Limit
