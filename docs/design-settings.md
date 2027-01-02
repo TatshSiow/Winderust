@@ -37,7 +37,9 @@ The command examples are selectable text. Viewing them never starts a listener o
 
 In **Settings → Diagnostics**, choose **View FPS and frame times** and
 **Import CSV**. Use a UTF-8 [PresentMon 2.6.1 console CSV](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/README-ConsoleApplication.md#csv-columns)
-with default v3 metrics and one record per line. Keep dropped rows and enable
+with default v3 metrics and one record per line. Quote the entire field if it
+contains a comma or quotation mark. Double any quotation marks inside it.
+Malformed quoting rejects the whole import. Keep dropped rows and enable
 `--track_frame_type` where possible. Choose one process lifetime per file. The CSV
 cannot prove creation time, event loss or comparable workloads.
 
