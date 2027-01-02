@@ -9,7 +9,7 @@ pub(crate) struct PlacementPolicies {
 }
 
 impl PlacementPolicies {
-    pub(crate) fn needs_load(&self, settings: &AdaptiveEngineProcessSettings) -> bool {
+    fn needs_load(&self, settings: &AdaptiveEngineProcessSettings) -> bool {
         let fixed_selection = settings.cpu_allocation_method.uses_processor_selection();
         (self.limit && fixed_selection && settings.background_processor_selection.uses_percentage())
             || (self.zones
@@ -38,10 +38,17 @@ pub(crate) struct PlacementInputs<'a> {
     topology: Option<Result<&'a CpuTopology, &'a str>>,
     policies: PlacementPolicies,
     processors: Vec<LogicalProcessorInfo>,
+    indexed_load_supported: bool,
     zone_domain_available: bool,
     limiter_error: Option<String>,
     zone_error: Option<String>,
     now: Instant,
+}
+
+impl PlacementInputs<'_> {
+    pub(crate) fn should_sample_load(&self) -> bool {
+        self.indexed_load_supported && self.policies.needs_load(self.settings)
+    }
 }
 
 impl PlacementPolicies {
@@ -93,6 +100,9 @@ impl PlacementPolicies {
             topology,
             policies,
             processors,
+            indexed_load_supported: topology
+                .and_then(Result::ok)
+                .is_some_and(CpuTopology::supports_indexed_loads),
             zone_domain_available,
             limiter_error,
             zone_error,
@@ -113,11 +123,21 @@ impl PlacementHistory {
             topology,
             policies,
             processors,
+            indexed_load_supported,
             zone_domain_available,
             limiter_error,
             zone_error,
             now,
         } = inputs;
+        // Never let a partial array or a changed layout reuse a previous load-based mask.
+        let usages = if indexed_load_supported
+            && usages.is_none_or(|loads| loads.len() == processors.len())
+        {
+            usages
+        } else {
+            self.cpu_allocation_selection = [None; 2];
+            None
+        };
         let fixed_selection = settings.cpu_allocation_method.uses_processor_selection();
         let cpu_allocation_mask = (policies.limit && limiter_error.is_none())
             .then(|| {
@@ -379,6 +399,76 @@ impl PlacementHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placement_rejects_unlabelled_loads_outside_one_dense_group() {
+        use crate::cpu_topology::{test_multi_group_topology, test_topology, ProcessorGroup};
+
+        let dense = test_topology();
+        let multi = test_multi_group_topology();
+        let sparse = CpuTopology::new(
+            vec![
+                dense.processors()[0].clone(),
+                dense.processors()[63].clone(),
+            ],
+            vec![ProcessorGroup {
+                number: 0,
+                active_mask: 1 | (1 << 63),
+            }],
+            vec![],
+            vec![],
+        )
+        .unwrap();
+        let mut settings = AdaptiveEngineProcessSettings {
+            cpu_allocation_method: CpuAllocationMethod::CpuSetsSoft,
+            background_processor_selection: BackgroundProcessorSelection::LeastUsed,
+            limit_background_processors_during_restraint: true,
+            processor_limit_percent: 1,
+            ..Default::default()
+        };
+        let policies = PlacementPolicies {
+            limit: true,
+            zones: true,
+        };
+        let now = Instant::now();
+        let mut history = PlacementHistory::default();
+        let mut select = |settings: &AdaptiveEngineProcessSettings,
+                          layout: &CpuTopology,
+                          loads: &[f32],
+                          request| {
+            let inputs = policies.prepare(settings, Some(Ok(layout)), now);
+            assert_eq!(inputs.should_sample_load(), request);
+            history.select(inputs, Some(loads), &mut Default::default())
+        };
+        let mut loads = [80.0; 64];
+        loads[63] = 1.0;
+        let initial = select(&settings, &dense, &loads, true);
+        assert_eq!(
+            initial.limit.unwrap().resolve_group_zero(&dense),
+            Ok(1 << 63)
+        );
+        assert!(initial.zones.is_some());
+        for (layout, readings, request) in [
+            (&multi, &[1.0; 66][..], false),
+            (&multi, &loads[..], false),
+            (&sparse, &loads[..], false),
+            (&dense, &loads[..63], true),
+            (&dense, &[1.0; 65][..], true),
+        ] {
+            let blocked = select(&settings, layout, readings, request);
+            assert!(blocked.limit.is_none() && blocked.zones.is_none());
+        }
+        // A recovered sample must not inherit the scoped restraint's previous hold.
+        loads.swap(0, 63);
+        let fresh = select(&settings, &dense, &loads, true);
+        assert_eq!(fresh.limit.unwrap().resolve_group_zero(&dense), Ok(1));
+
+        settings.background_processor_selection = BackgroundProcessorSelection::Custom;
+        settings.specific_processors = CpuSelection::from_group_zero_mask(&multi, 2).unwrap();
+        let fixed = select(&settings, &multi, &loads, false);
+        assert_eq!(fixed.limit.unwrap().resolve_group_zero(&multi), Ok(2));
+        assert!(fixed.zones.is_none());
+    }
 
     #[test]
     fn sparse_load_requires_every_selected_processor_before_hysteresis() {
