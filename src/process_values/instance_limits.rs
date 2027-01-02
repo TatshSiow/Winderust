@@ -69,6 +69,7 @@ pub(crate) enum PreviewOutcome {
     Within,
     Incomplete,
     Ambiguous,
+    OverCapacity { count: u32 },
     Owner,
     ForegroundUnavailable,
     Foreground,

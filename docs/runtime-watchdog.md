@@ -123,12 +123,16 @@
 - In Status, **Preview only** selects one installation. The duration comes from the accepted sample
   unless **Override saved grace for this dialog** is on. Grace starts at the next complete qualifying
   sample. Starting, stopping and overriding in Status neither save settings nor request a scan.
-- The existing count pass supplies up to 128 exact PID and creation-time pairs for that path. Control releases
+- The existing count pass supplies up to 128 exact PID and creation-time pairs for that path. When a
+  single verified installation exceeds this capacity, Status shows the exact count and the preview limit.
+  Preview clears grace and selects no PID. Counting and notifications continue independently. Control releases
   handles as usual. [Preview policy](../src/features/watchdog/instance_limits/preview.rs) requires an exact count
   above the limit, identical membership and a unique newest member. Incomplete or ambiguous evidence, a path
   spelling difference, a foreground or unknown target, competing ownership, or a gap over three seconds clears
   grace. A foreground change or queued command during publication keeps the selected installation
-  and restarts qualification. A fresh sample must begin after the deadline.
+  and restarts qualification. Instance Limits records a focus change during the pass even when
+  no other feature needs a wake. The next scheduled sample starts fresh without an extra scan.
+  A fresh sample must begin after the deadline.
 - The foreground PID comes from the same automation cycle. Only the newest instance is considered. No older
   process substitutes for it. Keep Running, Instance Balancing, pending or active controls and unavailable
   suspension ownership conservatively block preview even when the managed process may be unrelated. The

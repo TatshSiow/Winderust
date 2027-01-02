@@ -6,7 +6,8 @@ use rust_i18n::t;
 use crate::{
     process_values::instance_limits::{
         Incident, Installation, InstanceLimitsStatus, Notification, Preview, PreviewOutcome,
-        PreviewRequest, SampleCount, DEFAULT_PREVIEW_SECONDS, MAX_PREVIEW_SECONDS, MAX_SAMPLE_AGE,
+        PreviewRequest, SampleCount, DEFAULT_PREVIEW_SECONDS, MAX_PREVIEW_MEMBERS,
+        MAX_PREVIEW_SECONDS, MAX_SAMPLE_AGE,
     },
     ui::widgets::table_settings_dialog,
 };
@@ -186,6 +187,11 @@ fn progress(ui: &mut Ui<'_>, preview: &Preview) {
         PreviewOutcome::Within => t!("instance_limits.preview_within"),
         PreviewOutcome::Incomplete => t!("instance_limits.preview_incomplete"),
         PreviewOutcome::Ambiguous => t!("instance_limits.preview_ambiguous"),
+        PreviewOutcome::OverCapacity { count } => t!(
+            "instance_limits.preview_capacity",
+            count = count,
+            limit = MAX_PREVIEW_MEMBERS
+        ),
         PreviewOutcome::Owner => t!("instance_limits.preview_owner"),
         PreviewOutcome::ForegroundUnavailable => t!("instance_limits.preview_unknown_focus"),
         PreviewOutcome::Foreground => t!("instance_limits.preview_focus"),
@@ -436,8 +442,25 @@ mod tests {
             test.frame();
             test.get(Role::Label, &result);
             test.get(Role::Button, &t!("instance_limits.stop_preview"));
+            let count_above_cap = MAX_PREVIEW_MEMBERS as u32 + 1;
+            test.app.2.rows[0].count = SampleCount::Exact(count_above_cap);
+            let preview = std::sync::Arc::get_mut(test.app.2.preview.as_mut().unwrap()).unwrap();
+            preview.outcome = PreviewOutcome::OverCapacity {
+                count: count_above_cap,
+            };
+            let capacity = t!(
+                "instance_limits.preview_capacity",
+                count = count_above_cap,
+                limit = MAX_PREVIEW_MEMBERS
+            );
+            test.frame();
+            test.get(Role::Label, &capacity);
+            assert!(test.find(Role::Label, &result).is_none());
+            test.get(Role::Label, &t!("instance_limits.excess"));
+            test.get(Role::Label, &t!("instance_limits.notify_failed"));
             test.app.2.sampled_at = Some(Instant::now() - Duration::from_secs(4));
             test.frame();
+            assert!(test.find(Role::Label, &capacity).is_none());
             assert!(test.find(Role::Label, &result).is_none());
             test.app.2.watcher_active = false;
             test.frame();

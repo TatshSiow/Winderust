@@ -162,7 +162,14 @@ impl Editor {
                         ui.text(t!("frame_report.instructions"));
                     }
                 });
-                if dialog_footer(ui, |ui| ui.button(t!("common.close")).outline().clicked()) {
+                if dialog_footer(ui, |ui| {
+                    if let Some(loaded) = &self.loaded {
+                        if !self.job.pending() {
+                            loaded.copy_summary(ui, self.import_number);
+                        }
+                    }
+                    ui.button(t!("common.close")).outline().clicked()
+                }) {
                     self.cancel();
                     ui.close_dialog(DIALOG);
                 }
@@ -182,6 +189,20 @@ struct Loaded {
 }
 
 impl Loaded {
+    fn copy_summary(&self, ui: &mut Ui<'_>, import: u64) {
+        let Some(target) = self.target else { return };
+        let selection = self.selection(import, target);
+        if selection.available(&self.report)
+            && ui.key(("copy", selection, self.budget), |ui| {
+                ui.button(t!("frame_report.copy")).outline().clicked()
+            })
+        {
+            if let Some(summary) = selection.summary(&self.report, self.budget) {
+                ui.copy_text(summary);
+            }
+        }
+    }
+
     fn selection(&self, import: u64, stream: usize) -> Selection {
         Selection {
             import,
@@ -422,6 +443,8 @@ mod tests {
             h.frame();
             let title = t!("frame_report.timeline");
             assert!(h.find(Role::Image, &title).is_none());
+            let copy = t!("frame_report.copy");
+            assert!(h.find(Role::Button, &copy).is_none());
             h.click(Role::ComboBox, &t!("frame_report.target"));
             h.click(Role::ListBoxOption, &second);
             h.frame();
@@ -437,12 +460,19 @@ mod tests {
                 let image = h.get(Role::Image, &title);
                 assert_eq!(image.node.value(), Some(value.as_str()));
                 assert!(image.rect().w > 0.0 && image.rect().right() <= 540.0);
+                let text = h.click(Role::Button, &copy).clipboard.unwrap();
+                let summary: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(summary["stream"], 2);
+                assert_eq!(summary["budget_fps"], if ms == "16.67" { 60 } else { 30 });
+                assert!(!text.contains("game.exe") && !text.contains("a.csv"));
+                assert!(h.frame().clipboard.is_none());
             }
             h.click(Role::ComboBox, &t!("frame_report.metric"));
             h.click(Role::ListBoxOption, &t!("frame_report.display"));
             h.frame();
             assert!(h.find(Role::Image, &title).is_none());
             assert!(h.find(Role::Label, &t!("frame_report.empty")).is_some());
+            assert!(h.find(Role::Button, &copy).is_none());
         });
     }
 
@@ -505,6 +535,7 @@ mod tests {
             let mut first = loaded("a.csv", 1);
             first.report.unidentified = 2;
             first.report.streams[0].present.invalid = 3;
+            first.report.streams[0].present.spans[0].over_budget[1] = 1;
             assert!(sender.send(Ok(Ok(first))).is_ok());
             h.frame();
             let summary = t!(
@@ -533,6 +564,7 @@ mod tests {
             h.frame();
             h.click(Role::Button, &t!("common.cancel"));
             assert!(stop.load(Ordering::Relaxed));
+            assert!(h.find(Role::Button, &t!("frame_report.copy")).is_none());
             let next = loaded("b.csv", 2);
             assert_eq!(next.target, None, "multiple swap chains require a choice");
             assert!(sender.send(Ok(Ok(next))).is_ok());
@@ -549,6 +581,7 @@ mod tests {
             let span = &mut next.report.streams[0].present.spans[0];
             span.fps = 80.0;
             span.count = 1_000;
+            span.over_budget[1] = 10;
             span.elapsed_ms = 12_500.0;
             span.end_ms = span.elapsed_ms;
             span.low_1 = Some(80.0);
@@ -579,6 +612,16 @@ mod tests {
                 .is_none());
             h.click(Role::Button, &compare);
             h.frame();
+            let counts = |baseline: usize, selected: usize| {
+                t!(
+                    "frame_report.over_counts",
+                    baseline = baseline,
+                    baseline_total = 100,
+                    selected = selected,
+                    selected_total = 1000
+                )
+            };
+            h.get(Role::Label, &counts(1, 10));
             let tree = h.ctx.accessibility();
             let title = t!("frame_report.timeline");
             let mut plots = tree.nodes.iter().filter(|(_, node)| {
@@ -603,8 +646,21 @@ mod tests {
                     "missing {text}"
                 );
             }
+            h.click(Role::ComboBox, &t!("frame_report.budget"));
+            h.click(Role::ListBoxOption, "30 FPS · 33.33 ms");
+            h.frame();
+            h.get(Role::Label, &counts(0, 0));
+            let text = h
+                .click(Role::Button, &t!("frame_report.copy"))
+                .clipboard
+                .unwrap();
+            let summary: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(summary["import"], 2);
+            assert_eq!(summary["intervals"], 1_000);
+            assert_eq!(summary["capture_unidentified_rows"], 0);
             h.click(Role::Button, &clear);
             h.frame();
+            assert!(h.find(Role::Label, &counts(0, 0)).is_none());
             for warning in &warnings {
                 assert!(h.find(Role::Label, warning).is_none());
             }

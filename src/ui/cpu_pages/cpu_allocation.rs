@@ -5,7 +5,7 @@ use rust_i18n::t;
 use crate::{
     application::{
         cpu_placement_presets::{
-            core_presets, saved_selection_error, selection_text, SoftMappingPreview,
+            core_presets, saved_selection_error, selection_text, MappingMembers, SoftMappingPreview,
         },
         process_rules::can_add_process_target,
         SettingsEditor,
@@ -519,6 +519,16 @@ fn soft_mapping_summary(ui: &mut Ui<'_>, mapping: &SoftMappingPreview) {
     } else {
         ui.alert(t!("cpu_allocation.mapping_missing", count = missing.count))
             .tone(Tone::Warning);
+    }
+    soft_mapping_members(ui, missing, allocated);
+}
+
+pub(super) fn soft_mapping_members(
+    ui: &mut Ui<'_>,
+    missing: &MappingMembers,
+    allocated: &MappingMembers,
+) {
+    if missing.count != 0 {
         ui.text(t!(
             "cpu_allocation.mapping_missing_members",
             processors = missing.processors.as_str()
@@ -699,7 +709,6 @@ mod tests {
 
     #[test]
     fn processor_picker_keeps_missing_and_unsupported_members_distinct_in_both_languages() {
-        use crate::application::cpu_placement_presets::MappingMembers;
         use crate::cpu_topology::{LogicalProcessor, ProcessorGroup, ProcessorId};
 
         struct Picker {

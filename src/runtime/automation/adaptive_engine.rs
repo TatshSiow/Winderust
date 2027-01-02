@@ -603,10 +603,6 @@ impl AdaptiveEngineProcessManager {
             .as_ref()
             .map(|value| value.as_deref().map_err(String::as_str));
         let mut allocation_error = None;
-        let needs_load = policies.needs_load(settings);
-        if !needs_load {
-            self.per_processor_usage = PerProcessorUsageMonitor::default();
-        }
         let audio_process_ids = cpu_pressure_restraint_applies
             .then(|| {
                 read_active_audio().map_err(|error| {
@@ -618,9 +614,12 @@ impl AdaptiveEngineProcessManager {
             .and_then(Result::ok);
         if audio_process_ids.is_some() || independent_placement_applies {
             let inputs = policies.prepare(settings, topology, Instant::now());
-            let usages = needs_load
-                .then(|| self.per_processor_usage.sample())
-                .flatten();
+            let usages = if inputs.should_sample_load() {
+                self.per_processor_usage.sample()
+            } else {
+                self.per_processor_usage = PerProcessorUsageMonitor::default();
+                None
+            };
             let PlacementSelections {
                 limit: cpu_allocation_selection,
                 zones: zone_selections,
@@ -681,6 +680,7 @@ impl AdaptiveEngineProcessManager {
         } else {
             self.tracked_processes.clear();
             self.placement = PlacementHistory::default();
+            self.per_processor_usage = PerProcessorUsageMonitor::default();
         }
 
         let RestraintOutcome {

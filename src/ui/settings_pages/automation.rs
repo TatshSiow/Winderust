@@ -36,7 +36,6 @@ pub(super) fn view(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
 
     let draft = settings.global();
     let saved = settings.persisted();
-    let advanced = draft.advanced.show_advanced_controls;
     settings_section(ui, &t!("settings.configured_features"), |ui| {
         ui.text(t!("settings.configured_help")).w_fill().muted();
         settings_card(ui).children(|ui| {
@@ -54,12 +53,9 @@ pub(super) fn view(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
                     ui.separator();
                 }
                 ui.text(t!(title)).font_medium();
-                ui.text(feature_names(source, profiled, advanced)).w_fill();
-                if loaded
-                    && !configured(previous, profiled, advanced)
-                        .eq(configured(source, profiled, advanced))
-                {
-                    let names = feature_names(previous, profiled, advanced);
+                ui.text(feature_names(source, profiled)).w_fill();
+                if loaded && !configured(previous, profiled).eq(configured(source, profiled)) {
+                    let names = feature_names(previous, profiled);
                     ui.text(t!("settings.saved_value", value = names))
                         .w_fill()
                         .muted();
@@ -86,20 +82,20 @@ pub(super) fn view(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
 
 fn configured(
     settings: &Settings,
-    profiled: bool,
-    advanced: bool,
+    supports_power_source_profiles: bool,
 ) -> impl Iterator<Item = Page> + '_ {
-    workspace_sections(advanced)
+    // Hiding Advanced Controls changes navigation only.
+    workspace_sections(true)
         .flat_map(|section| section.pages.iter().copied())
         .filter(move |page| {
-            page.supports_power_source_profiles() == profiled
+            page.supports_power_source_profiles() == supports_power_source_profiles
                 && feature_page_enabled(settings, *page) == Some(true)
         })
 }
 
-fn feature_names(settings: &Settings, profiled: bool, advanced: bool) -> String {
+fn feature_names(settings: &Settings, profiled: bool) -> String {
     let mut names = String::new();
-    for page in configured(settings, profiled, advanced) {
+    for page in configured(settings, profiled) {
         if !names.is_empty() {
             names.push_str(" · ");
         }
@@ -159,6 +155,7 @@ mod tests {
                 settings.cpu_limiter.enabled = true;
                 settings.timer_resolution.enabled = true;
                 settings.battery_profile_mut().cpu_limiter.enabled = false;
+                settings.battery_profile_mut().timer_resolution.enabled = false;
                 settings.battery_profile_mut().process_priority.enabled = true;
                 let mut editor = SettingsEditor::with_memory_storage(settings);
                 editor.select_power_source(PowerSourceProfile::OnBattery);
@@ -171,12 +168,14 @@ mod tests {
                 );
                 test.ctx.set_locale(crate::ui::locale(language));
                 test.frame();
-                for page in [Page::MemoryTrim, Page::CpuLimiter, Page::ProcessPriority] {
-                    test.get(Role::Label, &page.label());
-                }
-                assert!(test
-                    .find(Role::Label, &Page::TimerResolution.label())
-                    .is_none());
+                let timer = Page::TimerResolution.label();
+                let ac = format!("{} · {timer}", Page::CpuLimiter.label());
+                let battery = Page::ProcessPriority.label();
+                assert!(!test.app.0.global().advanced.show_advanced_controls);
+                assert!(!search_pages(&timer, false).contains(&Page::TimerResolution));
+                test.get(Role::Label, &Page::MemoryTrim.label());
+                test.get(Role::Label, &ac);
+                test.get(Role::Label, &battery);
                 test.click(Role::Button, &t!("settings.cli_commands"));
                 test.get(
                     Role::Label,
@@ -191,14 +190,28 @@ mod tests {
                     test.app.0.selected_power_source(),
                     PowerSourceProfile::OnBattery
                 );
+                test.app.0.edit_global(|draft| {
+                    draft.timer_resolution.enabled = false;
+                    draft.battery_profile_mut().timer_resolution.enabled = true;
+                });
+                test.frame();
+                test.get(Role::Label, &Page::CpuLimiter.label());
+                test.get(Role::Label, &format!("{battery} · {timer}"));
+                for saved in [&ac, &battery] {
+                    test.get(Role::Label, &t!("settings.saved_value", value = saved));
+                }
+                test.app.0.cancel();
+                test.frame();
+                test.get(Role::Label, &ac);
+                test.get(Role::Label, &battery);
                 test.app
                     .0
-                    .edit_global(|draft| draft.cpu_limiter.enabled = false);
+                    .edit_global(|s| s.advanced.show_advanced_controls = true);
                 test.frame();
-                test.get(
-                    Role::Label,
-                    &t!("settings.saved_value", value = Page::CpuLimiter.label()),
-                );
+                test.get(Role::Label, &ac);
+                assert!(test
+                    .find(Role::Label, &t!("settings.saved_value", value = &ac))
+                    .is_none());
                 test.app.0.cancel();
                 assert!(!test.app.0.has_unsaved_changes());
                 assert!(test.app.0.global().cpu_limiter.enabled);
@@ -212,6 +225,7 @@ mod tests {
                     );
                     test.app.0.edit_global(|s| {
                         s.general.enabled = false;
+                        s.timer_resolution.enabled = true;
                         s.cpu_limiter.enabled = true;
                     });
                     test.frame();
@@ -221,6 +235,9 @@ mod tests {
                             .find(Role::Label, &t!("settings.saved_value", value = value))
                             .is_none());
                     }
+                    assert!(test.all(Role::Label).iter().any(|row| {
+                        row.name().is_some_and(|name| name.contains(timer.as_str()))
+                    }));
                 }
             }
         });

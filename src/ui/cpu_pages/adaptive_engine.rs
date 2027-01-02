@@ -1002,6 +1002,14 @@ fn adaptive_processors(
     let mut changed = select(ui, key, selected, &choices);
     if *selected == BackgroundProcessorSelection::Custom {
         changed |= processor_picker(ui, selection, topology, true, presets);
+    } else if selected.uses_percentage()
+        && topology.is_some_and(|layout| {
+            !layout.supports_indexed_loads() && (!zoning || layout.groups().len() == 1)
+        })
+    {
+        ui.text(t!("cpu_allocation.indexed_load_required"))
+            .w_fill()
+            .muted();
     }
     changed
 }
@@ -1013,6 +1021,42 @@ mod tests {
     use cpui::{App, Context, Offscreen, Theme};
 
     struct Setup(Editor, SettingsEditor);
+
+    #[test]
+    fn least_used_notice_follows_the_current_layout_and_selection_in_both_languages() {
+        use crate::cpu_topology::{test_multi_group_topology, test_topology};
+        struct Picker(CpuTopology, BackgroundProcessorSelection);
+        impl App for Picker {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.column().w_fill().children(|ui| {
+                    adaptive_processors(
+                        ui,
+                        false,
+                        &mut self.1,
+                        &mut CpuSelection::default(),
+                        Some(&self.0),
+                        &[],
+                    );
+                });
+            }
+        }
+        crate::ui::test_both_languages(|language| {
+            let mut page = cpui_test::Harness::new(Picker(
+                test_multi_group_topology(),
+                BackgroundProcessorSelection::LeastUsed,
+            ));
+            page.ctx.set_locale(crate::ui::locale(language));
+            let warning = t!("cpu_allocation.indexed_load_required");
+            page.frame();
+            page.get(Role::Label, &warning);
+            page.app.1 = BackgroundProcessorSelection::PerformanceCores;
+            page.frame();
+            assert!(page.find(Role::Label, &warning).is_none());
+            page.app = Picker(test_topology(), BackgroundProcessorSelection::LeastUsed);
+            page.frame();
+            assert!(page.find(Role::Label, &warning).is_none());
+        });
+    }
 
     impl App for Setup {
         fn ui(&mut self, ui: &mut Ui<'_>) {

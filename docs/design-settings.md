@@ -7,8 +7,9 @@ Use the [design spec](design.md) for shared controls, layout, and verification.
 ### Automation
 
 Settings → Automation edits the shared Winderust master switch through Save and Discard.
-Tray and system-wide toggles still apply immediately. The preview groups visible feature
-switches by shared, Plugged In and On Battery settings and shows the saved value beside
+Tray and system-wide toggles still apply immediately. The preview includes enabled
+switches even when their pages are hidden. Hiding Advanced Controls leaves Timer Resolution
+configured. The preview groups shared, Plugged In and On Battery settings and shows the saved value beside
 any changed list. If loading fails, warn before replacement and leave saved values
 unavailable. Rules, eligibility and live ownership are evaluated separately.
 The command examples are selectable text. Viewing them never starts a listener or runs a command.
@@ -37,7 +38,9 @@ The command examples are selectable text. Viewing them never starts a listener o
 
 In **Settings → Diagnostics**, choose **View FPS and frame times** and
 **Import CSV**. Use a UTF-8 [PresentMon 2.6.1 console CSV](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/README-ConsoleApplication.md#csv-columns)
-with default v3 metrics and one record per line. Keep dropped rows and enable
+with default v3 metrics and one record per line. Quote the entire field if it
+contains a comma or quotation mark. Double any quotation marks inside it.
+Malformed quoting rejects the whole import. Keep dropped rows and enable
 `--track_frame_type` where possible. Choose one process lifetime per file. The CSV
 cannot prove creation time, event loss or comparable workloads.
 
@@ -71,8 +74,14 @@ cannot prove creation time, event loss or comparable workloads.
   spans compare mixed cadence only. Different label coverage or unknown identity
   permits side-by-side values only. Change is selected minus baseline. Relative
   change divides that difference by the baseline and is unavailable at zero.
-  Compare the share above the same budget in percentage points. Missing lows
+  Each span shows intervals over budget out of its total. Changing the budget
+  updates both counts. Compare the shares in percentage points. Missing lows
   stay unavailable. No baseline or frame data goes into settings or Action Log.
+- **Copy span as JSON** copies only the selected span, even during a comparison.
+  It includes the current FPS budget, counts, timings and quality counters.
+  Unavailable lows and unrecorded counters are null. Import, stream and span
+  numbers are local to the session. Filenames, executable names, process IDs,
+  swap-chain addresses and individual frames stay out of the clipboard.
 - Only an explicit file choice starts one read job. Cancel, close or a failed
   import preserves the previous report. The importer rejects files above 128 MiB,
   lines above 64 KiB, more than 250,001 data rows, 128 streams or 256 spans per

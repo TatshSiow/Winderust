@@ -126,8 +126,20 @@ pub(super) fn notify_windows_event(shared: &SharedAutomationState, event: Window
     if state.stop_requested
         || (event == WindowsAutomationEvent::SessionNotificationsRestored
             && state.pending_events.resource_thresholds_watcher_gap)
-        || !windows_event_wake_required(&state.settings, event)
     {
+        return;
+    }
+    if !windows_event_wake_required(&state.settings, event) {
+        // A focus change can invalidate an in-flight preview without scheduling a pass.
+        if event == WindowsAutomationEvent::ForegroundChanged
+            && state
+                .status
+                .instance_limits
+                .as_ref()
+                .is_some_and(|view| view.preview.is_some())
+        {
+            state.pending_events.instance_preview_focus_changed = true;
+        }
         return;
     }
 
