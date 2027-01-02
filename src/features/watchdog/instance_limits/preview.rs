@@ -78,10 +78,13 @@ pub(crate) fn advance(
     let Some(SampleCount::Exact(count)) = matching.next().map(|row| row.count) else {
         return stopped(Incomplete);
     };
-    if matching.next().is_some()
-        || count as usize != members.len()
-        || members.len() > MAX_PREVIEW_MEMBERS
-    {
+    if matching.next().is_some() {
+        return stopped(Ambiguous);
+    }
+    if count as usize > MAX_PREVIEW_MEMBERS {
+        return stopped(OverCapacity { count });
+    }
+    if count as usize != members.len() {
         return stopped(Ambiguous);
     }
     if count <= target.maximum {
@@ -162,6 +165,43 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn preview_capacity_clears_grace_without_guessing_a_candidate() {
+        use PreviewOutcome::*;
+        let now = Instant::now();
+        let limit = MAX_PREVIEW_MEMBERS as u32;
+        let selected = start(&status(now), 0, 1, now).unwrap();
+        let check = |previous: &Preview, seconds, count, duplicate| {
+            let at = now + Duration::from_secs(seconds);
+            let mut sample = status(at);
+            sample.rows[0].count = count;
+            if duplicate {
+                sample.rows.push(sample.rows[0].clone());
+            }
+            // Runtime retains only the first 128 identities, even for larger exact counts.
+            let capped = (1..=limit).map(|pid| (pid, u64::from(pid))).collect();
+            advance(previous, &sample, capped, Some(limit + 2), false, at)
+        };
+        let full = SampleCount::Exact(limit);
+        let ready = check(&check(&selected, 0, full, false), 1, full, false);
+        assert_eq!(ready.outcome, Consider { pid: limit });
+        let excess = SampleCount::Exact(limit + 1);
+        let blocked = check(&ready, 2, excess, false);
+        assert_eq!(blocked.outcome, OverCapacity { count: limit + 1 });
+        assert!(blocked.history.is_none());
+        assert_eq!(check(&ready, 2, excess, true).outcome, Ambiguous);
+        assert_eq!(
+            check(&ready, 2, SampleCount::AtLeast(limit + 1), false).outcome,
+            Incomplete
+        );
+        let fresh = check(&blocked, 3, full, false);
+        assert_eq!(fresh.outcome, Grace { elapsed_seconds: 0 });
+        assert_eq!(
+            check(&fresh, 4, full, false).outcome,
+            Consider { pid: limit }
+        );
     }
 
     #[test]
