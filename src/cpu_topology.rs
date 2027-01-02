@@ -405,6 +405,24 @@ impl CpuTopology {
             .enumerate()
             .map(|(index, core)| (core, index))
             .collect::<BTreeMap<_, _>>();
+        self.classified_processors()
+            .map(|(processor, kind)| {
+                (
+                    processor.id,
+                    LogicalProcessorInfo {
+                        index: usize::from(processor.id.number),
+                        core_index: cores[&processor.core],
+                        kind,
+                        efficiency_class: processor.efficiency_class,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn classified_processors(
+        &self,
+    ) -> impl Iterator<Item = (&LogicalProcessor, LogicalProcessorKind)> {
         let minimum = self
             .processors()
             .iter()
@@ -417,20 +435,12 @@ impl CpuTopology {
             .map(|processor| processor.efficiency_class)
             .max()
             .unwrap_or(minimum);
-        self.processors()
-            .iter()
-            .map(|processor| {
-                (
-                    processor.id,
-                    LogicalProcessorInfo {
-                        index: usize::from(processor.id.number),
-                        core_index: cores[&processor.core],
-                        kind: processor_kind(processor.efficiency_class, minimum, maximum),
-                        efficiency_class: processor.efficiency_class,
-                    },
-                )
-            })
-            .collect()
+        self.processors().iter().map(move |processor| {
+            (
+                processor,
+                processor_kind(processor.efficiency_class, minimum, maximum),
+            )
+        })
     }
 
     pub(crate) fn groups(&self) -> &[ProcessorGroup] {

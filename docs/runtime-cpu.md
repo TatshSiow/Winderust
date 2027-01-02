@@ -88,6 +88,14 @@ Duplicate IDs or processor entries, an unexpected processor or a failed query ma
 unavailable. The last check can become stale. Refresh or leave the page to discard it.
 The check does not prove per-app eligibility or change how presets are validated.
 
+The same click previews **Adaptive Engine → Limit Background Processors** for the Plugged In and
+On Battery drafts, including disabled profiles. The preview projects fixed Soft selections across
+all groups. Each result lists exact group and processor numbers with missing and allocated counts
+from that one inventory. A no-SMT choice uses the first logical processor of each verified core.
+Empty and unrestricted choices, changed custom layouts, affinity methods and least-used selections
+explain why no subset is shown. A failed recheck replaces both previews. Live Adaptive Engine
+placement remains limited to group 0 and verifies the target independently.
+
 The picker identifies processors by group and number. On multi-group systems, opening a valid
 CPU Sets (Soft) preset preview reads the [system mappings](windows-cpu.md#cpu-sets-soft-and-processor-affinity-hard)
 once. It lists missing and allocated members separately. An ambiguous mapping makes the result unavailable.

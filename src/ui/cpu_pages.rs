@@ -189,7 +189,7 @@ impl Editor {
                 self.instance_balancing(ui, settings, status);
             }
             Page::ProcessorGroups => {
-                self.processor_groups(ui, &settings.global().cpu_allocation_presets);
+                self.processor_groups(ui, settings.global());
             }
             _ => {}
         }

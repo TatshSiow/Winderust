@@ -340,6 +340,80 @@ fn load_aware_core_mask_respects_all_performance_and_efficiency_pools() {
     );
 }
 #[test]
+fn soft_preview_keeps_groups_and_smt_siblings_distinct() {
+    use crate::cpu_topology::{test_multi_group_topology, LogicalProcessor, ProcessorGroup};
+    use BackgroundProcessorSelection as Choice;
+
+    let a = ProcessorId {
+        group: 0,
+        number: 2,
+    };
+    let b = ProcessorId {
+        group: 0,
+        number: 63,
+    };
+    let c = ProcessorId {
+        group: 3,
+        number: 2,
+    };
+    let d = ProcessorId {
+        group: 3,
+        number: 63,
+    };
+    let layout = CpuTopology::new(
+        [(a, a, 1), (b, a, 1), (c, c, 0), (d, d, 1)]
+            .map(|(id, core, efficiency_class)| LogicalProcessor {
+                id,
+                core,
+                efficiency_class,
+            })
+            .to_vec(),
+        [0, 3]
+            .map(|number| ProcessorGroup {
+                number,
+                active_mask: 4 | (1 << 63),
+            })
+            .to_vec(),
+        vec![],
+        vec![],
+    )
+    .unwrap();
+    let mut settings = AdaptiveEngineProcessSettings::default();
+    for (choice, expected) in [
+        (Choice::PerformanceCores, vec![a, b, d]),
+        (Choice::EfficiencyCores, vec![c]),
+        (Choice::AllCoresNoSmt, vec![a, c, d]),
+        (Choice::PerformanceCoresNoSmt, vec![a, d]),
+    ] {
+        settings.background_processor_selection = choice;
+        assert_eq!(preview_soft_background(&settings, &layout), Ok(expected));
+    }
+    settings.background_processor_selection = Choice::Custom;
+    settings.specific_processors = CpuSelection::bind(&layout, vec![d, b]).unwrap();
+    assert_eq!(preview_soft_background(&settings, &layout), Ok(vec![b, d]));
+    let changed = test_multi_group_topology();
+    assert_eq!(
+        preview_soft_background(&settings, &changed),
+        Err(SoftPreviewError::Custom(
+            SavedSelectionError::TopologyChanged
+        ))
+    );
+    for (choice, reason) in [
+        (Choice::AllCoresNoSmt, SoftPreviewError::EntireLayout),
+        (Choice::PerformanceCores, SoftPreviewError::Empty),
+        (Choice::LeastUsed, SoftPreviewError::NeedsLoad),
+    ] {
+        settings.background_processor_selection = choice;
+        assert_eq!(preview_soft_background(&settings, &changed), Err(reason));
+    }
+    settings.cpu_allocation_method = CpuAllocationMethod::ProcessorAffinityHard;
+    assert_eq!(
+        preview_soft_background(&settings, &layout),
+        Err(SoftPreviewError::DifferentMethod)
+    );
+}
+
+#[test]
 fn processor_selection_resolves_topology_and_custom_masks() {
     let processors = vec![
         LogicalProcessorInfo {
