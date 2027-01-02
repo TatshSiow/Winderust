@@ -7,6 +7,7 @@ frame_report:
   open: "查看 FPS 與畫格時間"
   schema: "PresentMon 2.6.1 · TimeInMs"
   import: "匯入 CSV"
+  copy: "複製區段為 JSON"
   loading: "正在讀取畫格間隔…"
   instructions: "請選擇單次程序執行期間的 UTF-8 主控台 CSV 檔。使用預設的 v3 指標並保留掉格記錄。Winderust 只在本機讀取檔案，不會啟動擷取。"
   read: "無法讀取檔案。請檢查存取權限與 UTF-8 編碼。"

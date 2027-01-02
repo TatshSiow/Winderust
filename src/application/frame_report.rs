@@ -11,7 +11,7 @@ use csv::StringRecord;
 
 use crate::{
     features::frame_report::{Cadence, SpanLimit},
-    metric_values::frame_report::{FrameReport, Series, Span, Stream},
+    metric_values::frame_report::{FrameReport, Series, Span, Stream, BUDGET_FPS},
 };
 
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
@@ -37,6 +37,47 @@ impl Selection {
             &stream.present
         };
         Some((stream, series, series.spans.get(self.span)?))
+    }
+
+    pub(crate) fn available(self, report: &FrameReport) -> bool {
+        self.sample(report).is_some()
+    }
+
+    pub(crate) fn summary(self, report: &FrameReport, budget: usize) -> Option<serde_json::Value> {
+        let (stream, series, span) = self.sample(report)?;
+        let fps = BUDGET_FPS.get(budget)?;
+        let over = span.over_budget[budget];
+        if span.count == 0 || over > span.count {
+            return None;
+        }
+        // Identify the selection within this session without copying capture names or paths.
+        Some(serde_json::json!({
+            "import": self.import,
+            "stream": self.stream + 1,
+            "span": self.span + 1,
+            "cadence": if self.display { "display" } else { "present" },
+            "frame_types": if report.labeled { "application" } else { "mixed" },
+            "start_ms": span.start_ms,
+            "end_ms": span.end_ms,
+            "intervals": span.count,
+            "elapsed_ms": span.elapsed_ms,
+            "mean_fps": span.fps,
+            "p50_ms": span.p50_ms,
+            "p95_ms": span.p95_ms,
+            "p99_ms": span.p99_ms,
+            "low_1_percent_fps": span.low_1,
+            "low_0_1_percent_fps": span.low_01,
+            "budget_fps": fps,
+            "over_budget": over,
+            "over_budget_percent": 100.0 * over as f64 / span.count as f64,
+            "capture_unidentified_rows": report.unidentified,
+            "cadence_spans": series.spans.len(),
+            "cadence_invalid_intervals": series.invalid,
+            "cadence_clock_resets": series.resets,
+            "stream_missing_display": report.display_tracked.then_some(stream.missing_display),
+            "stream_generated": report.labeled.then_some(stream.generated),
+            "stream_unknown_type": report.labeled.then_some(stream.unknown),
+        }))
     }
 }
 
