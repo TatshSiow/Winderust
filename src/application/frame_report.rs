@@ -361,11 +361,27 @@ fn record(line: &str, row: &mut StringRecord, number: usize) -> Result<(), Impor
     } else {
         line
     };
-    if line.is_empty() || line.contains('\r') || !line.matches('"').count().is_multiple_of(2) {
+    if line.is_empty() || line.contains('\r') {
         return Err(ImportError::Record(number));
     }
     row.clear();
     if line.contains('"') {
+        // csv accepts suffixes such as "1"0 as 10. Quotes must bound a field or form a doubled pair.
+        let mut quoted = false;
+        for (offset, _) in line.match_indices('"') {
+            let outside = if quoted {
+                line.as_bytes().get(offset + 1)
+            } else {
+                line.as_bytes()[..offset].last()
+            };
+            if !matches!(outside, None | Some(b',' | b'"')) {
+                return Err(ImportError::Record(number));
+            }
+            quoted = !quoted;
+        }
+        if quoted {
+            return Err(ImportError::Record(number));
+        }
         let mut reader = csv::ReaderBuilder::new()
             .has_headers(false)
             .from_reader(line.as_bytes());
