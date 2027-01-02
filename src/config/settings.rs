@@ -53,6 +53,8 @@ pub struct Settings {
     #[serde(default)]
     pub advanced: AdvancedSettings,
     pub adaptive_engine: AdaptiveEngineSettings,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adaptive_game_profiles: Vec<super::AdaptiveGameProfile>,
     pub adaptive_engine_presets: Vec<AdaptiveEnginePreset>,
     #[serde(default)]
     pub adaptive_processor_power_presets: Vec<AdaptiveProcessorPowerPreset>,
@@ -1986,6 +1988,7 @@ impl Default for Settings {
             },
             advanced: AdvancedSettings::default(),
             adaptive_engine: AdaptiveEngineSettings::default(),
+            adaptive_game_profiles: Vec::new(),
             adaptive_engine_presets: Vec::new(),
             adaptive_processor_power_presets: Vec::new(),
             by_activity: ByActivitySettings::default(),

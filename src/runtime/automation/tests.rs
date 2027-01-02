@@ -5462,6 +5462,97 @@ fn all_adaptive_allocation_gates_and_battery_only_zones_schedule_independently()
 }
 
 #[test]
+fn game_profiles_follow_existing_adaptive_demand_and_source_gates() {
+    let mut settings = Settings::default();
+    settings.adaptive_engine.enabled = false;
+    settings.adaptive_engine.adaptive_processor_power_enabled = false;
+    settings.general.theme_mode = AppThemeMode::Dark;
+    settings.general.accent.source = AccentColorSource::Custom;
+    let game = crate::config::AdaptiveGameProfile {
+        enabled: true,
+        name: "Game".into(),
+        executable_path: r"C:\Games\play.exe".into(),
+        background_app_cpu_threshold_percent: 20,
+        cpu_recovery_threshold_percent: 5,
+    };
+    let battery = settings.battery_profile_mut();
+    battery.adaptive_game_profiles.push(game.clone());
+    assert!(!adaptive_engine_process_required(battery));
+    assert!(!automation_worker_required(&settings));
+    assert!(!windows_event_wake_required(
+        &settings,
+        WindowsAutomationEvent::ForegroundChanged
+    ));
+    settings.adaptive_engine.enabled = true;
+    settings.battery_profile_mut().adaptive_engine.enabled = true;
+    assert!(!windows_event_watcher_required(&settings));
+    assert!(!adaptive_engine_process_required(
+        settings.battery_profile()
+    ));
+    assert!(!adaptive_engine_process_waits_for_source(&settings, None));
+    settings
+        .battery_profile_mut()
+        .adaptive_engine_process
+        .cpu_pressure_restraint_enabled = true;
+    assert!(adaptive_engine_process_waits_for_source(&settings, None));
+    assert!(windows_event_wake_required(
+        &settings,
+        WindowsAutomationEvent::PowerChanged
+    ));
+    settings
+        .adaptive_engine_process
+        .cpu_pressure_restraint_enabled = true;
+    assert!(adaptive_engine_process_waits_for_source(&settings, None));
+    for source in [true, false] {
+        assert!(!adaptive_engine_process_waits_for_source(
+            &settings,
+            Some(source)
+        ));
+        assert_eq!(
+            active_power_source_settings(&settings, Some(source))
+                .adaptive_game_profiles
+                .is_empty(),
+            source
+        );
+    }
+    settings.battery_profile_mut().adaptive_game_profiles[0].enabled = false;
+    assert!(!adaptive_engine_process_waits_for_source(&settings, None));
+    let watcher = |settings: &Settings| {
+        (
+            windows_event_watcher_mode(settings),
+            windows_event_wake_required(settings, WindowsAutomationEvent::ForegroundChanged),
+        )
+    };
+    let inert = (Some(WindowsEventWatcherMode::SuspendResumeOnly), false);
+    assert_eq!(watcher(&settings), inert);
+    let battery = settings.battery_profile_mut();
+    battery.adaptive_game_profiles[0].enabled = true;
+    battery.adaptive_game_profiles[0].background_app_cpu_threshold_percent = battery
+        .adaptive_engine_process
+        .background_app_cpu_threshold_percent;
+    battery.adaptive_game_profiles[0].cpu_recovery_threshold_percent = battery
+        .adaptive_engine_process
+        .cpu_recovery_threshold_percent;
+    assert_eq!(watcher(&settings), inert);
+    assert!(!adaptive_engine_process_waits_for_source(&settings, None));
+    settings.battery_profile_mut().adaptive_game_profiles[0] = game.clone();
+    assert_eq!(
+        watcher(&settings),
+        (Some(WindowsEventWatcherMode::Full), true)
+    );
+    assert!(!windows_event_wake_required(
+        &settings,
+        WindowsAutomationEvent::WindowCreated
+    ));
+    settings.adaptive_game_profiles.push(game);
+    settings.adaptive_game_profiles[0].name = "Renamed".into();
+    assert!(!adaptive_engine_process_waits_for_source(&settings, None));
+    settings.adaptive_game_profiles[0].cpu_recovery_threshold_percent = 9;
+    assert!(adaptive_engine_process_waits_for_source(&settings, None));
+    assert!(!adaptive_power_plan_waits_for_source(&settings, None));
+}
+
+#[test]
 fn adaptive_engine_waits_only_for_unverified_source_dependent_cpu_behaviour() {
     let mut settings = Settings::default();
     settings.adaptive_engine.enabled = true;

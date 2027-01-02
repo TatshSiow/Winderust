@@ -1612,6 +1612,13 @@ fn toml_round_trip_preserves_settings() {
         crate::config::PowerSourceProfile::OnBattery,
     );
     let mut settings = Settings {
+        adaptive_game_profiles: vec![crate::config::AdaptiveGameProfile {
+            enabled: true,
+            name: "Game".into(),
+            executable_path: r"C:\Apps\Game.exe".into(),
+            background_app_cpu_threshold_percent: 45,
+            cpu_recovery_threshold_percent: 15,
+        }],
         process_priority_at_launch: crate::config::ProcessPriorityAtLaunchSettings {
             rules: vec![crate::config::ProcessPriorityAtLaunchRule {
                 executable_path: r"C:\Apps\Music.exe".into(),

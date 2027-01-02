@@ -9,6 +9,7 @@ use std::{
 };
 
 use super::*;
+use AdaptiveRestraintPreflight::{BlockedBy, Eligible, Ineligible};
 
 mod adaptive_power;
 pub(super) mod blocked_handoff;
@@ -497,8 +498,8 @@ fn stored_priority_shadows_restraint_and_hands_back_to_it_when_released() {
         )
         .unwrap();
     assert_eq!(
-        controller.can_apply_adaptive_restraint(&target(7, 1), true, None, true),
-        Ok(false)
+        controller.adaptive_restraint_preflight(&target(7, 1), true, None, true),
+        Ok(BlockedBy(ControlOwner::ProcessPriority))
     );
     assert_eq!(
         controller.apply_priority_claim(restraint_claim(7, 1), true),
@@ -532,6 +533,11 @@ fn withdrawing_one_compound_owner_never_restores_over_the_other() {
     use FakeEvent::{Power, Priority};
     for efficiency_first in [false, true] {
         let mut controller = shadowed_priority(PriorityClassValue::AboveNormal);
+        assert_eq!(
+            controller.adaptive_restraint_preflight(&target(7, 1), true, None, true),
+            Ok(BlockedBy(ControlOwner::EfficiencyMode))
+        );
+        assert!(controller.platform.open_sessions.is_empty());
         let writes = |controller: &PriorityEfficiencyController<FakePlatform>| {
             controller
                 .platform
@@ -1537,8 +1543,8 @@ fn process_list_priority_yields_restraint_for_the_current_target_episode() {
         PriorityEfficiencyController::with_platform(platform_with(7, 1, NORMAL_PRIORITY_CLASS));
     let restraint = restraint_claim(7, 1);
     assert_eq!(
-        controller.can_apply_adaptive_restraint(&restraint.target, true, None, true),
-        Ok(true)
+        controller.adaptive_restraint_preflight(&restraint.target, true, None, true),
+        Ok(Eligible)
     );
     assert_eq!(
         controller.apply_priority_claim(restraint.clone(), true),
@@ -1557,8 +1563,8 @@ fn process_list_priority_yields_restraint_for_the_current_target_episode() {
         &BTreeSet::from([restraint.target.key()]),
     );
     assert_eq!(
-        controller.can_apply_adaptive_restraint(&restraint.target, true, None, true),
-        Ok(false)
+        controller.adaptive_restraint_preflight(&restraint.target, true, None, true),
+        Ok(Ineligible)
     );
     assert_eq!(
         controller.apply_priority_claim(restraint.clone(), true),
@@ -1653,8 +1659,8 @@ fn restraint_does_not_write_a_priority_class_other_than_normal() {
         let mut controller =
             PriorityEfficiencyController::with_platform(platform_with(7, 1, original));
         assert_eq!(
-            controller.can_apply_adaptive_restraint(&target(7, 1), true, None, true),
-            Ok(false)
+            controller.adaptive_restraint_preflight(&target(7, 1), true, None, true),
+            Ok(Ineligible)
         );
         assert_eq!(
             controller.apply_priority_claim(restraint_claim(7, 1), true),
@@ -1692,12 +1698,16 @@ fn opt_in_restraint_lowers_known_priority_and_restores_the_exact_baseline() {
         .contains(&original);
 
         assert_eq!(
-            controller.can_apply_adaptive_restraint(&target, true, Some(claim.priority), false),
-            Ok(can_lower)
+            controller.adaptive_restraint_preflight(&target, true, Some(claim.priority), false),
+            Ok(if can_lower { Eligible } else { Ineligible })
         );
         assert_eq!(
-            controller.can_apply_adaptive_restraint(&target, true, None, false),
-            Ok(original != REALTIME_PRIORITY_CLASS && original != 0)
+            controller.adaptive_restraint_preflight(&target, true, None, false),
+            Ok(if original != REALTIME_PRIORITY_CLASS && original != 0 {
+                Eligible
+            } else {
+                Ineligible
+            })
         );
         assert_eq!(
             controller.apply_priority_claim(claim.clone(), true),
@@ -1713,8 +1723,12 @@ fn opt_in_restraint_lowers_known_priority_and_restores_the_exact_baseline() {
                 Some((&identity(7, 1), AdaptiveRestraintState::Verified))
             );
             assert_eq!(
-                controller.can_apply_adaptive_restraint(&target, true, Some(claim.priority), true),
-                Ok(original == NORMAL_PRIORITY_CLASS)
+                controller.adaptive_restraint_preflight(&target, true, Some(claim.priority), true),
+                Ok(if original == NORMAL_PRIORITY_CLASS {
+                    Eligible
+                } else {
+                    Ineligible
+                })
             );
         } else {
             assert!(controller.adaptive_restraint_processes().next().is_none());
@@ -1740,7 +1754,7 @@ fn external_priority_change_yields_until_the_current_qualification_ends() {
         );
 
         let check = |controller: &mut PriorityEfficiencyController<_>| {
-            controller.can_apply_adaptive_restraint(
+            controller.adaptive_restraint_preflight(
                 &claim.target,
                 true,
                 Some(claim.priority),
@@ -1748,7 +1762,7 @@ fn external_priority_change_yields_until_the_current_qualification_ends() {
             )
         };
         if change_after_preflight {
-            assert_eq!(check(&mut controller), Ok(true));
+            assert_eq!(check(&mut controller), Ok(Eligible));
         }
         controller.platform.processes.get_mut(&7).unwrap().priority = HIGH_PRIORITY_CLASS;
         if change_after_preflight {
@@ -1757,7 +1771,7 @@ fn external_priority_change_yields_until_the_current_qualification_ends() {
                 Ok(ProcessPropertyApplyOutcome::Preserved)
             );
         } else {
-            assert_eq!(check(&mut controller), Ok(false));
+            assert_eq!(check(&mut controller), Ok(Ineligible));
         }
 
         let release = controller.reconcile_adaptive_restraint_targets(
@@ -1770,10 +1784,10 @@ fn external_priority_change_yields_until_the_current_qualification_ends() {
             HIGH_PRIORITY_CLASS
         );
         assert!(controller.adaptive_restraint_processes().next().is_none());
-        assert_eq!(check(&mut controller), Ok(false));
+        assert_eq!(check(&mut controller), Ok(Ineligible));
 
         controller.reconcile_adaptive_restraint_targets(&BTreeSet::new(), &BTreeSet::new());
-        assert_eq!(check(&mut controller), Ok(true));
+        assert_eq!(check(&mut controller), Ok(Eligible));
     }
 }
 
@@ -1786,8 +1800,8 @@ fn idle_restraint_remains_eligible_and_verified_until_restored() {
     let target = claim.target.clone();
 
     assert_eq!(
-        controller.can_apply_adaptive_restraint(&target, true, None, true),
-        Ok(true)
+        controller.adaptive_restraint_preflight(&target, true, None, true),
+        Ok(Eligible)
     );
     assert_eq!(
         controller.apply_priority_claim(claim.clone(), true),
@@ -1795,8 +1809,8 @@ fn idle_restraint_remains_eligible_and_verified_until_restored() {
     );
     claim.priority = PriorityClassValue::Idle;
     assert_eq!(
-        controller.can_apply_adaptive_restraint(&target, true, None, true),
-        Ok(true)
+        controller.adaptive_restraint_preflight(&target, true, None, true),
+        Ok(Eligible)
     );
     assert_eq!(
         controller.apply_priority_claim(claim, true),
@@ -1807,8 +1821,8 @@ fn idle_restraint_remains_eligible_and_verified_until_restored() {
         IDLE_PRIORITY_CLASS
     );
     assert_eq!(
-        controller.can_apply_adaptive_restraint(&target, true, None, true),
-        Ok(true)
+        controller.adaptive_restraint_preflight(&target, true, None, true),
+        Ok(Eligible)
     );
     assert_eq!(
         controller
@@ -1832,8 +1846,8 @@ fn idle_restraint_remains_eligible_and_verified_until_restored() {
         &target.executable_path
     ));
     assert_eq!(
-        controller.can_apply_adaptive_restraint(&target, true, None, true),
-        Ok(false)
+        controller.adaptive_restraint_preflight(&target, true, None, true),
+        Ok(Ineligible)
     );
     assert_eq!(
         controller.platform.processes[&7].priority,
@@ -1848,14 +1862,14 @@ fn idle_restraint_remains_eligible_and_verified_until_restored() {
     );
     assert!(controller.adaptive_restraint_processes().next().is_none());
     assert_eq!(
-        controller.can_apply_adaptive_restraint(&target, true, None, true),
-        Ok(true)
+        controller.adaptive_restraint_preflight(&target, true, None, true),
+        Ok(Eligible)
     );
 
     controller.platform.processes.get_mut(&7).unwrap().priority = IDLE_PRIORITY_CLASS;
     assert_eq!(
-        controller.can_apply_adaptive_restraint(&target, true, None, true),
-        Ok(false)
+        controller.adaptive_restraint_preflight(&target, true, None, true),
+        Ok(Ineligible)
     );
 }
 

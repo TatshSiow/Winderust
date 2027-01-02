@@ -12,14 +12,14 @@ use crate::{
     action_log::{ActionLog, ActionLogFeature, ActionLogResult},
     audio_activity::active_audio_process_ids,
     config::{
-        AdaptiveEngineProcessSettings, AdaptiveRestraintPriority, CpuAllocationRule,
-        PowerSourceProfile, ProcessGuardSettings,
+        AdaptiveEngineProcessSettings, AdaptiveGameProfile, AdaptiveRestraintPriority,
+        CpuAllocationRule, PowerSourceProfile, ProcessGuardSettings,
     },
     control::{
         cpu_allocation::{CpuAllocationCoordinator, CpuAllocationReconciliationSummary},
         priority_efficiency::{
-            PriorityClassClaim, PriorityClassPreservation, PriorityClassValue,
-            PriorityEfficiencyController, PriorityEfficiencyReleaseSummary,
+            AdaptiveRestraintPreflight, PriorityClassClaim, PriorityClassPreservation,
+            PriorityClassValue, PriorityEfficiencyController, PriorityEfficiencyReleaseSummary,
             ProcessPropertyApplyOutcome,
         },
         process::{ControlOwner, ProcessControlError, ProcessControlTarget, ProcessIdentity},
@@ -101,6 +101,10 @@ pub struct AdaptiveEngineProcessSnapshot {
     pub scanned_processes: usize,
     pub adjusted_processes: usize,
     pub cpu_pressure_restraint_active: bool,
+    pub(crate) game_match: Option<(u32, u8, u8)>,
+    pub(crate) game_identity_unknown: bool,
+    pub(crate) restraint_yielded_to_priority: bool,
+    pub(crate) restraint_yielded_to_efficiency: bool,
     pub(crate) restraint_idle_pause: Option<RestraintIdlePause>,
     pub(crate) restraint_processes: Option<Arc<[AdaptiveRestraintProcess]>>,
     pub foreground_cpu_usage_tenths: Option<u16>,
@@ -119,6 +123,7 @@ pub struct AdaptiveEngineProcessManager {
     placement: PlacementHistory,
     allocation_settings: Option<AdaptiveEngineProcessSettings>,
     allocation_foreground: Option<AdaptiveWorkload>,
+    previous_game: Option<GameWorkload>,
     per_processor_usage: PerProcessorUsageMonitor,
     failure_suppression: ExecutionFailureTracker,
     #[cfg(test)]
@@ -138,6 +143,7 @@ impl Default for AdaptiveEngineProcessManager {
             placement: PlacementHistory::default(),
             allocation_settings: None,
             allocation_foreground: None,
+            previous_game: None,
             per_processor_usage: PerProcessorUsageMonitor::default(),
             failure_suppression: ExecutionFailureTracker::default(),
             #[cfg(test)]
@@ -148,13 +154,15 @@ impl Default for AdaptiveEngineProcessManager {
 
 pub struct AdaptiveEngineProcessUpdate<'a> {
     pub settings: &'a AdaptiveEngineProcessSettings,
+    pub game_profiles: &'a [AdaptiveGameProfile],
     pub process_guard: &'a ProcessGuardSettings,
     pub automation_enabled: bool,
     pub allow_cross_session_process_control: bool,
     pub foreground_process_id: Option<u32>,
     pub total_cpu_usage_percent: Option<f32>,
     pub user_idle_for: Option<Duration>,
-    pub running_app: &'a RunningAppSelection,
+    // Disabled and an enabled search with no matches have different refresh needs.
+    pub running_app: Option<&'a RunningAppSelection>,
     pub explicit_cpu_allocation_rules: &'a [&'a [CpuAllocationRule]],
     pub observations: &'a mut CycleObservations,
 }
@@ -173,6 +181,7 @@ impl AdaptiveEngineProcessManager {
             });
         }
         self.foreground_cpu_history = ForegroundCpuHistory::default();
+        self.previous_game = None;
         self.tracked_processes.clear();
         self.background_pressure_active = false;
         self.per_processor_usage = PerProcessorUsageMonitor::default();
@@ -213,7 +222,7 @@ impl AdaptiveEngineProcessManager {
         status
     }
 
-    /// None defers this pass until By Running App reselects a lost process.
+    /// None defers this pass until By Running App checks the current catalog.
     pub fn update(
         &mut self,
         input: AdaptiveEngineProcessUpdate<'_>,
@@ -260,6 +269,7 @@ impl AdaptiveEngineProcessManager {
         self.source_release = None;
         let AdaptiveEngineProcessUpdate {
             settings,
+            game_profiles,
             process_guard,
             automation_enabled,
             allow_cross_session_process_control,
@@ -328,6 +338,8 @@ impl AdaptiveEngineProcessManager {
             });
         }
 
+        let uses_running_app = running_app.is_some();
+        let running_app = running_app.unwrap_or(&RunningAppSelection::NoMatch);
         if running_app.is_unknown() {
             return Some(self.pause_for_observation_failure(
                 settings.dynamic_resource_zones_enabled,
@@ -380,7 +392,7 @@ impl AdaptiveEngineProcessManager {
             foreground_processes,
             foreground_group,
             foreground_cpu_usage_percent,
-            foreground_changed,
+            foreground_workload,
             background_catalog,
             visible_window_process_group_ids,
             mut executable_paths,
@@ -406,6 +418,60 @@ impl AdaptiveEngineProcessManager {
         let foreground_cpu_usage_tenths = foreground_cpu_usage_percent.map(percent_tenths);
         let background_pressure_triggered = background_catalog.is_some();
         let processes = background_catalog.as_deref().unwrap_or_default();
+        // Background thresholds cannot start pressure. Resolve them only on a pass
+        // that already needed the catalog, after validating foreground ancestry.
+        let game = if background_pressure_triggered && !game_profiles.is_empty() {
+            let resolved = game_workload(
+                settings,
+                game_profiles,
+                || {
+                    processes.iter().find(|p| {
+                        p.id == foreground_id
+                            && p.creation_time.is_some()
+                            && p.creation_time == foreground_workload.get(&foreground_id).copied()
+                    })
+                },
+                current_session_id,
+                &crate::platform::windows::executable_identity::verified_executable_paths(),
+                |process| observations.observed_process_executable_path(process),
+            );
+            let Ok(game) = resolved else {
+                let mut paused = self.pause_for_observation_failure(
+                    settings.dynamic_resource_zones_enabled,
+                    restraint_idle_pause,
+                    cpu_allocation_coordinator,
+                    priority_efficiency_controller,
+                    action_log,
+                    ("Game profile identity is unknown", None),
+                );
+                paused.game_identity_unknown = true;
+                return Some(paused);
+            };
+            game
+        } else {
+            None
+        };
+        let refresh_for_game = uses_running_app && game.is_some() && self.previous_game != game;
+        let foreground_changed = self.allocation_foreground.as_ref() != Some(&foreground_workload);
+        let thresholds = game.map_or_else(|| settings.into(), |matched| matched.thresholds);
+        if refresh_allocation_settings(
+            &mut self.allocation_settings,
+            &mut self.tracked_processes,
+            settings,
+            foreground_changed,
+            self.previous_game,
+            game,
+        ) {
+            self.invalidate_allocation_selection();
+            self.allocation_foreground = Some(foreground_workload);
+        }
+        self.previous_game = game;
+        // A newly eligible process can be missing from a cached NoMatch or precede
+        // the old winner. The worker refreshes from this catalog before the next
+        // Adaptive pass. Remember the transition so that pass can proceed.
+        if refresh_for_game {
+            return None;
+        }
         let scanned_processes = processes.len();
         let mut failures = PriorityFailures::default();
         let focus_and_launch_profile_target = (background_limit_enabled
@@ -569,6 +635,7 @@ impl AdaptiveEngineProcessManager {
             } = self.sample_candidates(
                 CandidateRules {
                     settings,
+                    thresholds,
                     process_guard,
                     explicit_cpu_allocation_rules,
                     exact_paths_required: exclusions.exact_paths_required,
@@ -584,6 +651,7 @@ impl AdaptiveEngineProcessManager {
             restraint_candidates = restraint;
             let placement = plan_background_placement(
                 settings,
+                thresholds,
                 adaptive_engine_process_candidates,
                 &restrainable_processes,
                 &mut self.tracked_processes,
@@ -620,6 +688,8 @@ impl AdaptiveEngineProcessManager {
             placement_limit,
             placement_attempts,
             skipped_processes,
+            yielded_to_priority,
+            yielded_to_efficiency,
             mut auto_excluded_processes,
         } = self.reconcile_restraint(
             RestraintPass {
@@ -687,6 +757,10 @@ impl AdaptiveEngineProcessManager {
             scanned_processes,
             adjusted_processes: 0,
             cpu_pressure_restraint_active: cpu_pressure_restraint_applies,
+            game_match: game.map(GameWorkload::status),
+            game_identity_unknown: false,
+            restraint_yielded_to_priority: game.is_some() && yielded_to_priority,
+            restraint_yielded_to_efficiency: game.is_some() && yielded_to_efficiency,
             restraint_idle_pause,
             restraint_processes: None,
             foreground_cpu_usage_tenths,
@@ -956,6 +1030,7 @@ impl AdaptiveEngineProcessManager {
         process_id: u32,
         executable_path: &str,
         settings: &AdaptiveEngineProcessSettings,
+        thresholds: BackgroundThresholds,
         tier: AdaptiveEngineProcessTier,
         sample: Option<(ProcessCpuSample, u64)>,
     ) -> Option<AdaptiveEngineProcessDecision> {
@@ -993,7 +1068,7 @@ impl AdaptiveEngineProcessManager {
             });
         executable_path.clone_into(&mut state.executable_path);
 
-        state.sample(settings, current)
+        state.sample(settings, thresholds, current)
     }
 }
 

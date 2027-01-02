@@ -85,6 +85,13 @@ pub(crate) enum ProcessPropertyApplyOutcome {
     Shadowed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AdaptiveRestraintPreflight {
+    Eligible,
+    Ineligible,
+    BlockedBy(ControlOwner),
+}
+
 pub(crate) enum PriorityReplacement {
     Immediate(PriorityClassClaim),
     AfterSuppressionCheck(PriorityClassClaim),
@@ -436,22 +443,28 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         sequence
     }
 
-    pub(crate) fn can_apply_adaptive_restraint(
+    pub(crate) fn adaptive_restraint_preflight(
         &mut self,
         target: &ProcessControlTarget,
         allow_cross_session_process_control: bool,
         desired: Option<PriorityClassValue>,
         protect_non_normal_priority: bool,
-    ) -> Result<bool, ProcessControlError> {
+    ) -> Result<AdaptiveRestraintPreflight, ProcessControlError> {
+        use AdaptiveRestraintPreflight::{BlockedBy, Eligible, Ineligible};
+
         let key = target.key();
         let effective = self
             .effective_priority_claim(&key)
             .map(|claim| (claim.owner, claim.priority));
         if self.adaptive_priority_yields.contains(&key)
             || self.pending_priority_releases.contains_key(&key)
-            || effective.is_some_and(|(owner, _)| owner != ControlOwner::AdaptiveEngine)
         {
-            return Ok(false);
+            return Ok(Ineligible);
+        }
+        if let Some((owner, _)) =
+            effective.filter(|(owner, _)| *owner != ControlOwner::AdaptiveEngine)
+        {
+            return Ok(BlockedBy(owner));
         }
         let (identity, process) = self
             .platform
@@ -459,7 +472,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
         let current = self.platform.query_priority(&process)?;
         if self.adaptive_priority_changed(&identity, current) {
             self.adaptive_priority_yields.insert(key);
-            return Ok(false);
+            return Ok(Ineligible);
         }
         let normal = PriorityClassValue::Normal.raw();
         let eligible = |baseline| {
@@ -469,7 +482,7 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                 adaptive_baseline_eligible(PriorityClassValue::from_raw(baseline), desired)
             }
         };
-        Ok(self
+        let allowed = self
             .managed_priorities
             .get(&identity)
             .filter(|managed| managed.expected == current)
@@ -485,7 +498,8 @@ impl<P: PriorityEfficiencyPlatform> PriorityEfficiencyController<P> {
                         }
                         _ => false,
                     }
-            }))
+            });
+        Ok(if allowed { Eligible } else { Ineligible })
     }
 
     pub(crate) fn adaptive_restraint_restore_pending(
