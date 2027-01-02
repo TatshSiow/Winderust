@@ -71,7 +71,8 @@ rechecks the request against current Windows state before a handoff.
 | --- | --- | --- |
 | Explicit CPU Sets (Soft) | Selections and presets can span groups. Resolve every selected processor to a current CPU Set ID. | Reject partial or ambiguous mappings. Windows may still restrict effective scheduling. |
 | Processor Affinity (Hard) and CPU Limiter load-triggered affinity | Group 0 mask only. Verify the target belongs to group 0 alone and the mask fits the system. | Decline the new claim. Never reinterpret another group’s bits or substitute Soft. |
-| Adaptive Engine fixed and load-based placement | Group 0 processors, including for Soft. Hard also requires the target group check. | An unresolved selection cannot authorize placement. |
+| Adaptive Engine fixed placement | Group 0 processors, including for Soft. Hard also requires the target group check. | An unresolved selection cannot authorize placement. |
+| Adaptive Engine least-used placement and load-based zones | One group 0 with consecutive processor numbers from 0 and one reading per processor. | Skip the per-processor query on unsupported layouts. A partial or oversized array cannot select or retain a mask. |
 | Reduce affinity and Dynamic Resource Zones | A single group 0 with at least two logical processors. | No reduction or partition on multi-group layouts. |
 | [Instance Balancing](#instance-balancing-eligibility-and-pools) | Single group 0, whole eligible cores across the cohort. | No partial shares or fallback pool. |
 | [Interrupt Timing](#interrupt-timing) per-CPU breakdown | Verified single group with contiguous processor numbers at both ends of capture. | Omit per-CPU attribution rather than guessing group identity. |
@@ -86,9 +87,10 @@ CPU Sets (Soft) preset preview reads the [system mappings](windows-cpu.md#cpu-se
 once. It lists missing and allocated members separately. An ambiguous mapping makes the result unavailable.
 The preview cannot establish target access. The coordinator resolves IDs independently at handoff.
 
-The CPU load reader supplies an indexed
-vector without group labels. Load attribution on sparse and multi-group layouts still needs
-independent verification, as do ID changes, handoff and restoration on physical multi-group hardware.
+The CPU load reader supplies an indexed vector without group labels. Adaptive placement cannot
+attribute those loads on sparse or multi-group layouts, even for a subset of cores.
+Explicit CPU Sets use group-qualified identities independently. ID changes, handoff and
+restoration still need verification on physical multi-group hardware.
 
 ### Instance Balancing eligibility and pools
 

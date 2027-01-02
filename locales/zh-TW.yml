@@ -1290,6 +1290,7 @@ cpu_allocation:
   mapping_unavailable: "Winderust 無法確認每個選取的處理器是否都有唯一對應的 Windows CPU 集合。"
   group_zero_hint: "此處僅能選取群組 0 的處理器。如需跨群組選取，請使用 CPU 集合（軟性）規則。"
   single_group_required: "目前的配置無法使用此功能。系統須有至少兩個邏輯處理器，且全部位於群組 0。"
+  indexed_load_required: "依最低使用率分配時，所有邏輯處理器都必須位於群組 0，且編號須從 0 開始連續排列。"
   cache_domain: "快取網域 %{index}（%{groups}，%{size}）"
   cache_domains_help: "快取網域依已驗證的共用 L3 分組。選取會複製完整 CPU 清單。以實際工作負載測試不同快取容量。處理器親和性（硬性）與自適應引擎僅支援群組 0。CPU 拓撲變更後請檢視已儲存的選取範圍。"
   use_this_selection: "在目前的 CPU 配置使用此選取範圍"
