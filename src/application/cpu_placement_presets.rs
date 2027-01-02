@@ -41,29 +41,47 @@ impl MappingMembers {
 
 impl SoftMappingPreview {
     pub(crate) fn read(selection: &CpuSelection, topology: &CpuTopology) -> Option<Self> {
-        Self::read_with(selection, topology, || cpu_set_inventory::query().ok())
+        Self::read_with(Some(selection), topology, || {
+            cpu_set_inventory::query().ok()
+        })
+    }
+
+    pub(crate) fn read_layout(topology: &CpuTopology) -> Option<Self> {
+        Self::read_with(None, topology, || cpu_set_inventory::query().ok())
     }
 
     fn read_with(
-        selection: &CpuSelection,
+        selection: Option<&CpuSelection>,
         topology: &CpuTopology,
         read: impl FnOnce() -> Option<Vec<CpuSetRecord>>,
     ) -> Option<Self> {
-        if topology.groups().len() < 2 || selection.is_empty() {
+        if topology.groups().len() < 2 || selection.is_some_and(CpuSelection::is_empty) {
             return None;
         }
-        let members = selection.resolve_processors(topology).ok()?;
+        let members = selection
+            .map(|selection| selection.resolve_processors(topology))
+            .transpose()
+            .ok()?;
         let Some(inventory) = read().and_then(cpu_set_inventory::index) else {
             return Some(Self::Unavailable);
         };
-        // Only retain exceptions for the verified selection, formatted once on open.
+        // Retain only the exceptions, never the native CPU Set IDs.
         let mut allocated = Vec::new();
         let mut missing = Vec::new();
-        for member in members {
-            match inventory.get(member) {
-                Some(CpuSetRecord::Allocated { .. }) => allocated.push(*member),
-                Some(CpuSetRecord::Unallocated { .. }) => {}
-                None => missing.push(*member),
+        let mut check = |member| match inventory.get(&member) {
+            Some(CpuSetRecord::Allocated { .. }) => allocated.push(member),
+            Some(CpuSetRecord::Unallocated { .. }) => {}
+            None => missing.push(member),
+        };
+        if let Some(members) = members {
+            members.iter().copied().for_each(check);
+        } else {
+            for processor in topology.processors() {
+                check(processor.id);
+            }
+            // An unexpected processor means the displayed layout may already be stale.
+            if inventory.len() + missing.len() != topology.processors().len() {
+                return Some(Self::Unavailable);
             }
         }
         Some(Self::Checked {
@@ -271,14 +289,18 @@ mod tests {
         let single = test_selection(1);
         let topology = test_multi_group_topology();
         assert_eq!(
-            SoftMappingPreview::read_with(&CpuSelection::default(), &topology, || panic!(
+            SoftMappingPreview::read_with(None, &test_topology(), || panic!("unexpected query")),
+            None
+        );
+        assert_eq!(
+            SoftMappingPreview::read_with(Some(&CpuSelection::default()), &topology, || panic!(
                 "unexpected query"
             )),
             None
         );
         for layout in [&test_topology(), &topology] {
             assert_eq!(
-                SoftMappingPreview::read_with(&single, layout, || panic!("unexpected query")),
+                SoftMappingPreview::read_with(Some(&single), layout, || panic!("unexpected query")),
                 None,
                 "single-group or stale selections skip discovery",
             );
@@ -292,7 +314,8 @@ mod tests {
             number: 63,
         };
         let selection = CpuSelection::bind(&topology, vec![first, second]).unwrap();
-        let preview = |records| SoftMappingPreview::read_with(&selection, &topology, || records);
+        let preview =
+            |records| SoftMappingPreview::read_with(Some(&selection), &topology, || records);
         let a = CpuSetRecord::Unallocated {
             processor: first,
             id: 42,
@@ -308,6 +331,31 @@ mod tests {
             },
             id: 308,
         };
+        let layout = |records| SoftMappingPreview::read_with(None, &topology, || records);
+        let missing = topology
+            .processors()
+            .iter()
+            .map(|cpu| cpu.id)
+            .filter(|id| *id != first && *id != second)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            layout(Some(vec![b, a])),
+            Some(SoftMappingPreview::Checked {
+                missing: MappingMembers::new(&missing),
+                allocated: MappingMembers::new(&[second]),
+            })
+        );
+        let unexpected = CpuSetRecord::Unallocated {
+            processor: ProcessorId {
+                group: 1,
+                number: 1,
+            },
+            id: 310,
+        };
+        assert_eq!(
+            layout(Some(vec![a, b, unexpected])),
+            Some(SoftMappingPreview::Unavailable)
+        );
         for (records, missing, allocated) in [
             (vec![b, unselected, a], vec![], vec![second]),
             (vec![a, unselected], vec![second], vec![]),
@@ -339,7 +387,12 @@ mod tests {
                 preview(Some(vec![a, b, conflict])),
                 Some(SoftMappingPreview::Unavailable)
             );
+            assert_eq!(
+                layout(Some(vec![a, b, conflict])),
+                Some(SoftMappingPreview::Unavailable)
+            );
         }
         assert_eq!(preview(None), Some(SoftMappingPreview::Unavailable));
+        assert_eq!(layout(None), Some(SoftMappingPreview::Unavailable));
     }
 }

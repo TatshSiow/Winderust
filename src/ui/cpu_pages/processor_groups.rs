@@ -6,7 +6,7 @@ use super::{
     CpuAllocationPreset, CpuSelection, CpuTopology, Editor,
 };
 use crate::{
-    application::cpu_placement_presets::ProcessorClockQuery,
+    application::cpu_placement_presets::{ProcessorClockQuery, SoftMappingPreview},
     cpu_topology::{LogicalProcessorInfo, ProcessorId},
     ui::widgets::{setting_row, settings_card, settings_section},
 };
@@ -15,6 +15,7 @@ pub(super) struct Layout {
     topology: CpuTopology,
     visible: Vec<(ProcessorId, LogicalProcessorInfo)>,
     clocks: Option<[u32; 64]>,
+    mapping: Option<SoftMappingPreview>,
 }
 
 impl Layout {
@@ -22,8 +23,48 @@ impl Layout {
         Box::new(Self {
             visible: topology.logical_processors(),
             clocks: ProcessorClockQuery::for_topology(&topology).and_then(|query| query.read()),
+            mapping: None,
             topology,
         })
+    }
+
+    fn mappings(
+        &mut self,
+        ui: &mut Ui<'_>,
+        read: impl FnOnce(&CpuTopology) -> Option<SoftMappingPreview>,
+    ) {
+        if self.topology.groups().len() < 2 {
+            return;
+        }
+        if ui
+            .button(t!("processor_groups.check_mappings"))
+            .outline()
+            .clicked()
+        {
+            self.mapping = read(&self.topology);
+        }
+        let Some(mapping) = &self.mapping else { return };
+        match mapping {
+            SoftMappingPreview::Unavailable => {
+                ui.alert(t!("processor_groups.mapping_unavailable"))
+                    .tone(cpui::Tone::Warning);
+            }
+            SoftMappingPreview::Checked { missing, allocated } => {
+                let total = self.visible.len();
+                ui.text(t!(
+                    "processor_groups.mapping_coverage",
+                    mapped = total - missing.count,
+                    total = total,
+                    missing = missing.count,
+                    allocated = allocated.count
+                ))
+                .w_fill();
+                super::cpu_allocation::soft_mapping_members(ui, missing, allocated);
+                ui.text(t!("processor_groups.mapping_scope"))
+                    .w_fill()
+                    .muted();
+            }
+        }
     }
 }
 
@@ -49,13 +90,14 @@ impl Editor {
                     ui.text(t!("cpu_allocation.layout_unknown")).w_fill();
                     return;
                 };
-                let layout = &snapshot.topology;
                 ui.text(t!(
                     "processor_groups.summary",
-                    groups = layout.groups().len(),
-                    processors = layout.processors().len()
+                    groups = snapshot.topology.groups().len(),
+                    processors = snapshot.visible.len()
                 ))
                 .font_medium();
+                snapshot.mappings(ui, SoftMappingPreview::read_layout);
+                let layout = &snapshot.topology;
                 ui.collapsible(t!("processor_groups.review"))
                     .default_open(false)
                     .children(|ui| {
@@ -122,6 +164,65 @@ mod tests {
     use super::*;
     use crate::cpu_topology::{test_multi_group_topology, test_topology};
     use cpui::accesskit::Role;
+
+    #[test]
+    fn layout_mappings_read_only_on_request_and_replace_stale_results_in_both_languages() {
+        use crate::application::cpu_placement_presets::MappingMembers;
+
+        struct Probe(Box<Layout>, usize);
+        impl cpui::App for Probe {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.column().w_fill().children(|ui| {
+                    self.0.mappings(ui, |_| {
+                        self.1 += 1;
+                        Some(if self.1 == 1 {
+                            SoftMappingPreview::Checked {
+                                missing: MappingMembers::new(&[ProcessorId {
+                                    group: 0,
+                                    number: 63,
+                                }]),
+                                allocated: MappingMembers::new(&[ProcessorId {
+                                    group: 1,
+                                    number: 63,
+                                }]),
+                            }
+                        } else {
+                            SoftMappingPreview::Unavailable
+                        })
+                    });
+                });
+            }
+        }
+        crate::ui::test_both_languages(|language| {
+            let mut page =
+                cpui_test::Harness::new(Probe(Layout::snapshot(test_multi_group_topology()), 0));
+            page.ctx.set_locale(crate::ui::locale(language));
+            let check = t!("processor_groups.check_mappings");
+            let coverage = t!(
+                "processor_groups.mapping_coverage",
+                mapped = 65,
+                total = 66,
+                missing = 1,
+                allocated = 1
+            );
+            page.frame();
+            assert_eq!(page.app.1, 0);
+            page.click(Role::Button, &check);
+            page.frame();
+            page.get(Role::Label, &coverage);
+            for (key, processor) in [
+                ("cpu_allocation.mapping_missing_members", "G0:CPU 63"),
+                ("cpu_allocation.mapping_allocated_members", "G1:CPU 63"),
+            ] {
+                page.get(Role::Label, &t!(key, processors = processor));
+            }
+            assert_eq!(page.app.1, 1);
+            page.click(Role::Button, &check);
+            page.frame();
+            assert!(page.find(Role::Label, &coverage).is_none());
+            assert_eq!(page.app.1, 2);
+        });
+    }
 
     #[test]
     fn layout_review_preserves_cross_group_and_stale_presets_in_both_languages() {

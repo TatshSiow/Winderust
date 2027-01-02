@@ -752,6 +752,7 @@ struct AutomationWakeEvents {
     tray_visibility_changed: bool,
     windows_event_watcher_change: Option<WindowsEventWatcherChange>,
     foreground_changed: bool,
+    instance_preview_focus_changed: bool,
     window_created: bool,
     power_changed: bool,
     suspend_resume: bool,

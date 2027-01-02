@@ -159,6 +159,7 @@ impl PendingView {
                 self.sample.preview = None;
             } else if !state.process_control_commands.is_empty()
                 || state.pending_events.foreground_changed
+                || state.pending_events.instance_preview_focus_changed
                 || self
                     .preview_cycle
                     .is_none_or(|start| start.elapsed() > MAX_SAMPLE_AGE)
@@ -505,17 +506,39 @@ mod tests {
         let mut pending = pending.unwrap();
         let mut cycle = CycleObservations::default().with_foreground_source(|| Some(5));
         let active = latest.preview.as_ref().unwrap();
-        pending.simulate(active, Instant::now(), &mut cycle, ids, false);
+        pending.simulate(active, Instant::now(), &mut cycle, ids.clone(), false);
         assert!(pending.sample.preview.as_ref().unwrap().history.is_some());
-        shared.lock_state().pending_events.foreground_changed = true;
+        let generation = shared.lock_state().change_generation;
+        notify_windows_event(&shared, WindowsAutomationEvent::ForegroundChanged);
         pending.publish(&shared, &settings);
-        shared.lock_state().pending_events.foreground_changed = false;
         let interrupted = snapshot();
         let waiting = interrupted.preview.as_ref().unwrap();
         assert_eq!(waiting.outcome, PreviewOutcome::Waiting);
         assert!(waiting.history.is_none());
         assert!(Arc::ptr_eq(&active.target, &waiting.target));
-        assert!(request_preview(&shared, &interrupted, PreviewRequest::Stop));
+        assert_eq!(interrupted.rows, shown.rows);
+
+        // Instance Limits alone must wait for the next scheduled pass.
+        let next = automation_snapshot(&shared).unwrap();
+        assert_eq!(next.change_generation, generation);
+        assert!(!next.wake_events.foreground_changed);
+        let (_, pending) = accept(&mut runner);
+        let mut pending = pending.unwrap();
+        let mut cycle = CycleObservations::default().with_foreground_source(|| Some(5));
+        pending.simulate(
+            next.instance_limits_preview.as_ref().unwrap(),
+            Instant::now(),
+            &mut cycle,
+            ids,
+            false,
+        );
+        pending.publish(&shared, &settings);
+        let resumed = snapshot();
+        assert_eq!(
+            resumed.preview.as_ref().unwrap().outcome,
+            PreviewOutcome::Grace { elapsed_seconds: 0 }
+        );
+        assert!(request_preview(&shared, &resumed, PreviewRequest::Stop));
         let stopped = snapshot();
         assert!(stopped.preview.is_none());
         assert_eq!(stopped.rows, shown.rows);
