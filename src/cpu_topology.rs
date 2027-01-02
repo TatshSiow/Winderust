@@ -437,6 +437,12 @@ impl CpuTopology {
         &self.groups
     }
 
+    /// A flat load array carries neither a group nor a processor number.
+    pub(crate) fn supports_indexed_loads(&self) -> bool {
+        matches!(self.groups(), [group] if group.number == 0
+            && group.active_mask.trailing_ones() == group.active_mask.count_ones())
+    }
+
     pub(crate) fn caches(&self) -> &[CacheDomain] {
         &self.caches
     }
