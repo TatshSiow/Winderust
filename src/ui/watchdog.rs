@@ -25,6 +25,7 @@ use super::{
     },
 };
 use crate::{
+    action_log::ActionLogFeature,
     application::{
         navigation::Page,
         process_rules,
@@ -266,9 +267,10 @@ impl Editor {
         settings: &mut SettingsEditor,
         commands: Option<WatchdogCommands<'_>>,
         status: WatchdogStatus<'_>,
-    ) {
+    ) -> Option<ActionLogFeature> {
         let invalid = self.invalid_tabs(page);
         let tab = tab_index(page).map_or(Tab::Setup, |index| self.tabs[index]);
+        let mut history = None;
         match page {
             Page::ResourceThresholds => self.thresholds.view(ui, tab, settings),
             Page::MemoryTrim => self.memory_trim(ui, tab, settings, commands.as_ref()),
@@ -283,7 +285,9 @@ impl Editor {
                 status.sleep_prevention,
             ),
             Page::InstanceLimits => {
-                self.instance_limits(ui, settings, commands.as_ref(), status.instance_limits)
+                history = self
+                    .instance_limits(ui, settings, commands.as_ref(), status.instance_limits)
+                    .then_some(ActionLogFeature::InstanceLimits);
             }
             Page::AppSuspension => {
                 self.suspension
@@ -294,6 +298,7 @@ impl Editor {
         if self.invalid_tabs(page) != invalid {
             ui.request_repaint();
         }
+        history
     }
 
     fn memory_trim(
@@ -989,7 +994,7 @@ impl Editor {
         settings: &mut SettingsEditor,
         commands: Option<&WatchdogCommands<'_>>,
         status: Option<&crate::process_values::instance_limits::InstanceLimitsStatus>,
-    ) {
+    ) -> bool {
         let dialog = INSTANCE_LIMITS_DIALOG;
         let mut enabled = settings.global().instance_limits.enabled;
         enable_card(
@@ -1002,12 +1007,18 @@ impl Editor {
             settings.edit_global(|s| s.instance_limits.enabled = enabled);
         }
         let rules = &settings.global().instance_limits.rules;
-        ui.row().w_fill().items_center().gap(8).children(|ui| {
+        let history = ui.row().w_fill().items_center().gap(8).children(|ui| {
             settings_heading(ui, &t!("common.rules"));
             ui.spacer();
             if ui.button(t!("common.status")).outline().clicked() {
                 ui.open_dialog(instance_status::DIALOG);
             }
+            let help = t!("instance_limits.history_help");
+            ui.button(t!("instance_limits.history"))
+                .outline()
+                .aria_description(&help)
+                .tooltip(&help)
+                .clicked()
         });
         if let (Some(request), Some(status), Some(commands)) = (
             instance_status::dialog(ui, status, &mut self.limits_preview),
@@ -1221,6 +1232,7 @@ impl Editor {
                 self.limits_rule = None;
             }
         }
+        history
     }
 }
 

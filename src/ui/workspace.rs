@@ -12,6 +12,7 @@ use super::{
     rule_picker, search, settings_pages, watchdog,
 };
 use super::{ReadRequest, ReaderState, Reading};
+use crate::action_log::ActionLogFeature;
 use crate::application::interrupt_timing::StartCapture;
 use crate::application::navigation::{
     feature_page_enabled, feature_toggle, section_enabled_feature_count, workspace_sections,
@@ -921,13 +922,7 @@ impl Workspace {
                                 )
                             });
                         if view_log {
-                            self.navigate(Page::ActionLog);
-                            if self.page == Page::ActionLog {
-                                self.action_log.open_from_status(Some(
-                                    crate::action_log::ActionLogFeature::AdaptiveEngine,
-                                ));
-                                ui.request_repaint();
-                            }
+                            self.open_feature_log(ui, ActionLogFeature::AdaptiveEngine);
                         }
                     }
                     _ => self.editor_content(ui),
@@ -942,6 +937,14 @@ impl Workspace {
         }
     }
 
+    fn open_feature_log(&mut self, ui: &mut Ui<'_>, feature: ActionLogFeature) {
+        if self.navigation_available(ui) {
+            self.navigate(Page::ActionLog);
+            self.action_log.open_from_status(Some(feature));
+            ui.request_repaint();
+        }
+    }
+
     fn editor_content(&mut self, ui: &mut Ui<'_>) {
         ui.scroll()
             .w_fill()
@@ -953,13 +956,17 @@ impl Workspace {
                     super::table::sync_rule_profile(ui, self.settings.selected_power_source());
                 }
                 match self.page.section_landing_page() {
-                    Page::Watchdog if self.page != Page::Watchdog => self.watchdog.view(
-                        ui,
-                        self.page,
-                        &mut self.settings,
-                        Some(self.session.watchdog()),
-                        self.status.watchdog(),
-                    ),
+                    Page::Watchdog if self.page != Page::Watchdog => {
+                        if let Some(feature) = self.watchdog.view(
+                            ui,
+                            self.page,
+                            &mut self.settings,
+                            Some(self.session.watchdog()),
+                            self.status.watchdog(),
+                        ) {
+                            self.open_feature_log(ui, feature);
+                        }
+                    }
                     Page::SettingsHome if self.page == Page::Diagnostics => {
                         self.settings_pages
                             .diagnostics(ui, &mut self.interrupt_timing);
@@ -3652,8 +3659,79 @@ mod tests {
     }
 
     #[test]
+    fn instance_limits_history_opens_recorded_incidents_in_both_languages() {
+        use crate::action_log::{ActionLogEntry, ActionLogResult};
+
+        crate::ui::test_both_languages(|language| {
+            let history = t!("instance_limits.history");
+            assert!(
+                crate::application::navigation::search_pages(&history, false)
+                    .contains(&Page::InstanceLimits)
+            );
+            let mut saved = Settings::default();
+            saved.general.enabled = false;
+            saved.general.language = language;
+            saved.advanced.action_log_mode = crate::config::ActionLogMode::Off;
+            let mut settings = SettingsEditor::with_memory_storage(saved);
+            let runtime = Session::for_test(&mut settings);
+            let mut workspace = Workspace::new(
+                settings,
+                runtime,
+                Vec::new(),
+                AdvancedEditors::for_test(),
+                interrupt_timing::unexpected_capture,
+            );
+            let path = r"C:\Apps\遊戲.exe";
+            let event = |sequence, feature, result, reason: &str| ActionLogEntry {
+                sequence,
+                batch_id: sequence,
+                timestamp_epoch_ms: 1_700_000_000_000,
+                feature,
+                process_id: None,
+                process_name: path.into(),
+                result,
+                reason: reason.into(),
+            };
+            let limits = ActionLogFeature::InstanceLimits;
+            let unrelated = ActionLogFeature::MemoryTrim;
+            let excess = t!("instance_limits.excess_log", count = 2, maximum = 1);
+            let failed = t!("instance_limits.notification_failed", error = "offline");
+            let recovered = t!("instance_limits.recovered_log", count = 1, maximum = 1);
+            workspace.status.log.entries = Arc::from([
+                event(1, limits, ActionLogResult::Skipped, &excess),
+                event(2, limits, ActionLogResult::Failed, &failed),
+                event(3, limits, ActionLogResult::Skipped, &recovered),
+                event(4, unrelated, ActionLogResult::Failed, "Unrelated"),
+            ]);
+            workspace.action_log.open_from_status(Some(unrelated));
+            workspace.navigate(Page::InstanceLimits);
+            let mut test = Harness::with(
+                Setup::new().size(1280, 640).fonts(cpui::FontSet::default()),
+                PageView(workspace),
+            );
+            test.ctx.set_locale(crate::ui::locale(language));
+            test.frame();
+            test.click(Role::Button, &history);
+            test.frame();
+            assert_eq!(test.app.0.page, Page::ActionLog);
+            test.get(Role::Button, &t!("action_log.settings_filtered"));
+            let tree = test.ctx.accessibility();
+            let visible = |text: &str| {
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.value() == Some(text))
+            };
+            assert!(visible(path) && visible(&excess) && visible(&recovered));
+            assert!(visible(&failed) && !visible("Unrelated"));
+            assert!(!test.app.0.settings.has_unsaved_changes());
+            test.app.0.navigate_history(false);
+            assert_eq!(test.app.0.page, Page::InstanceLimits);
+        });
+    }
+
+    #[test]
     fn every_workspace_route_renders_with_stock_cpui_widgets() {
-        use crate::action_log::{ActionLogEntry, ActionLogFeature, ActionLogResult};
+        use crate::action_log::{ActionLogEntry, ActionLogResult};
         use cpui::accesskit::Role;
 
         let mut saved = Settings::default();
@@ -3807,11 +3885,16 @@ mod tests {
                         };
                         let switch = node(Role::Switch, Some(&t!("instance_limits.enable")));
                         let heading = node(Role::Heading, Some(&t!("common.rules")));
+                        let status = node(Role::Button, Some(&t!("common.status")));
+                        let history = node(Role::Button, Some(&t!("instance_limits.history")));
                         let search = node(Role::TextInput, Some(&t!("common.search_rules")));
                         let add = node(Role::Button, Some(&t!("common.add_rule")));
                         let table = node(Role::Table, None).bounds().unwrap();
                         assert!(!content.0.settings.global().instance_limits.enabled);
                         assert!(!add.is_disabled());
+                        assert!(!history.is_disabled());
+                        assert!(status.bounds().unwrap().x1 <= history.bounds().unwrap().x0);
+                        assert!(history.bounds().unwrap().x1 <= f64::from(width));
                         assert!(switch.bounds().unwrap().y1 <= heading.bounds().unwrap().y0);
                         assert!(heading.bounds().unwrap().y1 <= search.bounds().unwrap().y0);
                         assert!(search.bounds().unwrap().x1 <= add.bounds().unwrap().x0);

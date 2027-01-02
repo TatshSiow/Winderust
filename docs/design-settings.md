@@ -252,7 +252,9 @@ help beside navigation. Omit power selectors for shared settings.
 - Instance Limits places Custom Rules below enable. Edit Maximum processes by cell even while off. Keep picker
   help inline. Status opens a read-only view of the last accepted sample. Show each rule and verified installation,
   user/session scope, limit, count or lower bound, age, watcher coverage, qualification and notification outcome.
-  Label historical paths and stale samples. Keep incidents and notification outcomes in the Action Log.
+  Label historical paths and stale samples. **Incident history** beside Status opens the [Action Log](design.md#action-log)
+  for Instance Limits even when monitoring is off. Search by installation path to review recorded excess,
+  recovery and notification results. Capture Mode and in-memory retention limit the history.
   Set the preview grace period in the rule editor. Save the rule, then choose **Preview only** for one
   verified installation in Status. Status shows the saved duration beside each eligible installation.
   Override it for the current dialog to try a different value without editing the rule. Close Status to

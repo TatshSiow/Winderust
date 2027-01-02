@@ -756,8 +756,9 @@ fn page_search_text(page: Page) -> String {
             t!("resource_thresholds.enable_help"),
         ),
         Page::InstanceLimits => format!(
-            "{label} {section} {} instance limits count maximum processes monitor notifications full path",
+            "{label} {section} {} {} instance limits count maximum processes monitor notifications full path incident history",
             t!("instance_limits.enable_help"),
+            t!("instance_limits.history"),
         ),
         Page::InstanceBalancing => format!(
             "{label} {section} {} instance balancing instances processes executable full path whole cores scheduling preferences CPU Sets",

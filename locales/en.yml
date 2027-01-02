@@ -120,6 +120,8 @@ instance_limits:
   preview_elapsed: "Continuous verified excess · %{elapsed} of %{seconds} s"
   preview_pid: "At the last check, PID %{pid} was the newest background instance to consider. No action was taken."
   status: "Instance Limits status"
+  history: "Incident history"
+  history_help: "Open Action Log for recorded limit breaches, recoveries and notification results. Capture mode and retention determine which events appear."
   scope: "Saved rules · Current user SID and Windows session. Sampling can miss short-lived processes."
   waiting: "Waiting for status…"
   inactive: "Monitoring is off or no saved rule is enabled."
