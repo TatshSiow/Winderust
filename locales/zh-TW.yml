@@ -522,7 +522,7 @@ settings:
   winderust_behaviour: "Winderust 行為"
   automation: "自動化"
   configured_features: "已設定的功能"
-  configured_help: "以下列出目前可見且已在設定中啟用的功能。實際執行情況取決於規則與主要開關。儲存後才會套用變更。"
+  configured_help: "以下列出設定中已啟用的功能，即使隱藏「進階控制」也會顯示。實際執行情況取決於規則與主要開關。儲存後才會套用變更。"
   shared_features: "兩種電源共用"
   automation_load_error: "Winderust 無法讀取 settings.toml，已改用預設值。儲存變更將覆寫原始檔案。"
   saved_value: "已儲存 · %{value}"

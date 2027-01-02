@@ -519,7 +519,7 @@ settings:
   winderust_behaviour: "Winderust Behaviour"
   automation: "Automation"
   configured_features: "Configured features"
-  configured_help: "These lists show which visible features you’ve enabled in settings. Rules and the master switch determine what actually runs. Save to apply edits."
+  configured_help: "These lists include enabled features even when Advanced Controls is hidden. Rules and the master switch determine what actually runs. Save to apply edits."
   shared_features: "Shared across power sources"
   automation_load_error: "Winderust couldn’t read settings.toml, so this draft started with defaults. Saving your changes will replace the file."
   saved_value: "Saved · %{value}"
