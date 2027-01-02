@@ -1,13 +1,13 @@
 use cpui::Ui;
 use rust_i18n::t;
 
-use super::{settings_card, settings_section, toggle_card, Page, SettingsEditor};
+use super::{setting_row, settings_card, settings_section, toggle_card, Page, SettingsEditor};
 use crate::{
     application::navigation::{feature_page_enabled, workspace_sections},
     config::Settings,
 };
 
-pub(super) fn view(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
+pub(super) fn view(ui: &mut Ui<'_>, settings: &mut SettingsEditor, pid: &mut String) {
     let loaded = settings.load_error().is_none();
     if !loaded {
         ui.alert(t!("settings.automation_load_error")).danger();
@@ -76,8 +76,48 @@ pub(super) fn view(ui: &mut Ui<'_>, settings: &mut SettingsEditor) {
                 ] {
                     ui.text(command).mono().w_fill().selectable();
                 }
+                ui.separator();
+                ui.text(t!("settings.cli_preview")).font_medium();
+                cli_preview(ui, pid);
             });
     });
+}
+
+fn cli_preview(ui: &mut Ui<'_>, input: &mut String) {
+    ui.text(t!("settings.cli_preview_help")).w_fill().muted();
+    ui.text(t!("settings.cli_status")).font_medium();
+    ui.text(r"& .\winderust.exe cli status --json | Out-String")
+        .mono()
+        .w_fill()
+        .selectable();
+    ui.separator();
+    let label = t!("settings.cli_explain");
+    let help = t!("settings.cli_explain_help");
+    setting_row(ui, &label, Some(&help), |ui| {
+        // Keep one excess digit so a long paste cannot become a different valid PID.
+        ui.text_input(input)
+            .aria_label(&label)
+            .aria_description(&help)
+            .placeholder("1234")
+            .max_length(11)
+            .w(132);
+    });
+    if input.is_empty() {
+        return;
+    }
+    match input.parse::<std::num::NonZeroU32>() {
+        Ok(pid) if input.len() <= 10 && input.bytes().all(|b| b.is_ascii_digit()) => {
+            ui.text(format_args!(
+                r"& .\winderust.exe cli explain --pid {pid} --json | Out-String"
+            ))
+            .mono()
+            .w_fill()
+            .selectable();
+        }
+        _ => {
+            ui.alert(t!("settings.cli_invalid_pid")).danger();
+        }
+    }
 }
 
 fn configured(
@@ -120,10 +160,10 @@ mod tests {
 
     #[test]
     fn automation_previews_sources_and_stages_only_the_master_in_both_languages() {
-        struct Fixture(SettingsEditor);
+        struct Fixture(SettingsEditor, String);
         impl cpui::App for Fixture {
             fn ui(&mut self, ui: &mut Ui<'_>) {
-                view(ui, &mut self.0);
+                view(ui, &mut self.0, &mut self.1);
             }
         }
 
@@ -164,7 +204,7 @@ mod tests {
                         .size(width, 960)
                         .theme(theme)
                         .fonts(cpui::FontSet::default()),
-                    Fixture(editor),
+                    Fixture(editor, String::new()),
                 );
                 test.ctx.set_locale(crate::ui::locale(language));
                 test.frame();
@@ -228,8 +268,17 @@ mod tests {
                         s.timer_resolution.enabled = true;
                         s.cpu_limiter.enabled = true;
                     });
+                    test.app.1 = "0".into();
                     test.frame();
-                    assert!(!test.all(Role::Alert).is_empty());
+                    for warning in [
+                        t!("settings.automation_load_error"),
+                        t!("settings.cli_invalid_pid"),
+                    ] {
+                        assert!(test
+                            .all(Role::Alert)
+                            .iter()
+                            .any(|entry| entry.node.value() == Some(warning.as_ref())));
+                    }
                     for value in [t!("common.on"), t!("common.none")] {
                         assert!(test
                             .find(Role::Label, &t!("settings.saved_value", value = value))

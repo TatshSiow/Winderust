@@ -786,10 +786,13 @@ fn page_search_text(page: Page) -> String {
             t!("settings.failure_suppression_threshold_help"),
         ),
         Page::Automation => format!(
-            "{label} {section} {} {} {} automation master switch enabled features power source profiles CLI PowerShell capabilities --json",
+            "{label} {section} {} {} {} {} {} {} automation master switch enabled features power source profiles read-only CLI PowerShell capabilities status explain --pid --json --enable-read-only-cli",
             t!("settings.master_switch"),
             t!("settings.configured_features"),
             t!("settings.cli_commands"),
+            t!("settings.cli_preview"),
+            t!("settings.cli_status"),
+            t!("settings.cli_explain"),
         ),
         Page::LanguageAndAppearance => format!(
             "{label} {section} {} language appearance theme dark light amoled oled pure black system accent color palette localization display ui enabled feature counts status cards pills",

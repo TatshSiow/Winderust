@@ -15,6 +15,7 @@ use windows_sys::Win32::{
 use crate::win_util::{wide_null, WinHandle};
 
 const ELEVATED_RELAUNCH_ARGUMENT: &str = "--winderust-elevated-relaunch";
+pub(crate) const ENABLE_CLI: &str = "--enable-read-only-cli";
 
 pub fn is_running_as_admin() -> bool {
     // SAFETY: IsUserAnAdmin takes no arguments and has no caller requirements.
@@ -27,12 +28,16 @@ pub(crate) enum RelaunchOutcome {
     Cancelled,
 }
 
-pub(crate) fn relaunch_as_admin() -> io::Result<RelaunchOutcome> {
+pub(crate) fn relaunch_as_admin(enable_cli: bool) -> io::Result<RelaunchOutcome> {
     let exe = std::env::current_exe()?;
 
     let operation = wide_null("runas");
     let file = wide_os_null(exe.as_os_str());
-    let parameters = wide_null(ELEVATED_RELAUNCH_ARGUMENT);
+    let parameters = if enable_cli {
+        wide_null(&format!("{ELEVATED_RELAUNCH_ARGUMENT} {ENABLE_CLI}"))
+    } else {
+        wide_null(ELEVATED_RELAUNCH_ARGUMENT)
+    };
     let mut execute_info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,

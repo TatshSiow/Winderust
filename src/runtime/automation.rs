@@ -125,6 +125,7 @@ mod priority_failures;
 mod priority_plan;
 mod priority_reconciliation;
 mod refresh_plan;
+pub(crate) mod reports;
 mod requirements;
 mod resource_thresholds;
 use crate::process_values::ResourceThresholdsSnapshot;
