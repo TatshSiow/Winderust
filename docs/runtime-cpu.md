@@ -82,6 +82,12 @@ to compare the current settings draft with that layout. The preview cannot rebin
 verify per-app access or change placement. Leaving the page discards the layout. Ideal Processor
 remains disabled pending thread-level verification and restoration.
 
+On multi-group layouts, **Check CPU Set mappings** reads the system inventory once per click for
+the entire displayed layout. It lists missing and allocated processors by group and number.
+Duplicate IDs or processor entries, an unexpected processor or a failed query make the result
+unavailable. The last check can become stale. Refresh or leave the page to discard it.
+The check does not prove per-app eligibility or change how presets are validated.
+
 The picker identifies processors by group and number. On multi-group systems, opening a valid
 CPU Sets (Soft) preset preview reads the [system mappings](windows-cpu.md#cpu-sets-soft-and-processor-affinity-hard)
 once. It lists missing and allocated members separately. An ambiguous mapping makes the result unavailable.
