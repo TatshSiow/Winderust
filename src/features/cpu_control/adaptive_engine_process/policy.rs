@@ -1,4 +1,5 @@
 use super::*;
+use crate::cpu_topology::{ProcessorId, SavedSelectionError};
 
 pub(crate) fn percent_tenths(usage: f32) -> u16 {
     (usage.clamp(0.0, 100.0) * 10.0).round() as u16
@@ -243,6 +244,59 @@ pub(crate) fn saved_processor_selection_error(
             .map(|error| error.to_string());
     }
     None
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SoftPreviewError {
+    DifferentMethod,
+    NeedsLoad,
+    Custom(SavedSelectionError),
+    Empty,
+    EntireLayout,
+}
+
+/// Hypothetical Soft membership only. Live Adaptive placement still requires group 0.
+pub(crate) fn preview_soft_background(
+    settings: &AdaptiveEngineProcessSettings,
+    topology: &CpuTopology,
+) -> Result<Vec<ProcessorId>, SoftPreviewError> {
+    use BackgroundProcessorSelection as Choice;
+    if settings.cpu_allocation_method != CpuAllocationMethod::CpuSetsSoft {
+        return Err(SoftPreviewError::DifferentMethod);
+    }
+    let select = |kind: Option<LogicalProcessorKind>, no_smt: bool| {
+        topology
+            .classified_processors()
+            // The verified core identity is its first logical processor.
+            .filter(|(cpu, class)| {
+                kind.is_none_or(|k| k == *class) && (!no_smt || cpu.id == cpu.core)
+            })
+            .map(|(cpu, _)| cpu.id)
+            .collect::<Vec<_>>()
+    };
+    let members = match settings.background_processor_selection {
+        Choice::LeastUsed
+        | Choice::LeastUsedPerformanceCores
+        | Choice::LeastUsedEfficiencyCores => {
+            return Err(SoftPreviewError::NeedsLoad);
+        }
+        Choice::Custom => settings
+            .specific_processors
+            .resolve_processors(topology)
+            .map_err(SoftPreviewError::Custom)?
+            .to_vec(),
+        Choice::PerformanceCores => select(Some(LogicalProcessorKind::Performance), false),
+        Choice::EfficiencyCores => select(Some(LogicalProcessorKind::Efficiency), false),
+        Choice::AllCoresNoSmt => select(None, true),
+        Choice::PerformanceCoresNoSmt => select(Some(LogicalProcessorKind::Performance), true),
+    };
+    if members.is_empty() {
+        Err(SoftPreviewError::Empty)
+    } else if members.len() == topology.processors().len() {
+        Err(SoftPreviewError::EntireLayout)
+    } else {
+        Ok(members)
+    }
 }
 
 pub(crate) fn selected_background_processor_mask(

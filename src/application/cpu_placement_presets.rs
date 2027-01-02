@@ -1,6 +1,7 @@
 use rust_i18n::t;
 
 use crate::{
+    config::Settings,
     cpu_topology::{
         CacheKind, CpuSelection, CpuTopology, LogicalProcessorInfo, LogicalProcessorKind,
         ProcessorGroup, ProcessorId, SavedSelectionError, SelectionError,
@@ -26,20 +27,75 @@ pub(crate) enum SoftMappingPreview {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct MappingMembers {
-    pub(crate) count: usize,
+    members: Vec<ProcessorId>,
     pub(crate) processors: String,
 }
 
 impl MappingMembers {
-    pub(crate) fn new(members: &[ProcessorId]) -> Self {
+    pub(crate) fn new(members: impl Into<Vec<ProcessorId>>) -> Self {
+        let members = members.into();
         Self {
-            count: members.len(),
-            processors: processor_list(members),
+            processors: processor_list(&members),
+            members,
         }
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.members.len()
+    }
+
+    fn overlap(&self, selected: &[ProcessorId]) -> usize {
+        // Both the verified topology and saved selections are ordered by (group, number).
+        self.members
+            .iter()
+            .filter(|id| selected.binary_search(id).is_ok())
+            .count()
     }
 }
 
 impl SoftMappingPreview {
+    pub(crate) fn adaptive_background(
+        &self,
+        topology: &CpuTopology,
+        draft: &Settings,
+    ) -> [String; 2] {
+        use crate::features::cpu_control::adaptive_engine_process::{
+            preview_soft_background, SoftPreviewError,
+        };
+        let Self::Checked { missing, allocated } = self else {
+            return Default::default();
+        };
+        [draft, draft.battery_profile()].map(|source| {
+            let settings = &source.adaptive_engine_process;
+            let detail = match preview_soft_background(settings, topology) {
+                Ok(selected) => t!(
+                    "processor_groups.adaptive_members",
+                    members = processor_list(&selected),
+                    missing = missing.overlap(&selected),
+                    allocated = allocated.overlap(&selected)
+                )
+                .into_owned(),
+                Err(SoftPreviewError::DifferentMethod) => {
+                    return t!("processor_groups.adaptive_method").into_owned()
+                }
+                Err(SoftPreviewError::NeedsLoad) => {
+                    t!("cpu_allocation.indexed_load_required").into_owned()
+                }
+                Err(SoftPreviewError::Empty) => t!("cpu_allocation.no_logical_cpus").into_owned(),
+                Err(SoftPreviewError::EntireLayout) => {
+                    t!("processor_groups.adaptive_all").into_owned()
+                }
+                Err(SoftPreviewError::Custom(error)) => {
+                    saved_selection_error(error, &settings.specific_processors, topology, false)
+                }
+            };
+            let label = super::adaptive_presets::background_processor_selection_label(
+                settings.background_processor_selection,
+            );
+            format!("{label} · {detail}")
+        })
+    }
+
     pub(crate) fn read(selection: &CpuSelection, topology: &CpuTopology) -> Option<Self> {
         Self::read_with(Some(selection), topology, || {
             cpu_set_inventory::query().ok()
@@ -85,8 +141,8 @@ impl SoftMappingPreview {
             }
         }
         Some(Self::Checked {
-            missing: MappingMembers::new(&missing),
-            allocated: MappingMembers::new(&allocated),
+            missing: MappingMembers::new(missing),
+            allocated: MappingMembers::new(allocated),
         })
     }
 }
@@ -341,8 +397,8 @@ mod tests {
         assert_eq!(
             layout(Some(vec![b, a])),
             Some(SoftMappingPreview::Checked {
-                missing: MappingMembers::new(&missing),
-                allocated: MappingMembers::new(&[second]),
+                missing: MappingMembers::new(missing),
+                allocated: MappingMembers::new([second]),
             })
         );
         let unexpected = CpuSetRecord::Unallocated {
@@ -365,8 +421,8 @@ mod tests {
             assert_eq!(
                 preview(Some(records)),
                 Some(SoftMappingPreview::Checked {
-                    missing: MappingMembers::new(&missing),
-                    allocated: MappingMembers::new(&allocated),
+                    missing: MappingMembers::new(missing),
+                    allocated: MappingMembers::new(allocated),
                 })
             );
         }

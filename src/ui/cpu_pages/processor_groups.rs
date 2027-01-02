@@ -3,10 +3,11 @@ use rust_i18n::t;
 
 use super::{
     processor_grid, read_topology, saved_selection_error, selection_text, verify_selection,
-    CpuAllocationPreset, CpuSelection, CpuTopology, Editor,
+    CpuSelection, CpuTopology, Editor,
 };
 use crate::{
     application::cpu_placement_presets::{ProcessorClockQuery, SoftMappingPreview},
+    config::Settings,
     cpu_topology::{LogicalProcessorInfo, ProcessorId},
     ui::widgets::{setting_row, settings_card, settings_section},
 };
@@ -15,7 +16,7 @@ pub(super) struct Layout {
     topology: CpuTopology,
     visible: Vec<(ProcessorId, LogicalProcessorInfo)>,
     clocks: Option<[u32; 64]>,
-    mapping: Option<SoftMappingPreview>,
+    mapping: Option<(SoftMappingPreview, [String; 2])>,
 }
 
 impl Layout {
@@ -31,6 +32,7 @@ impl Layout {
     fn mappings(
         &mut self,
         ui: &mut Ui<'_>,
+        settings: &Settings,
         read: impl FnOnce(&CpuTopology) -> Option<SoftMappingPreview>,
     ) {
         if self.topology.groups().len() < 2 {
@@ -41,9 +43,14 @@ impl Layout {
             .outline()
             .clicked()
         {
-            self.mapping = read(&self.topology);
+            self.mapping = read(&self.topology).map(|mapping| {
+                let preview = mapping.adaptive_background(&self.topology, settings);
+                (mapping, preview)
+            });
         }
-        let Some(mapping) = &self.mapping else { return };
+        let Some((mapping, profiles)) = &self.mapping else {
+            return;
+        };
         match mapping {
             SoftMappingPreview::Unavailable => {
                 ui.alert(t!("processor_groups.mapping_unavailable"))
@@ -53,16 +60,28 @@ impl Layout {
                 let total = self.visible.len();
                 ui.text(t!(
                     "processor_groups.mapping_coverage",
-                    mapped = total - missing.count,
+                    mapped = total - missing.count(),
                     total = total,
-                    missing = missing.count,
-                    allocated = allocated.count
+                    missing = missing.count(),
+                    allocated = allocated.count()
                 ))
                 .w_fill();
                 super::cpu_allocation::soft_mapping_members(ui, missing, allocated);
                 ui.text(t!("processor_groups.mapping_scope"))
                     .w_fill()
                     .muted();
+                ui.text(t!("processor_groups.adaptive_preview"))
+                    .font_medium()
+                    .w_fill();
+                ui.text(t!("processor_groups.adaptive_scope"))
+                    .muted()
+                    .w_fill();
+                for (source, summary) in ["power_source.plugged_in", "power_source.on_battery"]
+                    .into_iter()
+                    .zip(profiles)
+                {
+                    ui.text(format_args!("{} · {summary}", t!(source))).w_fill();
+                }
             }
         }
     }
@@ -73,7 +92,8 @@ impl Editor {
         self.group_preview = None;
     }
 
-    pub(super) fn processor_groups(&mut self, ui: &mut Ui<'_>, presets: &[CpuAllocationPreset]) {
+    pub(super) fn processor_groups(&mut self, ui: &mut Ui<'_>, settings: &Settings) {
+        let presets = &settings.cpu_allocation_presets;
         settings_section(ui, &t!("processor_groups.layout"), |ui| {
             settings_card(ui).children(|ui| {
                 let refresh = ui.row().w_fill().gap(12).items_center().children(|ui| {
@@ -96,7 +116,7 @@ impl Editor {
                     processors = snapshot.visible.len()
                 ))
                 .font_medium();
-                snapshot.mappings(ui, SoftMappingPreview::read_layout);
+                snapshot.mappings(ui, settings, SoftMappingPreview::read_layout);
                 let layout = &snapshot.topology;
                 ui.collapsible(t!("processor_groups.review"))
                     .default_open(false)
@@ -169,19 +189,19 @@ mod tests {
     fn layout_mappings_read_only_on_request_and_replace_stale_results_in_both_languages() {
         use crate::application::cpu_placement_presets::MappingMembers;
 
-        struct Probe(Box<Layout>, usize);
+        struct Probe(Box<Layout>, usize, Settings);
         impl cpui::App for Probe {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 ui.column().w_fill().children(|ui| {
-                    self.0.mappings(ui, |_| {
+                    self.0.mappings(ui, &self.2, |_| {
                         self.1 += 1;
                         Some(if self.1 == 1 {
                             SoftMappingPreview::Checked {
-                                missing: MappingMembers::new(&[ProcessorId {
+                                missing: MappingMembers::new([ProcessorId {
                                     group: 0,
                                     number: 63,
                                 }]),
-                                allocated: MappingMembers::new(&[ProcessorId {
+                                allocated: MappingMembers::new([ProcessorId {
                                     group: 1,
                                     number: 63,
                                 }]),
@@ -194,8 +214,25 @@ mod tests {
             }
         }
         crate::ui::test_both_languages(|language| {
-            let mut page =
-                cpui_test::Harness::new(Probe(Layout::snapshot(test_multi_group_topology()), 0));
+            let topology = test_multi_group_topology();
+            let mut settings = Settings::default();
+            let custom = &mut settings.adaptive_engine_process;
+            custom.background_processor_selection =
+                crate::config::BackgroundProcessorSelection::Custom;
+            custom.specific_processors = CpuSelection::bind(
+                &topology,
+                vec![ProcessorId {
+                    group: 1,
+                    number: 63,
+                }],
+            )
+            .unwrap();
+            settings
+                .battery_profile_mut()
+                .adaptive_engine_process
+                .background_processor_selection =
+                crate::config::BackgroundProcessorSelection::LeastUsed;
+            let mut page = cpui_test::Harness::new(Probe(Layout::snapshot(topology), 0, settings));
             page.ctx.set_locale(crate::ui::locale(language));
             let check = t!("processor_groups.check_mappings");
             let coverage = t!(
@@ -216,21 +253,47 @@ mod tests {
             ] {
                 page.get(Role::Label, &t!(key, processors = processor));
             }
+            let preview = t!("processor_groups.adaptive_preview");
+            page.get(Role::Label, &preview);
+            let members = t!(
+                "processor_groups.adaptive_members",
+                members = "G1:CPU 63",
+                missing = 0,
+                allocated = 1
+            );
+            page.get(
+                Role::Label,
+                &format!(
+                    "{} · {} · {members}",
+                    t!("power_source.plugged_in"),
+                    t!("cpu_allocation.custom")
+                ),
+            );
+            page.get(
+                Role::Label,
+                &format!(
+                    "{} · {} · {}",
+                    t!("power_source.on_battery"),
+                    t!("adaptive_engine_process.processor_selection_least_used_all"),
+                    t!("cpu_allocation.indexed_load_required")
+                ),
+            );
             assert_eq!(page.app.1, 1);
             page.click(Role::Button, &check);
             page.frame();
             assert!(page.find(Role::Label, &coverage).is_none());
+            assert!(page.find(Role::Label, &preview).is_none());
             assert_eq!(page.app.1, 2);
         });
     }
 
     #[test]
     fn layout_review_preserves_cross_group_and_stale_presets_in_both_languages() {
-        struct Fixture(Editor, CpuAllocationPreset);
+        struct Fixture(Editor, Settings);
         impl cpui::App for Fixture {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 ui.scroll().w_fill().h_fill().children(|ui| {
-                    self.0.processor_groups(ui, std::slice::from_ref(&self.1));
+                    self.0.processor_groups(ui, &self.1);
                 });
             }
         }
@@ -258,9 +321,12 @@ mod tests {
                     group_preview: Some(Ok(Layout::snapshot(layout))),
                     ..Editor::default()
                 },
-                CpuAllocationPreset {
-                    name: "A + B".into(),
-                    selection: soft,
+                Settings {
+                    cpu_allocation_presets: vec![crate::config::CpuAllocationPreset {
+                        name: "A + B".into(),
+                        selection: soft,
+                    }],
+                    ..Settings::default()
                 },
             ));
             page.ctx.set_locale(crate::ui::locale(language));

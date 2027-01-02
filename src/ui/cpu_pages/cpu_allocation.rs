@@ -509,16 +509,19 @@ fn soft_mapping_summary(ui: &mut Ui<'_>, mapping: &SoftMappingPreview) {
             .tone(Tone::Warning);
         return;
     };
-    if missing.count == 0 {
+    if missing.count() == 0 {
         ui.text(t!(
             "cpu_allocation.mapping_found",
-            allocated = allocated.count
+            allocated = allocated.count()
         ))
         .w_fill()
         .muted();
     } else {
-        ui.alert(t!("cpu_allocation.mapping_missing", count = missing.count))
-            .tone(Tone::Warning);
+        ui.alert(t!(
+            "cpu_allocation.mapping_missing",
+            count = missing.count()
+        ))
+        .tone(Tone::Warning);
     }
     soft_mapping_members(ui, missing, allocated);
 }
@@ -528,14 +531,14 @@ pub(super) fn soft_mapping_members(
     missing: &MappingMembers,
     allocated: &MappingMembers,
 ) {
-    if missing.count != 0 {
+    if missing.count() != 0 {
         ui.text(t!(
             "cpu_allocation.mapping_missing_members",
             processors = missing.processors.as_str()
         ))
         .w_fill();
     }
-    if allocated.count != 0 {
+    if allocated.count() != 0 {
         ui.text(t!(
             "cpu_allocation.mapping_allocated_members",
             processors = allocated.processors.as_str()
@@ -871,7 +874,7 @@ mod tests {
             for (mapping, expected) in [
                 (
                     SoftMappingPreview::Checked {
-                        missing: MappingMembers::new(&[]),
+                        missing: MappingMembers::new([]),
                         allocated: MappingMembers::new(&members[3..]),
                     },
                     vec![
