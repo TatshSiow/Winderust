@@ -376,8 +376,8 @@ Place live status and recent activity below the charts. Give Action Log its full
   skips and ERROR for Failed. Both skip levels show Skipped across locales, filters, capture and CSV.
 - Page Up/Down and Home/End navigate rows. Search left by name or exact PID. Put actions and Log Settings right,
   marking active filters. Combine search and immediate Level/Feature filters before grouping. Reset to first row.
-- Adaptive Engine View Log clears search, selects that feature and all recorded levels, preserves sort and Capture
-  Mode and starts at row one. Dashboard opens all features.
+- Adaptive Engine **View Log** and Instance Limits **Incident history** clear search, select the matching
+  feature and all recorded levels, preserve sort and Capture Mode and start at row one. Dashboard opens all features.
 - Virtualize long Affected processes lists and keep Close visible while scrolling.
 - Group filters under Filters. Recording applies saved Capture Mode to future entries. Export CSV includes the
   whole snapshot. Confirm Clear Log before removing entries and summaries. Keep shortcuts in navigation and Search.

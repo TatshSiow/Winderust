@@ -120,6 +120,8 @@ instance_limits:
   preview_elapsed: "已確認持續超出上限 · %{elapsed}／%{seconds} 秒"
   preview_pid: "上次檢查時，PID %{pid} 是可考慮的最新背景執行個體。未執行任何操作。"
   status: "執行個體限制狀態"
+  history: "事件記錄"
+  history_help: "開啟動作記錄，查看已記錄的超限、恢復及通知結果。顯示的事件取決於記錄模式和保留上限。"
   scope: "已儲存的規則 · 目前使用者 SID 和 Windows 工作階段。取樣可能漏掉短時間執行的處理程序。"
   waiting: "正在等候狀態…"
   inactive: "監控已關閉，或未啟用任何已儲存的規則。"
