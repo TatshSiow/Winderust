@@ -3,6 +3,7 @@ use std::{path::Path, sync::LazyLock};
 use cpui::{accesskit::Role, Bitmap, Color, IconName, Rect, Ui};
 
 use crate::application::navigation::Page;
+pub(super) use crate::process_icon::IconSize;
 
 // CPUI routes icon presses to ancestors. A control behind the icon is a sibling instead.
 pub(super) fn overlay_icon(ui: &mut Ui<'_>, icon: IconName, size: f32, color: Color) {
@@ -12,8 +13,21 @@ pub(super) fn overlay_icon(ui: &mut Ui<'_>, icon: IconName, size: f32, color: Co
         .paint(|p| p.icon(icon, Rect::new(0.0, 0.0, size, size), color));
 }
 
-pub(super) fn executable_icon(path: &Path) -> Option<Bitmap> {
-    let pixels = crate::process_icon::load_process_icon(path)?;
+impl IconSize {
+    pub(super) fn for_scale(logical: i32, scale: f32) -> Self {
+        let width = logical as f32 * scale;
+        if width <= 32.0 {
+            Self::Small
+        } else if width <= 48.0 {
+            Self::Medium
+        } else {
+            Self::Large
+        }
+    }
+}
+
+pub(super) fn executable_icon(path: &Path, size: IconSize) -> Option<Bitmap> {
+    let pixels = crate::process_icon::load_process_icon(path, size)?;
     Bitmap::from_rgba(pixels.edge, pixels.edge, pixels.rgba)
 }
 
@@ -88,6 +102,24 @@ pub(super) fn page_icon(page: Page) -> IconName {
         Page::Diagnostics => IconName::Monitor,
         Page::TimerResolution => IconName::Hourglass,
         Page::About => IconName::Info,
+    }
+}
+
+#[test]
+fn executable_sources_cover_list_and_picker_pixels() {
+    use IconSize::{Large, Medium, Small};
+    for (scale, list, picker) in [
+        (1.0, Small, Small),
+        (1.5, Small, Small),
+        (1.75, Small, Medium),
+        (2.0, Medium, Medium),
+        (2.25, Medium, Medium),
+        (2.5, Medium, Large),
+        (3.0, Large, Large),
+        (4.0, Large, Large),
+    ] {
+        assert_eq!(IconSize::for_scale(18, scale), list);
+        assert_eq!(IconSize::for_scale(20, scale), picker);
     }
 }
 

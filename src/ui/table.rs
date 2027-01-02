@@ -2,7 +2,7 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     cmp::Reverse,
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
     fmt::Display,
     path::{Path, PathBuf},
     rc::Rc,
@@ -13,7 +13,11 @@ use cpui::{
 };
 use rust_i18n::t;
 
-use super::{icons::executable_icon, job::Job, widgets::dialog_footer};
+use super::{
+    icons::{executable_icon, IconSize},
+    job::Job,
+    widgets::dialog_footer,
+};
 use crate::{
     application::diagnostics,
     config::{ExecutableSelector, PowerSourceProfile},
@@ -121,7 +125,7 @@ fn edit_button(ui: &mut Ui<'_>, label: &str) -> bool {
         .clicked()
 }
 
-const RULE_ICON_SIZE: i32 = 18;
+pub(super) const RULE_ICON_SIZE: i32 = 18;
 
 pub(super) fn rule_target(ui: &mut Ui<'_>, target: &ExecutableSelector) {
     rule_target_with_icon(ui, target, generic_rule_icon);
@@ -165,20 +169,47 @@ fn rule_target_name(target: &ExecutableSelector) -> &str {
         .unwrap_or_else(|| target.value())
 }
 
+// Two alternate sizes for a typical viewport, at most 768 KiB of RGBA per view.
+const ALTERNATE_ICON_LIMIT: usize = 48;
+
 #[derive(Default)]
 pub(super) struct ExecutableIcons {
-    by_path: HashMap<PathBuf, Option<Bitmap>>,
+    by_path: HashMap<PathBuf, CachedIcon>,
+    alternates: VecDeque<(PathBuf, Bitmap)>,
     queued: Vec<PathBuf>,
     load: Job<Vec<(PathBuf, Option<Bitmap>)>>,
+    size: IconSize,
+}
+
+#[derive(Default)]
+struct CachedIcon {
+    image: Option<Bitmap>,
+    // A failed resize keeps the last usable image without retrying every frame.
+    requested: Option<IconSize>,
 }
 
 impl ExecutableIcons {
-    pub(super) fn poll(&mut self) {
+    pub(super) fn poll(&mut self, scale: f32, logical: i32) {
+        self.size = IconSize::for_scale(logical, scale);
         match self.load.take() {
             Some(Ok(icons)) => {
                 for (path, icon) in icons {
-                    if let Some(cached) = self.by_path.get_mut(&path) {
-                        *cached = icon;
+                    let Some(cached) = self.by_path.get_mut(&path) else {
+                        continue;
+                    };
+                    if let Some(image) = icon {
+                        cached.requested = None;
+                        if image.size().0 == self.size.edge() {
+                            if let Some(previous) = cached.image.replace(image) {
+                                if self.alternates.len() == ALTERNATE_ICON_LIMIT {
+                                    self.alternates.pop_front();
+                                }
+                                self.alternates.push_back((path, previous));
+                            }
+                        } else if cached.image.is_none() {
+                            // The first load crossed a scale boundary. Let visible rows ask again.
+                            self.by_path.remove(&path);
+                        }
                     }
                 }
             }
@@ -192,11 +223,12 @@ impl ExecutableIcons {
             return;
         }
         let paths = std::mem::take(&mut self.queued);
+        let size = self.size;
         if let Err(error) = self.load.start(ui, move || {
             Ok(paths
                 .into_iter()
                 .map(|path| {
-                    let icon = executable_icon(&path);
+                    let icon = executable_icon(&path, size);
                     (path, icon)
                 })
                 .collect())
@@ -205,8 +237,20 @@ impl ExecutableIcons {
         }
     }
 
+    pub(super) fn retain_paths<'a>(&mut self, paths: impl Iterator<Item = &'a Path>) {
+        if !self.is_empty() {
+            let paths: HashSet<_> = paths.collect();
+            self.retain(|path| paths.contains(path));
+        }
+    }
+
     pub(super) fn retain(&mut self, mut is_present: impl FnMut(&Path) -> bool) {
+        let before = self.by_path.len();
         self.by_path.retain(|path, _| is_present(path));
+        if self.by_path.len() != before {
+            self.alternates
+                .retain(|(path, _)| self.by_path.contains_key(path));
+        }
         self.queued.retain(|path| self.by_path.contains_key(path));
     }
 
@@ -214,16 +258,57 @@ impl ExecutableIcons {
         self.by_path.is_empty()
     }
 
+    pub(super) fn cached(&self, path: &Path) -> Option<&Bitmap> {
+        self.by_path.get(path)?.image.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn seed_load(&mut self, load: Job<Vec<(PathBuf, Option<Bitmap>)>>) {
+        self.load = load;
+    }
+
+    #[cfg(test)]
+    pub(super) fn seed(&mut self, path: PathBuf, image: Option<Bitmap>) {
+        self.by_path.insert(
+            path,
+            CachedIcon {
+                image,
+                requested: None,
+            },
+        );
+    }
+
     pub(super) fn get(&mut self, path: &Path) -> Option<&Bitmap> {
         if !path.is_absolute() {
             return None;
         }
+        // A running batch wakes the view on completion. Defer new work until then
+        // so a removed and reappearing path cannot accept the retired result.
+        if self.load.pending() {
+            return self.cached(path);
+        }
         if !self.by_path.contains_key(path) {
             // Record missing and in-flight paths so repainting never repeats a failed lookup.
-            self.by_path.insert(path.to_path_buf(), None);
+            self.by_path
+                .insert(path.to_path_buf(), CachedIcon::default());
             self.queued.push(path.to_path_buf());
+            return None;
         }
-        self.by_path.get(path).and_then(Option::as_ref)
+        let cached = self.by_path.get_mut(path)?;
+        let image = cached.image.as_mut()?;
+        if image.size().0 != self.size.edge() && cached.requested != Some(self.size) {
+            if let Some((_, alternate)) = self
+                .alternates
+                .iter_mut()
+                .find(|(key, bitmap)| bitmap.size().0 == self.size.edge() && key == path)
+            {
+                std::mem::swap(image, alternate);
+            } else {
+                cached.requested = Some(self.size);
+                self.queued.push(path.to_path_buf());
+            }
+        }
+        Some(image)
     }
 
     fn bitmap(&mut self, target: &ExecutableSelector) -> Option<&Bitmap> {
@@ -700,7 +785,7 @@ pub(super) fn app_rule_table<'a>(
         Rc::new(RefCell::new(ExecutableIcons::default()))
     });
     let mut icons = cache.borrow_mut();
-    icons.poll();
+    icons.poll(ui.scale_factor(), RULE_ICON_SIZE);
     rule_table(ui, columns, rows, row_height, |row, index| {
         render(row, index, &mut icons);
     });
@@ -892,6 +977,136 @@ mod tests {
     }
 
     #[test]
+    fn pending_icons_follow_the_latest_display_without_replaying_retired_paths() {
+        let path = Path::new(r"C:\Apps\visible.exe");
+        let retired = Path::new(r"C:\Apps\retired.exe");
+        let mut icons = ExecutableIcons::default();
+        let bitmap = |n: u32| Bitmap::from_rgba(n, n, vec![255; (n * n * 4) as usize]);
+        let dispatch = |icons: &mut ExecutableIcons| {
+            assert!(!icons.load.pending());
+            let (tx, rx) = std::sync::mpsc::channel();
+            icons.load = Job::from_receiver(rx);
+            (tx, std::mem::take(&mut icons.queued))
+        };
+
+        icons.poll(1.0, RULE_ICON_SIZE);
+        assert!(icons.get(path).is_none());
+        assert!(icons.get(retired).is_none());
+        let (tx, batch) = dispatch(&mut icons);
+        assert_eq!(batch, [path, retired]);
+        icons.retain_paths([path].into_iter());
+        icons.poll(2.0, RULE_ICON_SIZE);
+        assert!(icons.get(retired).is_none());
+        assert!(icons.get(path).is_none());
+        assert!(icons.queued.is_empty());
+        tx.send(Ok(batch.into_iter().map(|key| (key, bitmap(32))).collect()))
+            .unwrap();
+        icons.poll(2.0, RULE_ICON_SIZE);
+        assert!(icons.is_empty());
+        for _ in 0..2 {
+            assert!(icons.get(path).is_none());
+        }
+        let (tx, batch) = dispatch(&mut icons);
+        assert_eq!(batch, [path]);
+        tx.send(Ok(vec![(path.into(), bitmap(48))])).unwrap();
+        icons.poll(2.0, RULE_ICON_SIZE);
+        assert_eq!(icons.get(path).unwrap().size(), (48, 48));
+        assert!(icons.queued.is_empty());
+
+        // Keep painting the last image. A return to the original monitor
+        // before the replacement arrives needs no third load.
+        icons.poll(3.0, RULE_ICON_SIZE);
+        for _ in 0..2 {
+            assert_eq!(icons.get(path).unwrap().size(), (48, 48));
+        }
+        let (tx, batch) = dispatch(&mut icons);
+        assert_eq!(batch, [path]);
+        tx.send(Ok(vec![(path.into(), bitmap(64))])).unwrap();
+        icons.poll(2.25, RULE_ICON_SIZE);
+        assert_eq!(icons.get(path).unwrap().size(), (48, 48));
+        assert!(icons.queued.is_empty());
+        icons.poll(3.0, RULE_ICON_SIZE);
+        assert_eq!(icons.get(path).unwrap().size(), (48, 48));
+        assert_eq!(icons.queued, [path]);
+    }
+
+    #[test]
+    fn revisiting_display_sizes_reuses_only_live_images_within_the_view_budget() {
+        let mut icons = ExecutableIcons::default();
+        let paths: Vec<_> = (0..=ALTERNATE_ICON_LIMIT)
+            .map(|index| PathBuf::from(format!(r"C:\Apps\{index}.exe")))
+            .collect();
+        let complete = |icons: &mut ExecutableIcons, scale| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            icons.load = Job::from_receiver(rx);
+            let n = icons.size.edge();
+            let image = Bitmap::from_rgba(n, n, vec![255; (n * n * 4) as usize]);
+            tx.send(Ok(icons
+                .queued
+                .drain(..)
+                .map(|p| (p, image.clone()))
+                .collect()))
+                .unwrap();
+            icons.poll(scale, RULE_ICON_SIZE);
+        };
+        for scale in [1.0, 2.0, 3.0] {
+            icons.poll(scale, RULE_ICON_SIZE);
+            for path in &paths {
+                assert_eq!(icons.get(path).is_none(), scale == 1.0);
+            }
+            assert_eq!(icons.queued, paths);
+            complete(&mut icons, scale);
+            assert!(icons.alternates.len() <= ALTERNATE_ICON_LIMIT);
+        }
+        for scale in [2.0, 3.0, 2.0] {
+            icons.poll(scale, RULE_ICON_SIZE);
+            for path in &paths[1..] {
+                assert_eq!(icons.get(path).unwrap().size().0, icons.size.edge());
+            }
+            assert!(icons.queued.is_empty());
+        }
+        assert_eq!(icons.get(&paths[0]).unwrap().size(), (64, 64));
+        assert_eq!(icons.queued, paths[..1]);
+        icons.retain(|_| false);
+        assert!(icons.alternates.is_empty());
+        assert!(icons.get(&paths[1]).is_none());
+        assert_eq!(icons.queued, paths[1..2]);
+    }
+
+    #[test]
+    fn failed_icon_requests_do_not_repeat_on_repaint_or_discard_a_usable_image() {
+        let visible = Path::new(r"C:\Apps\visible.exe");
+        let missing = Path::new(r"C:\Apps\missing.exe");
+        let mut icons = ExecutableIcons::default();
+        icons.seed(
+            visible.into(),
+            Bitmap::from_rgba(32, 32, vec![255; 32 * 32 * 4]),
+        );
+        icons.poll(2.0, RULE_ICON_SIZE);
+        assert!(icons.get(visible).is_some());
+        assert!(icons.get(missing).is_none());
+        assert_eq!(icons.queued, [visible, missing]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        icons.load = Job::from_receiver(rx);
+        tx.send(Ok(icons
+            .queued
+            .drain(..)
+            .map(|path| (path, None))
+            .collect()))
+            .unwrap();
+        for scale in [2.0, 2.25, 1.0] {
+            icons.poll(scale, RULE_ICON_SIZE);
+            assert_eq!(icons.get(visible).unwrap().size(), (32, 32));
+            assert!(icons.get(missing).is_none());
+            assert!(icons.queued.is_empty());
+        }
+        icons.poll(3.0, RULE_ICON_SIZE);
+        assert!(icons.get(missing).is_none());
+        assert!(icons.get(visible).is_some());
+        assert_eq!(icons.queued, [visible]);
+    }
+
+    #[test]
     fn app_rule_table_paints_cached_icons_only_for_matching_paths() {
         const PATH: &str = r"C:\Apps\worker.exe";
         const ICON_PIXEL: u32 = 0xffff_00ff;
@@ -909,7 +1124,7 @@ mod tests {
                     TableRows::all(1),
                     50,
                     |row, _, icons| {
-                        icons.by_path.insert(PathBuf::from(PATH), self.icon.clone());
+                        icons.seed(PathBuf::from(PATH), self.icon.clone());
                         row.cell(|ui| icons.target(ui, &self.target));
                     },
                 );
@@ -924,7 +1139,10 @@ mod tests {
         };
         for (icon, expected) in [
             (None, false),
-            (Bitmap::from_rgba(1, 1, vec![255, 0, 255, 255]), true),
+            (
+                Bitmap::from_rgba(32, 32, [255, 0, 255, 255].repeat(32 * 32)),
+                true,
+            ),
         ] {
             rules.icon = icon;
             surface.invalidate();

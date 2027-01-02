@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     fmt::Write,
 };
@@ -30,7 +30,7 @@ use crate::{
     process_values::{executable_grouping_key, GpuMemorySample, ProcessInfo},
     ui::{
         notifications::{self, Observed},
-        table::{table_empty_state, table_fill_width, ExecutableIcons},
+        table::{table_empty_state, table_fill_width, ExecutableIcons, RULE_ICON_SIZE},
         widgets::{
             reveal_progress, setting_row, settings_section, table_settings_bulk_heading,
             table_settings_choices, table_settings_dialog, table_settings_grid,
@@ -254,14 +254,14 @@ impl Default for List {
 
 impl List {
     pub(in crate::ui) fn record(&mut self, snapshot: LiveSnapshot) {
-        if let Some(snapshot) = snapshot.as_ref().ok().filter(|_| !self.icons.is_empty()) {
-            let paths: HashSet<_> = snapshot
-                .population
-                .processes
-                .iter()
-                .filter_map(|process| process.image_path.as_deref())
-                .collect();
-            self.icons.retain(|path| paths.contains(path));
+        if let Ok(snapshot) = &snapshot {
+            self.icons.retain_paths(
+                snapshot
+                    .population
+                    .processes
+                    .iter()
+                    .filter_map(|process| process.image_path.as_deref()),
+            );
         }
         self.snapshot = Some(snapshot);
         self.projection = RowProjection::default();
@@ -310,7 +310,7 @@ impl List {
         settings: &mut SettingsEditor,
     ) -> Option<String> {
         let context_requested = std::mem::take(&mut self.context_requested);
-        self.icons.poll();
+        self.icons.poll(ui.scale_factor(), RULE_ICON_SIZE);
         let saved = &settings.global().process_list;
         if &self.preferences != saved {
             self.preferences.clone_from(saved);
@@ -468,14 +468,15 @@ impl List {
                                             note_child_click(trigger, index);
                                         }
                                         let process = &processes[row.members()[0]];
+                                        let px = RULE_ICON_SIZE;
                                         let icon = if let Some(icon) = process
                                             .image_path
                                             .as_deref()
                                             .and_then(|path| icons.get(path))
                                         {
-                                            ui.image(icon).size(18, 18).response()
+                                            ui.image(icon).size(px, px).response()
                                         } else {
-                                            ui.icon(IconName::FloatingWindow).size(18).response()
+                                            ui.icon(IconName::FloatingWindow).size(px).response()
                                         };
                                         note_child_click(icon, index);
                                         if previous_selection == Some(index) {
